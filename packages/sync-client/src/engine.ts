@@ -39,7 +39,7 @@ import { LatelyGone, type Explained } from './lately-gone';
 import { MarkedAgain } from './marked-again';
 import { alikeTexts, elsewhere, missedMoves, nameOf, sameNames } from './missed-moves';
 import { openCopies, type OpenCopiesFound } from './open-copies';
-import { FOLDER_ID_FILE, folderIdIn, folderVerdict, newFolderId, presence, STORE_DEVICE, STORE_FOLDER } from './folder-identity';
+import { changedOnlyIn, changeOf, FOLDER_ID_FILE, folderIdIn, folderVerdict, newFolderId, presence, STORE_DEVICE, STORE_FOLDER } from './folder-identity';
 import { folderOfAll, modeFor, withMode, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 import { frontmatterBlock } from '@oxidian/metadata';
 import { foldersOf, foldersThatCount, leftOut, mayBeEmptied, spread, staysBehind, takenAway, type Found } from './emptied';
@@ -120,6 +120,8 @@ const MANY_GO = 5;
  * Git switch does, has done so.
  */
 const ANOTHER_QUIET_MS = 10_000;
+/** How often a folder's id is looked for once it isn't there, `GONE_QUIET_MS` apart: whoever sets a vault up may be just writing it. */
+const ID_LOOKS = 4;
 /** Of more known files with one content, only those are looked for that have the time of what is there too (`SyncEngine.cameTo`). */
 const ALIKE_MOST = 8;
 /** What went, or was made, within this long before counts along. */
@@ -635,7 +637,12 @@ export class SyncEngine {
 	 */
 	newStore = false;
 
-	constructor(private readonly ports: Ports) {
+	private readonly ports: Ports;
+
+	constructor(given: Ports) {
+		// → KEY: whatever changes the vault's files does so through these (`ownFolder`).
+		const ports: Ports = given.folderChanged ? { ...given, fs: changedOnlyIn(given.fs, () => this.ownFolder()) } : given;
+		this.ports = ports;
 		const clock = ports.clock ?? realClock;
 		this.api = new Api(ports.fetch, ports.device, ports.keys, clock.now, ports.build);
 		this.color = ports.presence?.color ?? null;
@@ -887,11 +894,20 @@ export class SyncEngine {
 			movingFrom: (path) => amongMoves(this.movesFrom, path),
 			waitsForMove: (path, key, then) => this.waitsForMove(path, key, then),
 			whileStarted: (answer) => this.whileStarted(answer),
+			ownFolder: () => this.ownFolder(),
 			cameBack: (rec) => {
 				if (this.api.forAgent && !this.isWanted(rec)) this.cameBack.set(rec.fileId, rec.path);
 			}
 		};
 		this.api.onMarked = () => this.ctx.mayBe.marksChanged();
+		if (ports.folderChanged) {
+			const { commit } = this.api;
+			// → KEY: here, as every new, changed, moved and deleted file goes by this one call.
+			this.api.commit = async (ops, marker) => {
+				await this.ownFolder();
+				return commit(ops, marker);
+			};
+		}
 		this.madeHere = new MadeHere(ports.store, () => this.clock(), (path) => !!this.tree.get(path));
 		this.ctx.staging = new PluginStaging(this.ctx);
 		this.ctx.ownUpdates = new OwnUpdates(this.ctx, ports.ownCodeByUpdaterOnly ?? false);
@@ -904,6 +920,8 @@ export class SyncEngine {
 	async start(): Promise<void> {
 		if (this.started) return;
 		this.started = true;
+		this.folderId = null;
+		this.folderLeft = false;
 		this.missingKnown = false;
 		this.noticed = !!this.ports.deleteBrake;
 		this.audienceKnown = false;
@@ -1023,9 +1041,18 @@ export class SyncEngine {
 	nudge(): void {
 		if (!this.started) return;
 		if (this.signedOut) return;
-		this.trace('nudge', { connected: this.conn.connected });
-		this.conn.nudge();
-		this.readLogQuietly('nudge');
+		const go = () => {
+			if (!this.started) return;
+			this.trace('nudge', { connected: this.conn.connected });
+			this.conn.nudge();
+			this.readLogQuietly('nudge');
+		};
+		if (!this.ports.folderChanged) return go();
+		// → KEY: first of all. The app may have been away for long, and what is read of the log is written into the folder.
+		this.ownFolder().then(go, (e: unknown) => {
+			// REPORT, where the disk gave no answer: the next pass asks again. (Another folder was told of.)
+			if (!this.folderLeft) this.events.emit('error', { message: `Couldn't look at the vault's folder: ${e instanceof Error ? e.message : String(e)}` });
+		});
 	}
 
 	/**
@@ -1265,7 +1292,50 @@ export class SyncEngine {
 			if (verdict === 'other-folder' || verdict === 'not-here') this.events.emit('folder-reset', { reason: verdict, files: tracked.length, kept: proven });
 		}
 		if (known !== id) await store.set(STORE_FOLDER, id);
+		this.folderId = id;
 		return startsOver;
+	}
+
+	/** The id of the folder that this engine runs in (`checkFolder`), or null as long as that isn't settled. */
+	private folderId: string | null = null;
+	/** The folder isn't the one any more that this engine started in, and it is being stopped for that (`Ports.folderChanged`). */
+	private folderLeft = false;
+	/** The folder's id is being looked at just now. */
+	private folderAsked: Promise<void> | null = null;
+
+	/**
+	 * Makes sure that the folder is still the one that this engine started in. Asked before anything of it is compared or sent, and before
+	 * anything is written into it.
+	 * → WHY: on a phone Obsidian stays open for days. The folder was deleted meanwhile, and the vault installed again at the same path: what
+	 *   the new one didn't bring was deleted for everyone, and where it was another person's, the files of both went to both (2026-12-26).
+	 * → KEY: only an id that is really gone, or really another, counts. A disk that gives no answer says nothing: nothing is sent then either, and
+	 *   it is asked again next time.
+	 * → NOTE: it takes one read of a small file, which all who ask meanwhile share.
+	 * @throws when it isn't, or can't be told
+	 */
+	private ownFolder(): Promise<void> {
+		this.folderAsked ??= this.askFolder().finally(() => (this.folderAsked = null));
+		return this.folderAsked;
+	}
+
+	/** The look itself of `ownFolder`, and what follows where the folder isn't this engine's any more. */
+	private async askFolder(): Promise<void> {
+		const { folderChanged } = this.ports;
+		if (!folderChanged || this.folderId === null) return;
+		const refuse = () => {
+			throw new Error("The vault's folder isn't the one that sync started in any more.");
+		};
+		if (this.folderLeft) refuse();
+		let here = await this.folderIdHere();
+		for (let i = 1; here === null && i < ID_LOOKS; i++) {
+			await this.pause(GONE_QUIET_MS);
+			here = await this.folderIdHere();
+		}
+		if (here === this.folderId) return;
+		const tracked = this.tree.all().map(this.places());
+		const change = here !== null ? 'other' : changeOf(tracked, (await this.listDisk()).map((e) => e.path), this.ctx.configDir, ownCodeDir(this.ctx));
+		this.folderLeft = folderChanged(change);
+		refuse();
 	}
 
 	/**
@@ -1323,10 +1393,15 @@ export class SyncEngine {
 		}
 	}
 
-	/** This folder's id (`FOLDER_ID_FILE`), or null when it has none, or not a usable one. */
+	/** This folder's id (`FOLDER_ID_FILE`), or null when it has none, or not a usable one. @throws when it's there and can't be read */
 	private async folderIdHere(): Promise<string | null> {
-		if (!(await this.ports.fs.stat(FOLDER_ID_FILE))) return null;
-		return folderIdIn(await this.ports.fs.readText(FOLDER_ID_FILE));
+		try {
+			return folderIdIn(await this.ports.fs.readText(FOLDER_ID_FILE));
+		} catch (e) {
+			// RECOVER: it isn't there. (Read first: that is all it takes where it is.)
+			if (!(await this.ports.fs.stat(FOLDER_ID_FILE))) return null;
+			throw e;
+		}
 	}
 
 	/**
@@ -7481,13 +7556,19 @@ export class SyncEngine {
 	/**
 	 * @description Another program changed the file of a note that is open live. Every view that shows one asks this before it takes that in,
 	 *   as whatever a view of a live note takes in is with everybody a moment later.
-	 * → KEY: only what is known here is asked, so an edit goes on at once, with or without a connection.
+	 * → KEY: only what is known here is asked, so an edit goes on at once, with or without a connection. And whether this is still the folder
+	 *   that sync started in: in another one, the file is somebody else's.
 	 * @param text - what the file holds now
 	 * @param had - what it held before, as the view last read or saved it
 	 * @returns true: an edit like any other. False: another file may have been put over this one. Every view of the note was let go of by
 	 *   then (`LiveNote.onClosed`, `PUT_OVER`), and shows the file as one that isn't live; the server is asked (`putOver`).
 	 */
 	async mayTakeIn(fileId: string, text: string, had?: string): Promise<boolean> {
+		// (RECOVER: whoever stops sync for that was told of it. Where the disk gave no answer, the next look at the file asks again.)
+		if (!(await this.ownFolder().then(() => true, () => false))) {
+			this.notes.letGo(fileId, PUT_OVER);
+			return false;
+		}
 		const rec = this.tree.byFile(fileId);
 		// (A plugin may have written it, here in Obsidian. The view may ask before anything told of the change: `fileChanged`.)
 		if (rec) this.madeHere.wrote(this.placeOf(rec), this.ports.madeBy?.(this.placeOf(rec)) === 'here');
@@ -7689,6 +7770,7 @@ export class SyncEngine {
 	private async wholePass(): Promise<void> {
 		this.scanFinished = false;
 		if (!(await this.loaded()) || this.signedOut) return;
+		await this.ownFolder();
 		await this.countFirst(true);
 		await this.noticeEmptied();
 		this.ctx.conflicts = 0;

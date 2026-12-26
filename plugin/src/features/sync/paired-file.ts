@@ -49,10 +49,14 @@ export async function writePairedFile(adapter: PairedFileAdapter, device: Device
 
 /**
  * @description Whether the folder's marker names the server, the vault and the person of this pairing (true), or others (false).
+ * @param pairing - one that this device has, or that a join link would make. No `personId`: a person that nobody was before
  * @returns null where it names nobody: it is missing, or can't be understood
  * @throws what the adapter throws
  */
-export async function namesPairing(adapter: Pick<PairedFileAdapter, 'exists' | 'read'>, device: DeviceInfo): Promise<boolean | null> {
+export async function namesPairing(
+	adapter: Pick<PairedFileAdapter, 'exists' | 'read'>,
+	pairing: Pick<DeviceInfo, 'server' | 'vault'> & { personId?: string }
+): Promise<boolean | null> {
 	if (!(await adapter.exists(PAIRED_FILE))) return null
 	const text = await adapter.read(PAIRED_FILE)
 	let file: Partial<PairedFile> | null
@@ -64,7 +68,7 @@ export async function namesPairing(adapter: Pick<PairedFileAdapter, 'exists' | '
 	}
 	if (!file?.server || !file.vault || !file.person) return null
 	const origin = (server: string) => server.replace(/\/+$/, '')
-	return origin(String(file.server)) === origin(device.server) && file.vault === device.vault && file.person === device.personId
+	return origin(String(file.server)) === origin(pairing.server) && file.vault === pairing.vault && file.person === pairing.personId
 }
 
 /** @description Removes the marker, when there is one (this device no longer syncs the folder). */

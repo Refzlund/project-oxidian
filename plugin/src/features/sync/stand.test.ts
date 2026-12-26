@@ -30,14 +30,14 @@ test('each way sync can stand on a device is told apart, and nothing reads as if
 		[at({ joined: false, progress: null }), 'not-joined', false, /^Off: this device hasn't joined a vault, so nothing is sent from it or comes to it\.$/],
 		[at({ joined: false, progress: null, note: "This vault's join link has been used or has expired." }), 'not-joined', false, /nothing is sent .*This vault's join link has been used or has expired\.$/],
 		[at({ starting: true }), 'starting', true, /^Starting…$/],
-		[at({ held: { kind: 'waits', problem: 'Failed to fetch' }, progress: null }), 'waits', true, /^Waiting for your server \(Failed to fetch\)\. This folder came with a join link.*Until then nothing is sent from this device or comes to it\. It asks again by itself\.$/],
+		[at({ held: { kind: 'waits', problem: 'Failed to fetch' }, progress: null }), 'waits', true, /^Waiting for your server \(Failed to fetch\)\. This folder came with a join link.*Until then nothing is sent from this device or comes to it\. It asks again by itself\. If that server is gone for good, press Unpair at the end of Settings → Oxidian → Sync\.$/],
 		[at({ joined: false, held: { kind: 'waits', problem: 'Failed to fetch' }, progress: null }), 'not-joined', false, /^Off/],
 		// (Whatever else is the matter: until it's known whose the folder is, nothing else is.)
 		[at({ held: installing('app'), problem: 'x', starting: true }), 'installing', true, /^Not syncing yet: the Oxidian phone app is still installing a vault in this folder\..* It is looked at again by itself\.$/],
 		[at({ held: installing('setup'), progress: null }), 'installing', true, /^Not syncing yet: Oxidian's setup program is still installing .* Let it finish, or run it again\./],
 		// (Nobody knows any more whether it ever goes on.)
 		[at({ held: installing('app', true), progress: null }), 'installing', false, /^Not syncing: the Oxidian phone app began to install .* more than an hour\. Finish that there\. Or, if this is the folder that this device has been syncing as Arthur, press "Go on as Arthur": everything in it then syncs as Arthur's\.$/],
-		[whose({ is: 'usable', person: 'Basia', vault: null }), 'whose', false, /^Not syncing: this folder has a join link for Basia, while this device syncs the vault as Arthur\. To join as Basia, use the link in a new, empty folder\. To go on as Arthur here, press "Go on as Arthur"/],
+		[whose({ is: 'usable', person: 'Basia', vault: null }), 'whose', false, /^Not syncing: this folder has a join link for Basia, while this device syncs the vault as Arthur\. To join as Basia, use the link in a new, empty folder, or, if the Oxidian phone app installed this vault, install it there again, in a new folder\. To go on as Arthur here, press "Go on as Arthur"/],
 		[whose({ is: 'usable', person: 'Basia', vault: 'Work' }), 'whose', false, /a join link for Basia in the vault "Work", while this device syncs another vault as Arthur/],
 		[whose({ is: 'dead' }), 'whose', false, /^Not syncing: .*used or has expired.*press "Go on as Arthur".*ask for a new link and use it in a new, empty folder\. If the Oxidian phone app installed it, install the vault there again\.$/],
 		[whose({ is: 'none' }), 'whose', false, /^Not syncing: this isn't the folder that this device has been syncing as Arthur/],

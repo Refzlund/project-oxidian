@@ -162,6 +162,8 @@ export interface Ctx {
 	 * store, where nothing that this one learns later may be written.
 	 */
 	whileStarted<T>(answer: Promise<T>): Promise<T>;
+	/** Resolves where the folder is still the one that sync started in (`SyncEngine.ownFolder`). @throws where it isn't, or can't be asked */
+	ownFolder: () => Promise<void>;
 	/** How a note no editor holds is merged when it changed on the disk and in its document at once. */
 	merges: NoteMerges;
 	/** What this device just wrote into files, which another program that saves one now may not have read. */

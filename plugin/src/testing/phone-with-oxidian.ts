@@ -53,6 +53,8 @@ const { SyncController } = await import('../features/sync/index')
 
 /** What outlives Obsidian on the phone, each kept by the folder's path. */
 export interface Phone {
+	/** Obsidian's own id of the vault, by which it keeps the localStorage. The same for whatever folder is at that path. */
+	vault: string
 	disk: PhoneDisk
 	/** Obsidian's localStorage of this folder. */
 	local: Map<string, unknown>
@@ -60,14 +62,18 @@ export interface Phone {
 	databases: Map<string, MemoryStore>
 }
 
-export const newPhone = (): Phone => ({ disk: new Map(), local: new Map(), databases: new Map() })
+export const newPhone = (): Phone => ({ vault: 'vault-1', disk: new Map(), local: new Map(), databases: new Map() })
 
 /** @description A phone just like this one, to go on from the same state more than once. */
-export const copyOf = ({ disk, local, databases }: Phone): Phone => ({
+export const copyOf = ({ vault, disk, local, databases }: Phone): Phone => ({
+	vault,
 	disk: new Map(disk),
 	local: structuredClone(local),
 	databases: new Map([...databases].map(([name, store]) => [name, Object.assign(new MemoryStore(), { data: structuredClone(store.data) })]))
 })
+
+/** @description A copy of the vault's folder beside it, for the same Obsidian: a vault of its own, whose localStorage is empty. IndexedDB is one for all of them. */
+export const folderCopied = ({ disk, databases }: Phone): Phone => ({ vault: 'vault-2', disk: new Map(disk), local: new Map(), databases })
 
 /** The pairing that Oxidian finds on the phone. */
 export const pairingOf = (phone: Phone): DeviceState | null => loadDevice({ loadLocalStorage: (key: string) => phone.local.get(key) ?? null } as never)
@@ -91,7 +97,11 @@ export class PhoneObsidian {
 	/** No request gets anywhere. */
 	offline = false
 	/** Files that another program holds: they can't be deleted. */
-	readonly locked = new Set<string>();
+	readonly locked = new Set<string>()
+	/** Files that the disk gives no answer about. */
+	readonly unreadable = new Set<string>()
+	/** Obsidian is the app that is seen now. */
+	static inFront = true;
 	/** How long a new pairing may still get lost, for the ones opened from now on (`JoinKeys`). */
 	static settlesMs = JOIN_SETTLES_MS;
 	/** Called before each request is sent; what it returns is waited for. */
@@ -112,8 +122,14 @@ export class PhoneObsidian {
 	) {
 		PhoneObsidian.open = this
 		const { adapter } = phoneAdapter(phone.disk, (what) => this.step(what))
+		const { read } = adapter
+		adapter.read = async (path: string) => {
+			if (this.unreadable.has(path)) throw new Error('EBUSY: resource busy or locked')
+			return read.call(adapter, path)
+		}
 		let ready = () => {}
 		const app = {
+			appId: phone.vault,
 			loadLocalStorage: (key: string) => structuredClone(phone.local.get(key) ?? null),
 			saveLocalStorage: (key: string, value: unknown) => {
 				if (this.dead) return
@@ -203,7 +219,7 @@ export class PhoneObsidian {
 		const { start, stop } = SyncEngine.prototype
 		const had = Object.getOwnPropertyDescriptor(globalThis, 'window')
 		const timers = { setInterval, clearInterval, setTimeout, clearTimeout }
-		Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { ...timers, document: { visibilityState: 'visible' } } })
+		Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { ...timers, document: { get visibilityState() { return PhoneObsidian.inFront ? 'visible' : 'hidden' } } } })
 		SyncEngine.prototype.start = function () {
 			engines.atWork.add(this)
 			engines.most = Math.max(engines.most, engines.atWork.size)

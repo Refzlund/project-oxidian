@@ -94,9 +94,12 @@ export function standOf(at: { joined: boolean; note: string | null; held: Held |
 	return { kind: progress.state === 'incomplete' ? 'incomplete' : 'on' }
 }
 
+/** What to do with a join link that isn't for the folder it lies in. (Whoever installed the vault with the phone app never saw the link.) */
+export const INSTEAD = 'use the link in a new, empty folder, or, if the Oxidian phone app installed this vault, install it there again, in a new folder'
+
 /** @description For whom a join link is that this device doesn't use by itself, and what to do with it: a sentence and a half, for after "Oxidian:". */
 export const elsewhereText = ({ person, vault }: { person: string; vault: string | null }): string =>
-	`the join link in this folder is for ${person}${vault ? `, in the vault "${vault}"` : ''}. To join with it, use it in a new, empty folder.`
+	`the join link in this folder is for ${person}${vault ? `, in the vault "${vault}"` : ''}. To join with it, ${INSTEAD}.`
 
 /** @description What the button reads that lets this device's sync start in a folder that isn't known to be its own. */
 export const goOnLabel = ({ you }: Pick<Whose, 'you'>): string => (you ? `Go on as ${you}` : 'Go on as before')
@@ -117,7 +120,7 @@ function whoseText({ link, you }: Whose): string {
 	const button = goOnText({ you })
 	switch (link.is) {
 		case 'usable':
-			return `Not syncing: this folder has a join link for ${link.person}${link.vault ? ` in the vault "${link.vault}"` : ''}, while this device syncs ${link.vault ? 'another vault' : 'the vault'}${as}. To join as ${link.person}, use the link in a new, empty folder. To go on${as} here, ${button}.`
+			return `Not syncing: this folder has a join link for ${link.person}${link.vault ? ` in the vault "${link.vault}"` : ''}, while this device syncs ${link.vault ? 'another vault' : 'the vault'}${as}. To join as ${link.person}, ${INSTEAD}. To go on${as} here, ${button}.`
 		case 'dead':
 			return `Not syncing: this folder came with a join link that has been used or has expired, so there's no telling whose folder it is. If it's the one that this device has been syncing${as}, ${button}. If it was set up anew, or for somebody else, ask for a new link and use it in a new, empty folder. If the Oxidian phone app installed it, install the vault there again.`
 		case 'none':
@@ -143,7 +146,7 @@ export function standText(stand: SyncStand): string {
 		case 'starting':
 			return 'Starting…'
 		case 'waits':
-			return `Waiting for your server (${stand.problem}). This folder came with a join link, and only your server can say whether it's for this device. Until then nothing is sent from this device or comes to it. It asks again by itself.`
+			return `Waiting for your server (${stand.problem}). This folder came with a join link, and only your server can say whether it's for this device. Until then nothing is sent from this device or comes to it. It asks again by itself. If that server is gone for good, press Unpair at the end of Settings → Oxidian → Sync.`
 		case 'whose':
 			return whoseText(stand)
 		case 'installing':

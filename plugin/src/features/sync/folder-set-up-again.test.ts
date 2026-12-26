@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { claimInvite, FOLDER_ID_FILE, generateKeys, keysFrom, STORE_FOLDER } from '@oxidian/sync-client'
+import { claimInvite, FOLDER_ID_FILE, generateKeys, keysFrom, STORE_DEVICE, STORE_FOLDER } from '@oxidian/sync-client'
 import { JOIN_FILE, PAIRED_FILE, seedCodeHash, SETUP_SEED_FILE } from '@oxidian/protocol'
 import { online, until, World, type TestDevice } from '../../../../server/tests/harness'
-import { copyOf, databaseOf, engines, newPhone, onScreen, pairingOf, PhoneObsidian, realFetch, told, type Phone } from '../../testing/phone-with-oxidian'
+import { copyOf, databaseOf, engines, folderCopied, newPhone, onScreen, pairingOf, PhoneObsidian, realFetch, told, type Phone } from '../../testing/phone-with-oxidian'
 import { storeOf } from './device-store'
 import { JOIN_SETTLES_MS } from './join-keys'
 import { elsewhereText, standText } from './stand'
@@ -108,6 +108,7 @@ afterEach(async () => {
 	told.length = 0
 	onScreen.clear()
 	PhoneObsidian.settlesMs = JOIN_SETTLES_MS
+	PhoneObsidian.inFront = true
 	expect(await atLaptops()).toEqual([])
 })
 afterAll(async () => {
@@ -679,6 +680,326 @@ describe('somebody else’s vault, installed where another person’s was delete
 			await closeAll()
 		}
 	})
+})
+
+/** Sync looks at the whole vault, as it does once a minute. What it can't do says so by itself. */
+const looksAtAll = (obsidian: PhoneObsidian) => obsidian.sync.engine!.syncNow().catch(() => {})
+const commits = (requests: string[]) => requests.filter((request) => request.startsWith('POST') && request.endsWith('/commit')).length
+/** What the person was told, but for the devices that the tests before this one made. */
+const toldOfThis = () => told.filter((words) => !words.startsWith('Sync: a new device'))
+/** Whom the folder says it is synced as. */
+const marked = (phone: Phone) => (JSON.parse(textOf(phone, PAIRED_FILE) ?? '{}') as { person?: string }).person ?? null
+
+describe('a vault folder that changes while Obsidian stays open', () => {
+	const PERSONS = [
+		['the same person’s, with files on demand', 'Basia', 'Basia', SINGLE],
+		['somebody else’s', 'Basia', 'Arthur', NOTHING]
+	] as const
+	const LOOKED: [string, boolean | null][] = [
+		['nobody looked', null],
+		['Obsidian looked from behind the other app', false],
+		['Obsidian, in front, had begun to fill the folder again', true]
+	]
+	const FOUND: [string, (obsidian: PhoneObsidian) => unknown][] = [
+		['as the person comes back to it', (obsidian) => obsidian.tell('visibilitychange')],
+		['as sync looks at the vault', looksAtAll],
+		// (With no look at the vault before: the first thing it does is a commit.)
+		['as a file is deleted', (obsidian) => {
+			obsidian.phone.disk.delete('Notes/05.md')
+			obsidian.sync.engine!.fileDeleted('Notes/05.md')
+		}]
+	]
+	test.each(PERSONS.flatMap(([whose, who, on, left]) => LOOKED.flatMap(([meanwhile, seen]) => FOUND.map(([how, find]) => [whose, meanwhile, how, { who, on, left, seen, find }] as const))))(
+		'deleted, and a vault installed there: %s. Until then %s; %s, it joins anew. Nothing is deleted for anybody, and nothing of one reaches the other',
+		async (_whose, _meanwhile, _how, { who, on, left, seen, find }) => {
+			const phone = copyOf(phones[on])
+			const obsidian = open(phone)
+			await obsidian.synced()
+			PhoneObsidian.inFront = false
+			phone.disk.clear()
+			if (seen !== null) {
+				PhoneObsidian.inFront = seen
+				await looksAtAll(obsidian)
+				if (seen) await until(() => marked(phone) !== null && !!obsidian.sync.engine, 20_000)
+				else {
+					// (From behind, nothing is written into it: whoever emptied it may be about to put a vault there.)
+					await Bun.sleep(300)
+					expect([...phone.disk.keys()]).toEqual([])
+				}
+			}
+			installed(phone, who, await deviceCode(who), { left })
+			PhoneObsidian.inFront = true
+			await find(obsidian)
+			await until(() => isJoined(phone), 60_000)
+			await obsidian.synced()
+			// (The third way took a file from the new folder before that was this device's: it comes back.)
+			expect(await notJoined(phone, who, left)).toEqual([])
+			expect([engines.most, marked(phone)]).toEqual([1, laptops[who].info.personId])
+			// One vault was let go of. No other device was made, and none was asked about.
+			expect([claims(obsidian.requests), told.filter((words) => words.includes('Go on as'))]).toEqual([1, []])
+		}
+	)
+
+	test('replaced while the server is out of reach: it is noticed all the same, sync ends, and it joins once the server is back', async () => {
+		const phone = copyOf(phones.Arthur)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		obsidian.offline = true
+		installed(phone, 'Basia', await deviceCode('Basia'))
+		await looksAtAll(obsidian)
+		await until(() => obsidian.sync.engine === null && pairingOf(phone) === null, 20_000)
+		obsidian.offline = false
+		obsidian.tell('online')
+		// (Without an answer, a device that isn't in a vault asks in the join form, whose link the person uses.)
+		await obsidian.sync.join(linkOf((JSON.parse(textOf(phone, JOIN_FILE)!) as { code: string }).code), 'New phone')
+		await obsidian.synced()
+		expect(await notJoined(phone, 'Basia')).toEqual([])
+	})
+
+	test('replaced just as sync has started there, and what goes with it hasn’t yet: it joins anew all the same', async () => {
+		const phone = await asBeforeIds(copyOf(phones.Arthur))
+		put(phone, JOIN_FILE, joinFile(await deviceCode('Basia')))
+		const obsidian = open(phone)
+		await until(() => obsidian.sync.stand.kind === 'whose', 20_000)
+		const code = await deviceCode('Basia')
+		const { bindings } = obsidian.sync as unknown as { bindings: { refresh(): Promise<void> } }
+		const { refresh } = bindings
+		bindings.refresh = async () => {
+			bindings.refresh = refresh
+			await until(() => marked(phone) !== null)
+			installed(phone, 'Basia', code)
+			await Bun.sleep(1_500)
+		}
+		await obsidian.sync.goOn()
+		await until(() => isJoined(phone), 20_000)
+		await obsidian.synced()
+		expect([await notJoined(phone, 'Basia'), engines.most]).toEqual([[], 1])
+	})
+
+	test.each(['closed', 'open'])('what a note holds in somebody else’s folder never goes into the note of the same name, which needs no commit: %s', async (is) => {
+		const phone = copyOf(phones.Arthur)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		const engine = obsidian.sync.engine!
+		const note = is === 'open' ? (await engine.openNote('Notes/00.md'))! : null
+		const closed: string[] = []
+		note?.onClosed((reason) => void closed.push(reason))
+		installed(phone, 'Basia', await deviceCode('Basia'))
+		const hers = 'what Notes/00.md says\nand a line that is only on her phone yet\n'
+		put(phone, 'Notes/00.md', hers)
+		// (It doesn't join before this test is over.)
+		obsidian.beforeRequest = (request) => (request.startsWith('GET /join/') ? new Promise(() => {}) : undefined)
+		// What a view that shows it asks before it takes in what is on the disk.
+		if (note) expect([await engine.mayTakeIn(note.fileId, hers, contentOf('Notes/00.md')), closed]).toEqual([false, ['put-over']])
+		else engine.fileChanged('Notes/00.md')
+		await until(() => questions(obsidian.requests) > 0, 20_000)
+		expect(obsidian.sync.engine).toBeNull()
+		expect(await atLaptops()).toEqual([])
+	})
+
+	test.each([
+		['deleted, all that is in it', (phone: Phone) => phone.disk.clear()],
+		['deleted, and Obsidian wrote its own settings into it since', (phone: Phone) => {
+			phone.disk.clear()
+			put(phone, '.obsidian/workspace.json', '{}')
+		}],
+		['with only Oxidian’s own folder deleted, and three notes with it', (phone: Phone) => {
+			for (const path of [...phone.disk.keys()]) if (path.startsWith('.oxidian/') || NOTES.slice(3, 6).includes(path)) phone.disk.delete(path)
+		}]
+	])('%s: it is filled again, as the same device, nothing is deleted for anybody, and the next start asks nothing', async (_what, take) => {
+		const phone = copyOf(phones.Basia)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		take(phone)
+		for (const path of NOTES.slice(3, 6)) obsidian.sync.engine!.fileDeleted(path)
+		await looksAtAll(obsidian)
+		await until(() => !!obsidian.sync.engine && marked(phone) !== null, 20_000)
+		await obsidian.synced()
+		expect([...(await atLaptops()), ...(await notOnPhone(phone, 'Basia'))]).toEqual([])
+		expect([obsidian.sync.stand, engines.most, marked(phone)]).toEqual([{ kind: 'on' }, 1, laptops.Basia.info.personId])
+		await closeAll()
+		told.length = 0
+
+		const next = open(phone)
+		await next.synced()
+		expect([...(await atLaptops()), ...(await notOnPhone(phone, 'Basia'))]).toEqual([])
+		expect([pairingOf(phone)!.device.deviceId, toldOfThis()]).toEqual([oldDevice('Basia'), []])
+	})
+
+	test('a folder replaced in the middle of a first sync: from that moment on, nothing more of the one person’s comes down into the other’s', async () => {
+		for (const at of [0.2, 0.6]) {
+			const phone = newPhone()
+			put(phone, JOIN_FILE, joinFile(await deviceCode('Arthur')))
+			const obsidian = open(phone)
+			await until(() => visible(phone.disk.keys()).length > vaultOf('Arthur').length * at, 20_000)
+			installed(phone, 'Basia', await deviceCode('Basia'))
+			await until(() => pairingOf(phone)?.device.personId === laptops.Basia.info.personId, 60_000)
+			await obsidian.synced()
+			expect(await notJoined(phone, 'Basia')).toEqual([])
+			await closeAll()
+		}
+	})
+
+	test('its id written a moment after the rest of the folder: that is no folder without one', async () => {
+		const phone = copyOf(phones.Basia)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		const { engine } = obsidian.sync
+		const id = phone.disk.get(FOLDER_ID_FILE)!
+		phone.disk.delete(FOLDER_ID_FILE)
+		const looked = looksAtAll(obsidian)
+		await Bun.sleep(400)
+		phone.disk.set(FOLDER_ID_FILE, id)
+		await looked
+		await Bun.sleep(100)
+		expect([obsidian.sync.engine === engine, toldOfThis(), await notOnPhone(phone, 'Basia')]).toEqual([true, [], []])
+	})
+
+	test('a stranger’s files in it, with no id and nothing that says who puts them there: nothing starts, and the person is asked', async () => {
+		const phone = copyOf(phones.Arthur)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		const before = commits(obsidian.requests)
+		phone.disk.clear()
+		for (const path of ['Basia/plans.md', 'Basia/letters.md', NOTES[0]]) put(phone, path, 'hers alone\n')
+		for (const path of ['Basia/plans.md', NOTES[0]]) obsidian.sync.engine!.fileChanged(path)
+		await until(() => obsidian.sync.stand.kind === 'whose', 20_000)
+		expect([obsidian.sync.stand, obsidian.sync.engine, commits(obsidian.requests)]).toEqual([{ kind: 'whose', link: { is: 'none' }, you: 'Arthur' }, null, before])
+		expect([visible(phone.disk.keys()), marked(phone)]).toEqual([['Basia/letters.md', 'Basia/plans.md', NOTES[0]], null])
+		expect(await atLaptops()).toEqual([])
+	})
+
+	test('its id taken away again and again: sync doesn’t start over for ever. The person is asked, and goes on', async () => {
+		const phone = copyOf(phones.Basia)
+		const obsidian = open(phone)
+		let starts = 0
+		for (; obsidian.sync.stand.kind !== 'whose' && starts < 9; starts++) {
+			await obsidian.synced()
+			for (const path of [FOLDER_ID_FILE, PAIRED_FILE]) phone.disk.delete(path)
+			const { engine } = obsidian.sync
+			await looksAtAll(obsidian)
+			await until(() => obsidian.sync.stand.kind === 'whose' || (!!obsidian.sync.engine && obsidian.sync.engine !== engine), 20_000)
+		}
+		expect([starts, obsidian.sync.stand]).toEqual([4, { kind: 'whose', link: { is: 'none' }, you: 'Basia' }])
+		await obsidian.sync.goOn()
+		await obsidian.synced()
+		expect([...(await atLaptops()), ...(await notOnPhone(phone, 'Basia'))]).toEqual([])
+	})
+
+	test('a disk that gives no answer about the id says nothing: sync isn’t stopped for that, and sends nothing until it is read', async () => {
+		const phone = copyOf(phones.Basia)
+		const obsidian = open(phone)
+		await obsidian.synced()
+		const { engine } = obsidian.sync
+		const [note, before] = [phone.disk.get('Notes/07.md')!, commits(obsidian.requests)]
+		obsidian.unreadable.add(FOLDER_ID_FILE)
+		phone.disk.delete('Notes/07.md')
+		engine!.fileDeleted('Notes/07.md')
+		obsidian.tell('visibilitychange')
+		await looksAtAll(obsidian)
+		await Bun.sleep(1_500)
+		await looksAtAll(obsidian)
+		expect([obsidian.sync.engine === engine, commits(obsidian.requests), toldOfThis()]).toEqual([true, before, []])
+		expect(await atLaptops()).toEqual([])
+
+		phone.disk.set('Notes/07.md', note)
+		obsidian.unreadable.clear()
+		await obsidian.synced()
+		expect([obsidian.sync.engine === engine, obsidian.sync.stand, await notOnPhone(phone, 'Basia')]).toEqual([true, { kind: 'on' }, []])
+	})
+
+	test('a vault put on top of another person’s, whose files are still there: nothing is sent, and the person is asked, with a pairing or without', async () => {
+		for (const without of [false, true]) {
+			const phone = copyOf(phones.Arthur)
+			put(phone, JOIN_FILE, joinFile(await deviceCode('Basia')))
+			if (without) {
+				phone.local.clear()
+				phone.databases.clear()
+			} else put(phone, FOLDER_ID_FILE, NEW_ID)
+			const before = await devices('Basia')
+			const obsidian = open(phone)
+			await until(() => told.length > 0, 20_000)
+			await Bun.sleep(300)
+			expect([obsidian.sync.engine, claims(obsidian.requests), pairingOf(phone)?.device.deviceId ?? null]).toEqual([null, 0, without ? null : oldDevice('Arthur')])
+			expect(told).toEqual([expect.stringMatching(without ? /^Oxidian doesn't join by itself here: this vault's join link is for Basia, .*synced as somebody else.*install it there again/ : /for Basia, .*Go on as Arthur/)])
+			expect([await atLaptops(), await devices('Basia')]).toEqual([[], before])
+			await closeAll()
+			told.length = 0
+			onScreen.clear()
+		}
+		// With a link for the very person whose it was, it joins by itself.
+		const phone = copyOf(phones.Arthur)
+		phone.local.clear()
+		phone.databases.clear()
+		put(phone, JOIN_FILE, joinFile(await deviceCode('Arthur')))
+		const obsidian = open(phone)
+		await until(() => isJoined(phone), 20_000)
+		await obsidian.synced()
+		expect(await notJoined(phone, 'Arthur')).toEqual([])
+	})
+})
+
+test('a copy of the folder, opened as a vault of its own while the join may still get lost: it is not that device, and says what to do', async () => {
+	const phone = newPhone()
+	put(phone, JOIN_FILE, joinFile(await deviceCode('Basia')))
+	const first = open(phone)
+	await until(() => isJoined(phone), 20_000)
+	await first.synced()
+	await closeAll()
+	const before = await devices('Basia')
+	told.length = 0
+
+	const copy = folderCopied(phone)
+	const second = open(copy)
+	await until(() => told.length > 0, 20_000)
+	await Bun.sleep(300)
+	expect([pairingOf(copy), second.sync.engine, told]).toEqual([null, null, [expect.stringContaining("This vault's join link has been used or has expired")]])
+	expect(await devices('Basia')).toBe(before)
+	await closeAll()
+	// (The first one goes on as it was, also where its pairing got lost: the keys are still its own.)
+	phone.local.clear()
+	const again = open(phone)
+	await until(() => isJoined(phone), 20_000)
+	await again.synced()
+	expect([await notJoined(phone, 'Basia'), await devices('Basia')]).toEqual([[], before])
+})
+
+test('a join file that came with another folder, just as the pairing before counts as safe: it stays, and this device joins with it', async () => {
+	PhoneObsidian.settlesMs = 5_000
+	const phone = newPhone()
+	put(phone, JOIN_FILE, joinFile(await deviceCode('Arthur')))
+	const obsidian = open(phone)
+	await until(() => isJoined(phone), 20_000)
+	const joined = Date.now()
+	await obsidian.synced()
+	expect(textOf(phone, JOIN_FILE)).not.toBeNull()
+	installed(phone, 'Basia', await deviceCode('Basia'))
+	const file = textOf(phone, JOIN_FILE)
+	await Bun.sleep(joined + 6_000 - Date.now())
+	expect([textOf(phone, JOIN_FILE), pairingOf(phone)!.device.personId]).toEqual([file, laptops.Arthur.info.personId])
+	obsidian.tell('visibilitychange')
+	await until(() => pairingOf(phone)?.device.personId === laptops.Basia.info.personId, 20_000)
+	await obsidian.synced()
+	expect(await notJoined(phone, 'Basia')).toEqual([])
+})
+
+test('a pairing from before each had a database of its own, whose database another vault of the same person took: it isn’t asked whose the folder is', async () => {
+	const phone = await asBeforeIds(copyOf(phones.Basia))
+	const { store: name, ...old } = pairingOf(phone)!
+	const [[key]] = [...phone.local].filter(([, value]) => (value as { store?: string } | null)?.store === name)
+	phone.local.set(key, old)
+	phone.disk.delete(PAIRED_FILE)
+	const shared = phone.databases.get(name!)!
+	phone.databases.delete(name!)
+	await shared.set(STORE_DEVICE, 'another-device')
+	await shared.set(STORE_FOLDER, 'Another-folder')
+	phone.databases.set(storeOf(old), shared)
+	const obsidian = open(phone)
+	await until(() => !!obsidian.sync.engine || obsidian.sync.stand.kind === 'whose', 20_000)
+	await obsidian.synced()
+	expect([obsidian.sync.stand, pairingOf(phone)!.device.deviceId]).toEqual([{ kind: 'on' }, oldDevice('Basia')])
+	expect([...(await atLaptops()), ...(await notOnPhone(phone, 'Basia'))]).toEqual([])
+	expect(await shared.get<string>(STORE_FOLDER)).toBe('Another-folder')
 })
 
 describe('a device that the server took out of the vault', () => {

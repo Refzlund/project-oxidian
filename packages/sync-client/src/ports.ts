@@ -3,6 +3,7 @@
  */
 import type { MobileDataSettings } from '@oxidian/protocol';
 import type { DeviceModeSetting } from './device-modes';
+import type { FolderChange } from './folder-identity';
 import type { NetworkState } from './mobile-data';
 import type { NoteMerges } from './note-merges';
 
@@ -227,6 +228,13 @@ export interface Ports {
 	 * copy that may be older. Default: every change goes (a computer, where the owner's own builds are installed).
 	 */
 	ownCodeByUpdaterOnly?: boolean;
+	/**
+	 * The folder isn't the one any more that the engine started in, or has lost its id: as long as that is so, the engine reads, writes and
+	 * sends nothing. Whoever runs it stops it, and finds out anew whose folder that is.
+	 * None: only `start` looks whose the folder is (an agent's machine, whose folder nobody else fills).
+	 * @returns false: nothing can be done about it now. It's looked at again, and told of again
+	 */
+	folderChanged?: (change: FolderChange) => boolean;
 	/** This device joined an existing vault: on its first complete sync the vault's settings win (see `Ctx.adoptConfig`). */
 	adoptConfig?: boolean;
 	/**

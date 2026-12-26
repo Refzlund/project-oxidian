@@ -16,6 +16,7 @@ import {
 	joinedNotStartedMessage,
 	joinFormNames,
 	joinWith,
+	markAgain,
 	ownFolderId,
 	readJoinFile,
 	runJoinFile,
@@ -162,7 +163,7 @@ function world(opts: {
 		onPhone: false,
 		triedWith: async () => opts.tried ?? null,
 		known: async () => ({ id: opts.recorded ?? null, joinedCode: opts.joinedCode ?? null }),
-		letGo: async () => void (stored = null),
+		letGo: () => void (stored = null),
 		fetch: async (url) => {
 			did.fetched.push(url)
 			return opts.answer ?? new Response(JSON.stringify(info('device')))
@@ -346,10 +347,37 @@ describe('whether the pairing found here is this folder’s', () => {
 			expect(await settled({ joinFile, syncedAs: 'not json' })).toEqual(starts('d', 0))
 		})
 
-		test('that is no proof beside a join file, nor beside an install that isn’t through', async () => {
-			for (const ids of NO_PROOF) expect(await settled({ ...ids, syncedAs: marker(), answer: used() })).toEqual(holds(whose({ is: 'dead' }), 1))
-			expect(await settled({ folderId: NEW, recorded: OLD, syncedAs: marker(), answer: used() })).toEqual(starts(null, 0))
+		test('that is no proof beside a join file, nor beside an install that isn’t through. Nor is it a new folder then, whatever its id', async () => {
+			const isNew = { folderId: NEW, recorded: OLD, answer: used() }
+			for (const ids of [...NO_PROOF, isNew]) expect(await settled({ ...ids, syncedAs: marker(), answer: used() })).toEqual(holds(whose({ is: 'dead' }), 1))
+			for (const syncedAs of [undefined, marker({ personId: 'someone-else' })]) expect(await settled({ ...isNew, syncedAs })).toEqual(starts(null, 0))
 			expect(await settled({ joinFile, syncedAs: marker(), seed: '' })).toEqual(holds(installing('app'), 0))
+		})
+
+		test('once it has lost what says so while sync ran in it, it gets an id and says so again: the pairing starts there, and starts over', async () => {
+			const { ports, files, did } = world({ paired: here, joinFile, recorded: OLD })
+			await markAgain(ports)
+			expect([files.get(PAIRED_FILE), wasGiven(files.get(FOLDER_ID_FILE)!), did.fetched]).toEqual([marker(), true, []])
+			expect(await settlePairing(ports, 30)).toEqual({ go: 'start' })
+			expect(loadDevice(ports.app)!.device.deviceId).toBe('d')
+		})
+
+		test('but not where somebody has come into it since, also in that very moment: with a join file, an id, or an install that isn’t through', async () => {
+			const comes: [string, string][] = [[JOIN_FILE, JSON.stringify(file)], [FOLDER_ID_FILE, NEW], [SETUP_SEED_FILE, '']]
+			for (const [path, text] of comes)
+				for (const late of [false, true]) {
+					const { ports, files } = world({ paired: here, joinFile, recorded: OLD, ...(late ? {} : { [path === JOIN_FILE ? 'joinFile' : path === FOLDER_ID_FILE ? 'folderId' : 'seed']: text }) })
+					const { write } = ports.adapter
+					if (late)
+						ports.adapter.write = async (at, data) => {
+							await write(at, data)
+							if (at === FOLDER_ID_FILE) files.set(path, text)
+						}
+					await markAgain(ports)
+					expect([path, late, files.has(PAIRED_FILE)]).toEqual([path, late, false])
+					expect(files.get(FOLDER_ID_FILE) === undefined || files.get(FOLDER_ID_FILE) === NEW || late).toBe(true)
+					expect((await settlePairing(ports, 30)).go === 'start' && loadDevice(ports.app) !== null).toBe(false)
+				}
 		})
 
 		test('an install that has written nothing for an hour is given up: the person may say whose the folder is', async () => {
@@ -393,7 +421,7 @@ describe('whether the pairing found here is this folder’s', () => {
 					app: { loadLocalStorage: (key: string) => (asked ? then : ports.app.loadLocalStorage(key)) as unknown },
 					fetch: async () => ((asked = true), answer.clone()),
 					known: async ({ device }) => ({ id: device.deviceId === 'new' ? NEW : null, joinedCode: null }),
-					letGo: async () => void (letGo = true)
+					letGo: () => void (letGo = true)
 				}))
 				expect({ at: left.at, letGo }).toEqual({ at: { go: 'start' }, letGo: false })
 			}
@@ -445,7 +473,7 @@ describe('whether the pairing found here is this folder’s', () => {
 
 		test('of somebody else’s the person is told, and never that it could be used in this folder', async () => {
 			const { then, told } = await after({ answer: usable('device', 'someone-else') })
-			expect([then, told]).toEqual(['stay', ['Oxidian: the join link in this folder is for Basia. To join with it, use it in a new, empty folder.']])
+			expect([then, told]).toEqual(['stay', ['Oxidian: the join link in this folder is for Basia. To join with it, use the link in a new, empty folder, or, if the Oxidian phone app installed this vault, install it there again, in a new folder.']])
 			expect((await after({ answer: usable('device', 'someone-else') }, () => ({ isOver: () => true }))).told).toEqual([])
 		})
 	})

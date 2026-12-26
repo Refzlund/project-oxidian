@@ -4,7 +4,7 @@ export type { AtServer, ByteHash, WhyNot, WhyUnknown } from './at-server';
 export type { HeldFileHere, HeldKind } from './outgoing';
 export type { HeldFolderMove } from './owed-moves';
 export { AgentApi, joinWorkspace, workspaceSessions, type Machine, type WorkspaceLogin } from './agent-api';
-export { FOLDER_ID_FILE, folderIdIn, newFolderId, STORE_DEVICE, STORE_FOLDER, wasGiven } from './folder-identity';
+export { FOLDER_ID_FILE, folderIdIn, newFolderId, STORE_DEVICE, STORE_FOLDER, wasGiven, type FolderChange } from './folder-identity';
 export { modeFor, settingFor, within, type DeviceMode, type DeviceModeSetting } from './device-modes';
 export { Api, setupVault, claimInvite, vaultUrl, type FileVersion, type HeldFile } from './api';
 export { generateKeys, keysFrom, type StoredKeys } from './keys';

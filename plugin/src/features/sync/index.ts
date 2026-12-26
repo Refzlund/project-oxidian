@@ -14,6 +14,7 @@ import {
 	StoreOfAnotherDevice,
 	type DeletedBy,
 	type EngineEvents,
+	type FolderChange,
 	type LocalStore,
 	type SocketLike,
 	type SyncProgress
@@ -32,6 +33,7 @@ import {
 	folderIdHere,
 	goOnHere,
 	joinWith,
+	markAgain,
 	ownFolderId,
 	renewFolderId,
 	runJoinFile,
@@ -42,7 +44,7 @@ import {
 	type Settled,
 	type SettlePorts
 } from './join-file'
-import { JoinKeys } from './join-keys'
+import { JoinKeys, type JoinPlace } from './join-keys'
 import { askAboutMissing, MissingQuestion } from './missing-notice'
 import { personNoticeText, startedOverText } from './notice-text'
 import { OwnDeletes } from './own-deletes'
@@ -357,6 +359,10 @@ export class SyncController {
 	private linkIsDead = false
 	/** How often sync was stopped here (not: failed to start). What began before the last time goes no further. */
 	private stops = 0
+	/** Settles, never rejecting, once the start that is under way is over (`start`). */
+	private startEnd: Promise<unknown> = Promise.resolve()
+	/** How often the folder that sync ran in was given an id again, since Obsidian started (`folderChanged`). */
+	private marked = 0
 
 	/**
 	 * What this folder needs when Obsidian has opened it: the sync of the pairing this device has, once it's sure that the
@@ -411,10 +417,8 @@ export class SyncController {
 					await store.close()
 				}
 			},
-			letGo: async () => {
-				saveDevice(this.plugin.app, null)
-				await this.unmarkPaired()
-			}
+			// (What the folder says of whom it was synced as stays: a link for anybody else asks about that, see `runJoinFile`.)
+			letGo: () => saveDevice(this.plugin.app, null)
 		}
 	}
 
@@ -483,7 +487,15 @@ export class SyncController {
 	 *   records this folder proves are taken from it (`Ports.adoptFrom`); it is only read
 	 * @throws what starting the engine throws; the engine is stopped and dropped first, so nothing syncs half-started
 	 */
-	async start(takeFrom?: string): Promise<void> {
+	start(takeFrom?: string): Promise<void> {
+		const started = this.startNow(takeFrom)
+		// RECOVER: whoever asked for it is told; `beginAgain` only waits for its end.
+		this.startEnd = started.catch(() => {})
+		return started
+	}
+
+	/** `start` itself, also for the start that follows within one. */
+	private async startNow(takeFrom?: string): Promise<void> {
 		const { stops } = this
 		this.startProblem = null
 		this.release()
@@ -517,6 +529,7 @@ export class SyncController {
 		const state = this.device
 		if (!state || this.engine) return
 		const { app } = this.plugin
+		const { stops } = this
 		const settings = this.plugin.settings.data.sync
 		this.store = this.databases.open(storeOf(state))
 		const shared = takeFrom ? this.databases.open(takeFrom) : null
@@ -531,6 +544,15 @@ export class SyncController {
 			merges: this.merges,
 			transfers: Platform.isMobile ? LIMITS.transfersMobile : LIMITS.transfersDesktop,
 			ownCodeByUpdaterOnly: !Platform.isDesktopApp,
+			folderChanged: (change) => {
+				// (Being stopped already: the next start finds out.)
+				if (this.stops !== stops) return false
+				// → KEY: on a phone, only once Obsidian is in front again. Whoever emptied the folder is in another app, and may be just about to
+				//   install a vault there: given an id by now, the folder would pass for this pairing's.
+				if (change === 'bare' && Platform.isMobile && window.document.visibilityState !== 'visible') return false
+				void this.folderChanged(change)
+				return true
+			},
 			deletedBy: (path) => this.deletedBy(path),
 			madeBy: (path) => this.ownMakes?.by(path) ?? null,
 			savedHere: async (path, text) => (await this.ownSaves?.saved(path, text)) ?? null,
@@ -658,7 +680,7 @@ export class SyncController {
 			if (e instanceof StoreOfAnotherDevice && !state.store) {
 				console.warn(`Oxidian: this vault's sync database is another device's (${e.owner}); this device gets its own.`)
 				saveDevice(this.plugin.app, newPairing(state))
-				return this.start(storeOf(state))
+				return this.startNow(storeOf(state))
 			}
 			throw e
 		}
@@ -712,15 +734,46 @@ export class SyncController {
 			if (this.engine !== engine) return
 			if (then === 'wait') this.joinTimer = window.setTimeout(() => void this.removedHere(engine, tries + 1), askAgainMs(tries))
 			if (then !== 'join') return
-			await this.stopEngine()
-			await this.settlePorts().letGo()
-			// (The start that this engine came of may be in its last steps: `begin` would do nothing beside it.)
-			await this.beginning?.catch(() => {})
-			await this.begin()
+			await this.beginAgain(async () => this.settlePorts().letGo())
 		} catch (e) {
 			// REPORT: the Sync page goes on saying that this device was removed. The next start tries again.
 			console.error('Oxidian: joining again after this device was removed failed', e)
 		}
+	}
+
+	/**
+	 * The folder isn't the one any more that sync started in, or has lost its id (`Ports.folderChanged`): sync ends, also in the notes that are
+	 * open, and whose the folder is gets settled from the start, as when Obsidian opens it. Never throws.
+	 * → KEY: an id that was only lost is given back first, with what says whose the folder is: otherwise a vault that is all right would be held.
+	 *   Sync starts over there. What went missing along with the id comes back, and is deleted for nobody.
+	 */
+	private async folderChanged(change: FolderChange): Promise<void> {
+		console.warn('Oxidian: the vault folder changed while sync ran:', change)
+		try {
+			await this.beginAgain(async () => {
+				// (Where something takes it away again and again, the person is asked. Nothing goes round in circles.)
+				if (change === 'bare' && this.marked++ < MARKED_MOST) await markAgain(this.settlePorts())
+			})
+		} catch (e) {
+			this.notStarted(e)
+		}
+	}
+
+	/**
+	 * Ends the sync that runs, and begins from the start.
+	 * @param first - what is done in between, with nothing at work in the folder
+	 * @throws what `first` and `begin` throw
+	 */
+	private async beginAgain(first: () => Promise<void>): Promise<void> {
+		await this.stopEngine()
+		const { stops } = this
+		// (The start that the engine came of may be in its last steps: `begin` would do nothing beside it.)
+		await this.beginning?.catch(() => {})
+		await this.joining
+		await this.startEnd
+		if (this.stops !== stops) return
+		await first()
+		if (this.stops === stops) await this.begin()
 	}
 
 	/** This plugin made a pairing since Obsidian started (and said what it had to say about it). */
@@ -857,7 +910,8 @@ export class SyncController {
 	 * @throws what claiming throws, and giving the folder its id or keeping the keys: the code isn't used then
 	 */
 	private async claim({ server, vault, code }: Invite, deviceName: string, personName?: string): Promise<{ device: DeviceState['device']; keys: DeviceState['keys'] }> {
-		const keys = await this.joinKeys.for(code, await ownFolderId(this.plugin.app.vault.adapter))
+		const folder = await ownFolderId(this.plugin.app.vault.adapter)
+		const keys = await this.joinKeys.for(code, this.placeOf(folder))
 		try {
 			return { device: await claimInvite(fetchWithin(this.claimMs), server, vault, { code, personName, deviceName }, keysFrom(keys)), keys }
 		} catch (e) {
@@ -865,6 +919,12 @@ export class SyncController {
 			if (e instanceof SyncError && e.code === 'invite-used') await this.joinKeys.forget(keys)
 			throw e
 		}
+	}
+
+	/** This vault as Obsidian has it open, for `JoinKeys`: null where Obsidian doesn't say which one it is. */
+	private placeOf(folder: string): JoinPlace | null {
+		const { appId } = this.plugin.app as unknown as { appId?: unknown }
+		return typeof appId === 'string' && appId ? { vault: appId, folder } : null
 	}
 
 	/** A join under way, from before its code is used until sync has started with the pairing. */
@@ -910,7 +970,7 @@ export class SyncController {
 			onPhone: Platform.isMobile,
 			triedWith: async (code) => {
 				const here = await folderIdHere(app.vault.adapter)
-				return here ? this.joinKeys.triedWith(code, here) : null
+				return here ? this.joinKeys.triedWith(code, this.placeOf(here)) : null
 			},
 			notify: (message, sticky) => {
 				// (Found again as it was: it has been told.)
@@ -1415,6 +1475,9 @@ export class SyncController {
 
 /** Whether what keeps sync from starting may pass while nobody does anything, so that it's looked at every now and then: not where a join link asks for the person's word. */
 const mayPass = (why: Held): boolean => why.kind !== 'whose' || why.link.is === 'none'
+
+/** How often a folder is given its id again before the person is asked (`folderChanged`). */
+const MARKED_MOST = 3
 
 /** What a notice of it is about: another one is due only when that changes, not with each reason why a server gives no answer. */
 const heldAbout = (why: Held): string => (why.kind === 'waits' ? why.kind : JSON.stringify(why))

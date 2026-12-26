@@ -45,8 +45,8 @@ import {
 import { FOLDER_ID_FILE, folderIdIn, newFolderId, wasGiven, type Ports, type StoredKeys } from '@oxidian/sync-client'
 import { loadDevice, personOf, type DeviceState } from './device-store'
 import { inviteLink, type Invite } from './invite'
-import { namesPairing } from './paired-file'
-import { elsewhereText } from './stand'
+import { namesPairing, writePairedFile } from './paired-file'
+import { elsewhereText, INSTEAD } from './stand'
 
 /**
  * @description Reads the join file's text. Null when it isn't JSON or its server, vault or code can't be used (the
@@ -177,6 +177,13 @@ export function askJoinMessage(why: 'name' | 'yaos' | 'unknown', vaultName?: str
 	return `Oxidian couldn't reach this vault's server to join${vault}. Check the connection, then press Join in Oxidian's settings → Sync (it also tries again when Obsidian next starts).`
 }
 
+/**
+ * @description What the person reads when the join form opens for a folder that was last synced as somebody else, or in another vault
+ *   (`PAIRED_FILE`): what is in it would go to `person`, for whom the link is.
+ */
+export const anothersFolderMessage = (person: string): string =>
+	`Oxidian doesn't join by itself here: this vault's join link is for ${person}, and this folder was last synced as somebody else, or in another vault. If you join, everything in it syncs as ${person}'s from then on. If that is what you want, press Join in Oxidian's settings → Sync. If not, ${INSTEAD}.`
+
 /** What the join file's steps may do: the plugin's own pieces in Obsidian, stand-ins in tests. */
 export interface JoinFilePorts {
 	/**
@@ -240,7 +247,7 @@ export interface SettlePorts extends JoinFilePorts {
 	/** What this pairing's sync database says. */
 	known: (pairing: DeviceState) => Promise<KnownFolder>
 	/** Forgets this device's pairing. Its database stays as it is. */
-	letGo: () => Promise<void>
+	letGo: () => void
 }
 
 /** Nobody but the person can say whose this folder is, so nothing syncs until they do. */
@@ -284,7 +291,7 @@ export type Settled = { go: 'start' } | { go: 'wait'; why: string } | { go: 'hol
  *   and take what isn't for deleted.
  *
  *   - The folder has the id that the pairing's database recorded: it's the pairing's own.
- *   - It has an id, and the database recorded another one: it's a new folder. The pairing is let go of, and this device joins
+ *   - It has an id, and the database recorded another one: it's a new folder (unless it names this pairing, `PAIRED_FILE`). The pairing is let go of, and this device joins
  *     with the file as one that never joined, whoever the file is for. The pairing never comes back.
  *   - One of the two has no id: nothing says whether it's new. This device joins anew only with a code that can be used, for
  *     the very person and vault it is paired with. Otherwise the person is asked.
@@ -310,8 +317,9 @@ export async function settlePairing(ports: SettlePorts, answerMs = ANSWER_MS): P
 
 	const found = await joinFileHere(adapter)
 	if (!found) return withoutJoinFile(ports, pairing, known, here)
-	// (An id that Oxidian gave the folder, for want of any, doesn't say that it's new.)
-	const isNew = !!here && !!known.id && !wasGiven(here)
+	// (An id that Oxidian gave the folder, for want of any, doesn't say that it's new. Nor does any in a folder that says it was synced as this very
+	// pairing: a vault was put on top of what was there, and that may still be in it.)
+	const isNew = !!here && !!known.id && !wasGiven(here) && (await namesPairing(adapter, pairing.device)) !== true
 	const link = isNew ? null : await whoseLink(ports, pairing, found.file, answerMs)
 
 	if (ports.isOver()) return { go: 'start' }
@@ -319,7 +327,7 @@ export async function settlePairing(ports: SettlePorts, answerMs = ANSWER_MS): P
 	if (!isPairedAs(ports, pairing)) return settlePairing(ports, answerMs)
 	if (link?.is === 'unknown') return { go: 'wait', why: link.why }
 	if (link && link.is !== 'ours') return { go: 'hold', at: { kind: 'whose', link, you: personOf(pairing) } }
-	await ports.letGo()
+	ports.letGo()
 	return { go: 'start' }
 }
 
@@ -407,9 +415,11 @@ async function whoseLink(ports: JoinFilePorts, { device }: DeviceState, file: Jo
 	const { info } = check
 	const isHere = sameVault(device, file)
 	if (isHere && info.kind === 'device' && info.personId === device.personId) return { is: 'ours' }
-	const person = info.kind === 'person' ? (file.personName ?? 'somebody new') : (info.personName ?? 'somebody else')
-	return { is: 'usable', person, vault: isHere ? null : (file.vaultName ?? info.vaultName) }
+	return { is: 'usable', person: personFor(info, file), vault: isHere ? null : (file.vaultName ?? info.vaultName) }
 }
+
+/** For whom a join file's link is, in words. */
+const personFor = (info: JoinInfo, file: JoinFile): string => (info.kind === 'person' ? (file.personName ?? 'somebody new') : (info.personName ?? 'somebody else'))
 
 /** Whether this device's pairing is still that one. */
 const isPairedAs = (ports: Pick<JoinFilePorts, 'app'>, { device }: DeviceState) => pairedVault(ports)?.deviceId === device.deviceId
@@ -437,6 +447,26 @@ async function joinFileHere(adapter: Pick<DataAdapter, 'exists' | 'read'>): Prom
 export async function goOnHere({ adapter }: Pick<SettlePorts, 'adapter'>): Promise<void> {
 	await ownFolderId(adapter)
 	await dropJoinFile(adapter)
+}
+
+/**
+ * @description The folder that sync ran in until just now has lost its id, and is what it was otherwise, or was emptied (sync-client
+ *   `FolderChange`, 'bare'). It gets another one, and says again whom it is synced as: `settlePairing` starts the pairing then, and sync starts
+ *   over in the folder, which deletes nothing. Not where anything has come into it since that says that somebody sets a vault up there: whose
+ *   that is, `settlePairing` finds out.
+ * → KEY: the id first. With `PAIRED_FILE` alone, a folder that gets somebody else's id a moment later would pass for this pairing's.
+ * @throws what reading or writing the folder throws
+ */
+export async function markAgain(ports: SettlePorts): Promise<void> {
+	const { adapter } = ports
+	const pairing = loadDevice(ports.app)
+	if (!pairing) return
+	const isTaken = async () => (await adapter.exists(JOIN_FILE)) || !!(await installUnderWay(adapter, pairing, await ports.known(pairing)))
+	if ((await isTaken()) || (await folderIdHere(adapter))) return
+	const id = await renewFolderId(adapter)
+	// (Somebody may have come just then.)
+	if ((await isTaken()) || (await folderIdHere(adapter)) !== id) return
+	await writePairedFile(adapter, pairing.device)
 }
 
 /**
@@ -494,6 +524,10 @@ export async function runJoinFile(ports: JoinFilePorts, answerMs = ANSWER_MS): P
 
 	const check = await checkJoinCode(ports.fetch, file, answerMs)
 	const isTried = check.state === 'unusable' && (await ports.triedWith(file.code)) !== null
+	// → KEY: also without a pairing (Obsidian was installed again, say) the folder may say whose it was. Joined by itself as anybody else, what
+	//   that person keeps private would go to the other's devices. (A code that this device used itself had its right to the folder then.)
+	const info = check.state === 'usable' ? check.info : null
+	const isAnothers = !!info && (await namesPairing(adapter, { server: file.server, vault: file.vault, personId: info.personId })) === false
 	const action = isTried ? joinAgain(ports.yaosEnabled(), file.personName) : afterCheck(check, ports.yaosEnabled(), file.personName)
 	// (Or joined by hand while the server was being asked: nothing left to do.)
 	if (ports.isOver() || pairedVault(ports)) return 'done'
@@ -503,6 +537,7 @@ export async function runJoinFile(ports: JoinFilePorts, answerMs = ANSWER_MS): P
 		return 'done'
 	}
 	if (action.do === 'unusable') return isDead(unusableJoinMessage(undefined, ports.onPhone))
+	if (isAnothers) return isAsked(anothersFolderMessage(personFor(info!, file)))
 	if (action.do === 'ask') return isAsked(askJoinMessage(action.why, file.vaultName))
 
 	const deviceName = file.deviceName ?? ports.deviceName()

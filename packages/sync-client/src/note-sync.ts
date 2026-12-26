@@ -170,7 +170,14 @@ interface Saved {
 	older: Older | null;
 }
 
+/**
+ * What is to be merged of what a file holds.
+ * → KEY: every way of a file's text into a known note comes here, and what is in the note goes to everybody by itself, with no commit. So the
+ *   folder is asked first: at the same path in another one is somebody else's note.
+ * @throws when it isn't the folder that sync started in any more
+ */
 async function savedBy(ctx: Ctx, path: string, fileId: string, now: string, last: string): Promise<Saved> {
+	await ctx.ownFolder();
 	return { now, last, older: await ctx.olderThan(path, fileId, now, last) };
 }
 
