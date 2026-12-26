@@ -1,3 +1,5 @@
+import { isMouseHover } from '../../shared/mouse-hover'
+
 /*
 	──────────────────────────────
 	   The collapsed toolbar on hover
@@ -13,7 +15,8 @@
 	  tools, on the spot the collapsed bar covered, is taken as the click that opens them: it keeps them open
 	  (until a tool is picked, as a click on the collapsed bar always did) and picks nothing.
 	→ NOTE: a mouse only. A touch's or pen's tap sends `pointerenter` just before its click, which would open the
-	  tools and let the click close them again; a tap opens them by the click, as before.
+	  tools and let the click close them again; a tap opens them by the click, as before. Nothing opens on hover on a
+	  phone or tablet (`isMouseHover`).
 */
 
 /** How long after the pointer leaves the toolbar it collapses, in milliseconds. */
@@ -73,7 +76,7 @@ export class ToolsHover {
 	 * @param collapsed - where the collapsed bar is on the screen as the pointer arrives (`click` reads it)
 	 */
 	enter(e: Pick<PointerEvent, 'pointerType'>, collapsed: ScreenBox | null = null): void {
-		if (e.pointerType !== 'mouse') return
+		if (!isMouseHover(e)) return
 		this.#cancel()
 		if (this.host.isOpen()) return
 		this.host.open()
@@ -100,7 +103,7 @@ export class ToolsHover {
 
 	/** The pointer left the toolbar: what hover opened collapses after the grace, unless a menu of it is open then. */
 	leave(e: Pick<PointerEvent, 'pointerType'>): void {
-		if (e.pointerType !== 'mouse' || !this.#byHover) return
+		if (!isMouseHover(e) || !this.#byHover) return
 		this.#cancel()
 		this.#timer = this.timer.set(() => {
 			this.#timer = null

@@ -1,19 +1,5 @@
-import { Platform, type Menu } from 'obsidian'
-
-/**
- * @description Whether this pointer coming onto or leaving a button opens or closes the button's menu: a mouse,
- *   where menus open on hover, and never on a phone.
- *
- * → GOTCHA: on a phone Obsidian shows a menu as a sheet, and the sheet's backdrop covers the button. So the menu
- *   opening made the pointer leave the button (closing it), and the backdrop going made the pointer enter again
- *   (opening it), over and over. A finger is enough on a phone that says it has a mouse:
- *   Android's web view then sends a `mouse` enter and leave of its own, at the last tap, when what's under it changes.
- * @param e - the `pointerenter` or `pointerleave`
- * @param enabled - the setting (Settings → WYSIWYG, menus open on hover)
- */
-export function hoverMovesMenu(e: Pick<PointerEvent, 'pointerType'>, enabled: boolean): boolean {
-	return enabled && e.pointerType === 'mouse' && !Platform.isPhone
-}
+import type { Menu } from 'obsidian'
+import { isMouseHover } from './mouse-hover'
 
 /**
  * The style bar's buttons behave like the formatting bar's (`formatting/format-bar.ts`): a menu of
@@ -93,14 +79,14 @@ export class StyleMenus {
 		})
 		if (spec.menu) {
 			on('pointerenter', (e) => {
-				if (!hoverMovesMenu(e, this.hover())) return
+				if (!isMouseHover(e) || !this.hover()) return
 				win.clearTimeout(this.#closeTimer)
 				if (this.#hoverBlocked === button || this.#shown?.button === button) return
 				this.#open(button, spec.menu!, true)
 			})
 			on('pointerleave', (e) => {
 				if (this.#hoverBlocked === button) this.#hoverBlocked = null
-				if (!hoverMovesMenu(e, this.hover())) return
+				if (!isMouseHover(e) || !this.hover()) return
 				if (this.#shown?.button === button) this.#closeSoon(win)
 			})
 		}

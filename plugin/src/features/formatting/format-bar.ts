@@ -8,7 +8,7 @@ import { addSwatch, fillColorMenu } from './color-menu'
 import { applyColor, applyHighlight, toggleFormat, writesMarks, type FormatKind } from './commands'
 import { styleOfMarker } from './section-state'
 import { ownEdit, pendingFormat, refreshFormatting, type FormattingOptions } from './live-preview'
-import { hoverMovesMenu } from '../../shared/style-menu'
+import { isMouseHover } from '../../shared/mouse-hover'
 import { formattingOf, nativeMarkers, type NativeKind } from './spans'
 import { runTableOption, tableCellOf, tableOptions, tableOptionState, type TableOption } from './table-options'
 import { TableStyleBar } from './table-style-bar'
@@ -595,14 +595,14 @@ class FormatBar {
 	hoverMenu(item: Item, button: HTMLElement) {
 		const win = this.view.dom.ownerDocument.defaultView ?? window
 		button.addEventListener('pointerenter', (event) => {
-			if (!hoverMovesMenu(event, this.options.wysiwyg().formatBarHover)) return
+			if (!isMouseHover(event) || !this.options.wysiwyg().formatBarHover) return
 			win.clearTimeout(this.closeTimer)
 			if (this.hoverBlocked === item.id || this.shownMenu?.id === item.id) return
 			this.openMenu(item, button, true)
 		})
 		button.addEventListener('pointerleave', (event) => {
 			if (this.hoverBlocked === item.id) this.hoverBlocked = ''
-			if (!hoverMovesMenu(event, this.options.wysiwyg().formatBarHover)) return
+			if (!isMouseHover(event) || !this.options.wysiwyg().formatBarHover) return
 			if (this.shownMenu?.id === item.id) this.closeSoon()
 		})
 	}

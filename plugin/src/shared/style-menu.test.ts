@@ -4,7 +4,7 @@ import type { Menu } from 'obsidian'
 
 // (Bun shares module stand-ins between test files: every other name keeps the value it had.)
 const standIns = { ...(await import('obsidian')) }
-const Platform = { ...standIns.Platform, isPhone: false }
+const Platform = { ...standIns.Platform, isMobile: false }
 mock.module('obsidian', () => ({ ...standIns, Platform }))
 const { StyleMenus } = await import('./style-menu')
 
@@ -23,7 +23,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
 	globalThis.window = realWindow
-	Platform.isPhone = false
+	Platform.isMobile = false
 	await window.happyDOM.close()
 })
 
@@ -55,7 +55,7 @@ function styleButton() {
 const pastGrace = () => Bun.sleep(220)
 
 test('on a phone, a tapped menu stays open as its sheet covers the button, and stays closed once put away', async () => {
-	Platform.isPhone = true
+	Platform.isMobile = true
 	const { count, mouse, menus, click } = styleButton()
 
 	click()

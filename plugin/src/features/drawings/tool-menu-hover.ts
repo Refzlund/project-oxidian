@@ -1,3 +1,4 @@
+import { isMouseHover } from '../../shared/mouse-hover'
 import { toolsHoverGrace, type GraceTimer } from './tools-hover'
 
 /*
@@ -42,7 +43,7 @@ export class ToolMenuHover {
 
 	/** The pointer came onto a group (its tool or its arrow). */
 	enter(e: Pick<PointerEvent, 'pointerType'>, group: string): void {
-		if (e.pointerType !== 'mouse' || !this.host.enabled()) return
+		if (!isMouseHover(e) || !this.host.enabled()) return
 		this.#cancel()
 		const shown = this.host.shown()
 		if (shown?.kept || shown?.group === group) return
@@ -53,12 +54,12 @@ export class ToolMenuHover {
 
 	/** The pointer came onto the open menu: it stays. */
 	enterMenu(e: Pick<PointerEvent, 'pointerType'>): void {
-		if (e.pointerType === 'mouse') this.#cancel()
+		if (isMouseHover(e)) this.#cancel()
 	}
 
 	/** The pointer left a group or the menu: a menu hover opened closes after the grace. */
 	leave(e: Pick<PointerEvent, 'pointerType'>): void {
-		if (e.pointerType !== 'mouse') return
+		if (!isMouseHover(e)) return
 		this.#cancel()
 		const shown = this.host.shown()
 		if (!shown || shown.kept) return
