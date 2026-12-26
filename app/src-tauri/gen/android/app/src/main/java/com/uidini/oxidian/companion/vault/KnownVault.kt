@@ -10,6 +10,9 @@ import android.provider.DocumentsContract.Document
 import android.util.Log
 import com.uidini.oxidian.companion.core.CompanionException
 import com.uidini.oxidian.companion.core.Core
+import com.uidini.oxidian.companion.core.InstalledVault
+import com.uidini.oxidian.companion.core.VaultSetup
+import com.uidini.oxidian.companion.core.serverOrigin
 import com.uidini.oxidian.companion.vault.install.InstallFlow
 import com.uidini.oxidian.companion.vault.install.InstallPhase
 import java.io.File
@@ -81,18 +84,23 @@ object KnownVault {
     /**
      * @description Why the vault mustn't be opened in Obsidian now; null when it may. Either it is gone, so Obsidian would
      * open an empty vault where it was (from the folders the app knows, or from the one unlinked last when it knows none),
-     * or it is being installed and would open half there.
+     * or it is being installed and would open half there, or Obsidian wasn't shown its folder yet and would open another.
      */
     fun openProblem(context: Context, fresh: Boolean = false): CompanionException? {
         val setup = Core.vaultSetup()
+        val forgotten = forgotten(setup)
         val refusal = openRefusal(
             known = setup.installed != null || setup.linked != null,
             goneFrom = { goneFrom(context, fresh) },
-            halfThere = InstallFlow.halfThere(),
-            forgottenGone = { setup.forgotten?.let { place -> place.location.takeIf { look(context, emptyList(), place.path) == Presence.GONE } } },
+            halfThere = InstallFlow.halfThere(forgotten?.path),
+            forgottenGone = { forgotten?.let { place -> place.location.takeIf { look(context, emptyList(), place.path) == Presence.GONE } } },
+            guideDue = { InstallFlow.guideDue(context) },
         )
         return refusal?.let { CompanionException(it.code, it.words) }
     }
+
+    /** @description The folder of the paired vault that was unlinked last, if any. */
+    private fun forgotten(setup: VaultSetup): InstalledVault? = Core.pairing()?.let { setup.forgottenOf(serverOrigin(it.server), it.vaultId) }
 
     /** @description Whether a path is somewhere inside an Obsidian vault; false where the phone doesn't let the app see. */
     fun insideVault(path: String?): Boolean {
@@ -101,14 +109,15 @@ object KnownVault {
     }
 
     /** @description The vault's name in Obsidian on this phone, for a link to it; null when not even the pairing says. */
-    fun nameInObsidian(context: Context): String? = Core.vaultSetup().nameInObsidian(gone(context), Core.pairing()?.vaultName)
+    fun nameInObsidian(context: Context): String? = Core.vaultSetup().let { it.nameInObsidian(gone(context), Core.pairing()?.vaultName, forgotten(it)) }
 
     /**
      * @description Checked right before the vault is opened in Obsidian.
-     * @throws CompanionException `vault-gone` or `installing` (`openProblem`)
+     * @param guiding - this is the guide's own "Open Obsidian", which starts Obsidian for the person to show it the folder
+     * @throws CompanionException `vault-gone`, `installing` or `guide-due` (`openProblem`)
      */
-    fun requireHere(context: Context) {
-        val problem = openProblem(context, fresh = true) ?: return
+    fun requireHere(context: Context, guiding: Boolean = false) {
+        val problem = openProblem(context, fresh = true)?.takeUnless { guiding && it.code == "guide-due" } ?: return
         Core.statusChanged()
         throw problem
     }

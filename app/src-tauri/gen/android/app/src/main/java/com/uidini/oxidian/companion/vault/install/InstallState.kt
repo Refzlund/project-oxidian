@@ -121,6 +121,8 @@ data class InstallState(
     val error: String? = null,
     /** The person has seen the guide to Obsidian's first-run taps (Open Obsidian then opens the vault directly). */
     val guideSeen: Boolean = false,
+    /** The vault was found in another folder than it was installed in (the person moved it), which Obsidian doesn't know yet. */
+    val moved: Boolean = false,
     /** How many runs started (a second one resumes). */
     val runs: Int = 0,
 ) {
@@ -169,6 +171,7 @@ data class InstallState(
         .put("leftToPlugin", leftToPlugin)
         .putOpt("error", error)
         .put("guideSeen", guideSeen)
+        .put("moved", moved)
         .put("runs", runs)
 
     /**
@@ -265,6 +268,7 @@ data class InstallState(
                 leftToPlugin = json.optInt("leftToPlugin"),
                 error = json.str("error"),
                 guideSeen = json.optBoolean("guideSeen"),
+                moved = json.optBoolean("moved"),
                 runs = json.optInt("runs"),
             )
         }

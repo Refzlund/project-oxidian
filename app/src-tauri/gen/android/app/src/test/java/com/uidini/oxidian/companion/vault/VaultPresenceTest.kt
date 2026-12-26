@@ -14,15 +14,18 @@ class VaultPresenceTest {
     /** Obsidian opens an empty vault where one was deleted, and half a one while it is being installed: neither is opened. */
     @Test
     fun theVaultIsOpenedOnlyWhereItReallyIs() {
-        val not = { null }
-        val gone = { "Documents/Family" }
-        assertNull(openRefusal(known = true, goneFrom = not, halfThere = false, forgottenGone = gone))
-        assertNull(openRefusal(known = false, goneFrom = gone, halfThere = false, forgottenGone = not))
-        assertEquals("vault-gone", openRefusal(known = true, goneFrom = gone, halfThere = false, forgottenGone = not)?.code)
-        assertEquals("vault-gone", openRefusal(known = false, goneFrom = not, halfThere = false, forgottenGone = gone)?.code)
-        assertEquals("installing", openRefusal(known = false, goneFrom = not, halfThere = true, forgottenGone = not)?.code)
+        val gone = "Documents/Family"
+        fun code(known: Boolean, goneFrom: String? = null, half: Boolean = false, forgottenGone: String? = null, guide: Boolean = false) =
+            openRefusal(known, { goneFrom }, half, { forgottenGone }, { guide })?.code
+        assertNull(code(known = true, forgottenGone = gone))
+        assertNull(code(known = false, goneFrom = gone, guide = true))
+        assertEquals("vault-gone", code(known = true, goneFrom = gone, guide = true))
+        assertEquals("vault-gone", code(known = false, forgottenGone = gone))
+        assertEquals("installing", code(known = false, half = true))
         // Another vault picked meanwhile doesn't close the one that is there.
-        assertNull(openRefusal(known = true, goneFrom = not, halfThere = true, forgottenGone = not))
+        assertNull(code(known = true, half = true))
+        // There, but Obsidian wasn't shown it yet: it would open another vault.
+        assertEquals("guide-due", code(known = true, guide = true))
     }
 
     @Test

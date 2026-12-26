@@ -431,7 +431,8 @@ object Core {
         InstallFlow.forget(appContext)
         ReminderPlanner.cancelAll(appContext)
         // The linked vault folder was trusted for this pairing: its permission goes back (`afterForget` drops it).
-        vaultSetup().linked?.let { PhoneVault.release(appContext, it.tree) }
+        // So does an install's, finished or not.
+        val trees = setOfNotNull(vaultSetup().linked?.tree, InstallFlow.load().tree)
         PhoneVault.forget()
         // Everything goes but the phone's own preferences (alarm-style calendars, snooze, clock) and where the
         // phone's own vault is (a kept vault code goes: it is a secret of the pairing being forgotten).
@@ -439,7 +440,9 @@ object Core {
         val vault = vaultSetup().afterForget()
         store.clear()
         prefs?.let { store.writeJson(Store.PREFS, it) }
-        if (vault.installed != null) store.writeJson(Store.VAULT, vault.toStored())
+        if (vault != VaultSetup()) store.writeJson(Store.VAULT, vault.toStored())
+        // After the install's state went: an unfinished install would keep its folder (`release`).
+        for (tree in trees) PhoneVault.release(appContext, tree)
     }
 
     // ── Joining with a join link, and the phone's own vault ──
@@ -719,7 +722,7 @@ object Core {
         val gone = KnownVault.gone(appContext, fresh = true)
         if (!gone.installed && !gone.linked) return
         val link = vaultSetup().linked?.tree?.takeIf { gone.linked }
-        updateVault { it.withoutGone(gone, pathOf(it.linked)) }
+        updateVault { it.withoutGone(gone, placeOf(it.linked)) }
         PhoneVault.forget()
         KnownVault.forget()
         if (link != null && link != tree) PhoneVault.release(appContext, link)
@@ -753,7 +756,7 @@ object Core {
     suspend fun unlinkVault(): JSONObject = withContext(Dispatchers.IO) {
         val link = vaultSetup().linked
         val installed = InstallFlow.forgetFinished(appContext)
-        updateVault { it.withoutVault(pathOf(link)) }
+        updateVault { it.withoutVault(placeOf(link)) }
         PhoneVault.forget()
         KnownVault.forget()
         for (tree in setOfNotNull(link?.tree, installed)) PhoneVault.release(appContext, tree)
@@ -764,8 +767,11 @@ object Core {
         status()
     }
 
-    /** @description A linked folder's path on the phone's own storage; null elsewhere. */
-    private fun pathOf(link: LinkedVault?): String? = link?.let { primaryStoragePath(Uri.parse(it.tree).authority, it.root) }
+    /** @description A linked folder as an installed one is kept: with its path, on the phone's own storage, and the vault in it. */
+    private fun placeOf(link: LinkedVault?): InstalledVault? = link?.let {
+        val pairing = pairing()
+        InstalledVault(it.folder, it.location, primaryStoragePath(Uri.parse(it.tree).authority, it.root), pairing?.let { p -> serverOrigin(p.server) }.orEmpty(), pairing?.vaultId.orEmpty(), it.at)
+    }
 
     /**
      * @description Records the folder note texts are read from (replacing, and giving back the permission of, any

@@ -169,12 +169,12 @@ data class VaultSetup(
     /**
      * @description Without the folders the vault is gone from (a new install starts, or it was found in another).
      * @param gone - which those are
-     * @param linkedPath - the linked folder's path, when known
+     * @param linkedPlace - the linked folder as `forgotten` keeps it
      */
-    fun withoutGone(gone: VaultGone, linkedPath: String? = null): VaultSetup = copy(
+    fun withoutGone(gone: VaultGone, linkedPlace: InstalledVault? = null): VaultSetup = copy(
         installed = installed?.takeIf { !gone.installed },
         linked = linked?.takeIf { !gone.linked },
-        forgotten = installed?.takeIf { gone.installed } ?: linked?.takeIf { gone.linked }?.asPlace(linkedPath) ?: forgotten,
+        forgotten = installed?.takeIf { gone.installed } ?: linkedPlace?.takeIf { linked != null && gone.linked } ?: forgotten,
     )
 
     /** @description With note texts read from this folder (or none, `null`). */
@@ -188,20 +188,22 @@ data class VaultSetup(
 
     /**
      * @description After unlinking: no vault is known on this phone, installed or linked. A kept code stays.
-     * @param linkedPath - the linked folder's path, when it was only linked and that is known
+     * @param linkedPlace - the linked folder as `forgotten` keeps it, for a vault that was only linked
      */
-    fun withoutVault(linkedPath: String? = null): VaultSetup =
-        copy(installed = null, linked = null, forgotten = installed ?: linked?.asPlace(linkedPath) ?: forgotten)
+    fun withoutVault(linkedPlace: InstalledVault? = null): VaultSetup =
+        copy(installed = null, linked = null, forgotten = installed ?: linkedPlace?.takeIf { linked != null } ?: forgotten)
 
-    private fun LinkedVault.asPlace(path: String?): InstalledVault = InstalledVault(folder, location, path, "", "", at)
+    /** @description The folder unlinked last, when it held the vault the phone is paired with now; null for another vault's. */
+    fun forgottenOf(server: String?, vault: String?): InstalledVault? = forgotten?.takeIf { it.server == server && it.vault == vault }
 
     /**
      * @description The vault's name in Obsidian on this phone, which is its folder's.
      * @param gone - the folders it isn't in any more
      * @param paired - the vault's name as the pairing has it, when no folder was ever known here
+     * @param unlinked - the folder of this vault unlinked last (`forgottenOf`)
      */
-    fun nameInObsidian(gone: VaultGone, paired: String?): String? =
-        installed?.takeIf { !gone.installed }?.folder ?: linked?.takeIf { !gone.linked }?.folder ?: forgotten?.folder ?: paired
+    fun nameInObsidian(gone: VaultGone, paired: String?, unlinked: InstalledVault? = null): String? =
+        installed?.takeIf { !gone.installed }?.folder ?: linked?.takeIf { !gone.linked }?.folder ?: unlinked?.folder ?: paired
 
     /** @description What survives forgetting the pairing: only where the vault is (see the file note). */
     fun afterForget(): VaultSetup = VaultSetup(pending = null, installed = installed, linked = null, forgotten = forgotten)

@@ -104,9 +104,9 @@ object InstallFlow {
     }
 
     /**
-     * @description Whether the guide to opening the vault in Obsidian did its job: it was shown, and Oxidian has started
-     * there since. Until then Obsidian may not know the folder, and asked for the vault by name would open another one.
-     * A folder the app can't look into counts as opened once the guide was shown.
+     * @description Whether the guide to opening the vault in Obsidian needn't be shown (again): it was shown, and in a new
+     * install Oxidian has started since, so Obsidian knows the folder. A moved vault's folder doesn't tell (Oxidian had
+     * started in it before it moved), nor does one the app can't look into: showing the guide once is enough there.
      */
     fun guideDone(context: Context, state: InstallState): Boolean {
         if (!state.guideSeen) return false
@@ -115,11 +115,24 @@ object InstallFlow {
     }
 
     /**
-     * @description Whether a vault folder is only half filled: an install into it is under way, or stopped before its end.
+     * @description Whether Obsidian still has to be shown the vault's folder, so that asked for it, it would open another
+     * vault: the guide wasn't shown for a vault that was moved, or for one Oxidian never started in.
      */
-    fun halfThere(): Boolean {
+    fun guideDue(context: Context): Boolean {
         val state = load()
-        return busy(state) || (state.phase == InstallPhase.CONFIRM || state.phase == InstallPhase.FAILED) && (state.folderDone || state.folderId != null)
+        if (state.phase != InstallPhase.DONE || state.guideSeen) return false
+        return state.moved || PhoneVault.state(context, fresh = true) == LinkState.WAITING
+    }
+
+    /**
+     * @description Whether opening the vault could open it half filled: an install is under way, or one stopped before its
+     * end in the very folder Obsidian knows from before. One that stopped anywhere else is in nobody's way.
+     * @param known - the path of the folder unlinked or replaced last; null when there is none
+     */
+    fun halfThere(known: String?): Boolean {
+        val state = load()
+        val stopped = (state.phase == InstallPhase.CONFIRM || state.phase == InstallPhase.FAILED) && (state.folderDone || state.folderId != null)
+        return busy(state) || stopped && state.path != null && state.path == known
     }
 
     /**
@@ -204,7 +217,10 @@ object InstallFlow {
         // The folder picked before gives back its write permission, unless it holds the phone's installed or linked vault,
         // whose own files (`.oxidian/network.json`) the app keeps writing.
         KnownVault.forget()
-        if (before.tree != null && before.tree != tree.toString() && (oldGone || !holdsPhoneVault(before))) releaseWrite(context, before.tree)
+        if (before.tree != null && before.tree != tree.toString() && (oldGone || !holdsPhoneVault(before))) {
+            // The link's own folder keeps its reading, which is the link's.
+            if (Core.vaultSetup().linked?.tree == before.tree) releaseWrite(context, before.tree) else PhoneVault.release(context, before.tree)
+        }
         return json(context, state)
     }
 
@@ -369,7 +385,7 @@ object InstallFlow {
             InstallState(
                 phase = InstallPhase.DONE, tree = tree.toString(), folder = written.folder, folderId = written.folderId, inPlace = true,
                 location = written.location, path = written.path, server = server, vault = vault, keep = state.keep, quietDays = state.quietDays,
-                folderDone = true, filesDone = true, linkDone = true,
+                folderDone = true, filesDone = true, linkDone = true, moved = true,
             )
         }
         return old

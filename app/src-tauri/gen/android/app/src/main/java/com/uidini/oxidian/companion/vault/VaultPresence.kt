@@ -96,12 +96,17 @@ data class OpenRefusal(val code: String, val words: String)
  * @description Decides whether the vault may be opened in Obsidian.
  * @param known - the app knows a folder of the vault (installed or linked)
  * @param goneFrom - where the vault was, when it is in none of the known folders any more; asked only when one is known
- * @param halfThere - an install into its folder is under way, or stopped before its end
+ * @param halfThere - an install is under way, or one stopped before its end in the folder Obsidian knows
  * @param forgottenGone - where the folder unlinked last was, when that is gone; asked only when none is known
+ * @param guideDue - Obsidian wasn't shown the vault's folder yet; asked only when one is known and there
  */
-fun openRefusal(known: Boolean, goneFrom: () -> String?, halfThere: Boolean, forgottenGone: () -> String?): OpenRefusal? {
+fun openRefusal(known: Boolean, goneFrom: () -> String?, halfThere: Boolean, forgottenGone: () -> String?, guideDue: () -> Boolean): OpenRefusal? {
     if (!known && halfThere) return OpenRefusal("installing", "Your vault isn’t fully installed yet. You can open it once the install is done.")
-    val where = (if (known) goneFrom() else forgottenGone()) ?: return null
+    val where = if (known) goneFrom() else forgottenGone()
+    if (where == null) {
+        if (!known || !guideDue()) return null
+        return OpenRefusal("guide-due", "Obsidian doesn’t know your vault’s folder yet. Choose “Open Obsidian” in the app’s menu: it shows how to open it the first time.")
+    }
     return OpenRefusal("vault-gone", "Your vault isn’t in $where any more. If you moved it, choose its folder in Settings → Vault and sync. Otherwise you can install it again there.")
 }
 

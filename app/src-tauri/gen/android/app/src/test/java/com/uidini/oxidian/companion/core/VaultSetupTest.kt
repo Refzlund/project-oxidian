@@ -50,7 +50,12 @@ class VaultSetupTest {
         assertEquals("Notes", VaultSetup(linked = linked).nameInObsidian(VaultGone(), "Paired"))
         assertEquals("Notes", VaultSetup(installed = installed, linked = linked).nameInObsidian(VaultGone(installed = true), "Paired"))
         // Unlinked, its folder is still what Obsidian has open.
-        assertEquals("Notes", VaultSetup(linked = linked).withoutVault().nameInObsidian(VaultGone(), "Paired"))
+        val notes = installed.copy(folder = "Notes")
+        val unlinked = VaultSetup(linked = linked).withoutVault(notes)
+        assertEquals("Notes", unlinked.nameInObsidian(VaultGone(), "Paired", unlinked.forgottenOf(installed.server, installed.vault)))
+        // Paired with another vault since: that folder says nothing about it.
+        assertNull(unlinked.forgottenOf(installed.server, "another"))
+        assertNull(unlinked.forgottenOf("https://elsewhere.example", installed.vault))
     }
 
     /** An install to the old folder's place: until it is done, no vault counts as installed. */
@@ -60,7 +65,9 @@ class VaultSetupTest {
         val both = VaultSetup(pending, installed, linked)
         assertEquals(both, both.withoutGone(VaultGone()))
         assertEquals(VaultSetup(pending, null, linked, installed), both.withoutGone(VaultGone(installed = true)))
-        assertEquals(VaultSetup(pending, installed, null, installed.copy(folder = "Notes", location = "Notes", path = "/s/Notes", server = "", vault = "", at = now)), both.withoutGone(VaultGone(linked = true), "/s/Notes"))
+        val notes = installed.copy(folder = "Notes")
+        assertEquals(VaultSetup(pending, installed, null, notes), both.withoutGone(VaultGone(linked = true), notes))
+        assertEquals(VaultSetup(pending, null, linked, installed), both.withoutGone(VaultGone(installed = true), notes))
         assertEquals("none", VaultSetup(installed = installed, linked = linked).withoutGone(VaultGone(installed = true, linked = true)).state(now))
     }
 
@@ -76,7 +83,7 @@ class VaultSetupTest {
         assertEquals(installed, unlinked.afterForget().forgotten)
         assertNull(unlinked.installedAt(installed).forgotten)
         assertNull(unlinked.linking(linked).forgotten)
-        assertEquals("/storage/emulated/0/Notes", VaultSetup(linked = linked).withoutVault("/storage/emulated/0/Notes").forgotten?.path)
+        assertEquals("Notes", VaultSetup(linked = linked).withoutVault(installed.copy(folder = "Notes")).forgotten?.folder)
     }
 
     @Test

@@ -749,7 +749,7 @@ export interface NativeMethods {
 		}
 		result: Status
 	}
-	/** Opens a note in Obsidian through `obsidian://open`; rejects with `vault-gone` when the vault's folder is gone. */
+	/** Opens a note in Obsidian through `obsidian://open`; rejects with `vault-gone` when the vault's folder is gone, `installing`, or `guide-due` while Obsidian wasn't shown the folder yet. */
 	openInObsidian: { args: { path: string }; result: null }
 	/** Opens a map app at the coordinates (or searches the address). */
 	openMaps: { args: { address: string; coordinates: string | null }; result: null }

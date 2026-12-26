@@ -544,7 +544,7 @@ class CompanionPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun installOpenObsidian(invoke: Invoke) = run(invoke) {
-        KnownVault.requireHere(activity)
+        KnownVault.requireHere(activity, guiding = true)
         val obsidian = Obsidian.launchIntent(activity) ?: throw CompanionException("no-obsidian", "Obsidian isn’t installed on this phone.")
         val state = InstallFlow.load()
         val name = state.folder ?: Core.vaultSetup().installed?.folder

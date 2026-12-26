@@ -1,16 +1,20 @@
 package com.uidini.oxidian.companion.widgets
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.Launches
 import com.uidini.oxidian.companion.vault.KnownVault
 import com.uidini.oxidian.companion.vault.Obsidian
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A Note widget's tap that opens Obsidian: looks whether the vault is still there first, and shows nothing itself.
@@ -18,17 +22,20 @@ import com.uidini.oxidian.companion.vault.Obsidian
  * → WHY: a widget's links are fixed when it is drawn, which may have been before the vault's folder was deleted; Obsidian
  *   would then open an empty vault in its place. The app shows the note instead, and says why.
  */
-class OpenVaultActivity : Activity() {
-    /** @description Opens the note or the daily note in the intent, or the app. Always finishes at once (it has no display). */
+class OpenVaultActivity : ComponentActivity() {
+    /** @description Opens the note or the daily note in the intent, or the app, once the look at the storage is done (off the main thread). */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Core.init(this)
-        val problem = KnownVault.openProblem(this, fresh = true)?.message ?: open()
-        if (problem != null) {
-            Toast.makeText(applicationContext, problem, Toast.LENGTH_LONG).show()
-            startActivity(intent.getStringExtra(EXTRA_FILE)?.let { launchIntent(this, Launches.note(it)) } ?: launchIntent(this, Launches.install()))
+        lifecycleScope.launch {
+            val refused = withContext(Dispatchers.IO) { KnownVault.openProblem(applicationContext, fresh = true)?.message }
+            val problem = refused ?: open()
+            if (problem != null) {
+                Toast.makeText(applicationContext, problem, Toast.LENGTH_LONG).show()
+                startActivity(launchIntent(this@OpenVaultActivity, intent.getStringExtra(EXTRA_FILE)?.let(Launches::note) ?: Launches.install()))
+            }
+            finish()
         }
-        finish()
     }
 
     /** @description Opens Obsidian. @returns why it couldn't be, in words; null when it did */
