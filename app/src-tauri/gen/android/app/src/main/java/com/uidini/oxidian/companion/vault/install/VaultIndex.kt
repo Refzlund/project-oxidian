@@ -129,6 +129,20 @@ internal class VaultIndex(private val docs: DocumentTree, private val rootId: St
     }
 
     /**
+     * @description Writes a small file whatever is there: anew where the path is free, else over the file's text.
+     * @throws IOException when the storage refuses, or a folder has the name
+     */
+    fun place(path: String, bytes: ByteArray) {
+        if (placeNew(path, bytes)) return
+        // Also a file that came after the listing: `placeNew` found the name taken, and the index doesn't know it.
+        val name = path.substringAfterLast('/')
+        val there = docs.children(folderFor(path)).find { it.name.equals(name, ignoreCase = true) && !it.isFolder }
+            ?: throw IOException("The storage wouldn't write $path.")
+        docs.write(there.id).use { it.write(bytes) }
+        put(path, Entry(there.id, there.name, false, bytes.size.toLong(), docs.stat(there.id)?.modified ?: 0))
+    }
+
+    /**
      * @description Writes a file where nothing is: through a part file, renamed in only while the path is still free.
      * @param bytes - the whole file
      * @returns true when it was written; false when something is at the path (left as it is)

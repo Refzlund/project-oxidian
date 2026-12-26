@@ -52,12 +52,15 @@ fun joinFileBytes(server: String, vault: String, code: String, vaultName: String
 data class ReadyFile(val path: String, val entry: String?)
 
 /**
- * @description What of the ready vault is written, in order: everything but the join file (see the file note), then the
- * folder's own id, without which the plugin could take a new folder for an old one at the same path (`FOLDER_ID_FILE`).
+ * @description What of the ready vault is written, in order: the folder's own id, without which the plugin could take a new
+ * folder for an old one at the same path (`FOLDER_ID_FILE`), then everything but the join file (see the file note).
+ * → KEY: the id first. An Obsidian opened meanwhile, which knows an old vault at this path, runs Oxidian from its code on.
+ * → GOTCHA: over an id that is there already (`VaultIndex.place`): an Oxidian still running for the old vault marks an emptied
+ * folder as its own again, and under its id this vault would sync as the old one.
  * @param files - the zip's files: their path in the vault, and their entry's name
  */
 fun readyFiles(files: List<Pair<String, String>>): List<ReadyFile> =
-    files.filterNot { (path, _) -> path.equals(JOIN_FILE, ignoreCase = true) }.map { (path, entry) -> ReadyFile(path, entry) } + ReadyFile(FOLDER_ID_FILE, null)
+    listOf(ReadyFile(FOLDER_ID_FILE, null)) + files.filterNot { (path, _) -> path.equals(JOIN_FILE, ignoreCase = true) }.map { (path, entry) -> ReadyFile(path, entry) }
 
 /** Writing the ready vault. */
 internal object ReadyVault {
@@ -87,7 +90,7 @@ internal object ReadyVault {
                 var left = MAX_VAULT_BYTES
                 for ((path, name) in readyFiles(plan.files.map { (segments, name) -> segments.joinToString("/") to name })) {
                     if (name == null) {
-                        index.placeNew(path, newFolderId())
+                        index.place(path, newFolderId())
                         continue
                     }
                     val entry = it.getEntry(name) ?: throw CompanionException("vault-corrupt", "The vault’s download is damaged. Try again.")
