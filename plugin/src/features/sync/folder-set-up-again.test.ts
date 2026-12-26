@@ -813,6 +813,28 @@ describe('a pairing that is this folder’s', () => {
 			}
 	})
 
+	test('a pairing made by hand is the folder’s from its first moment: whatever step Obsidian ends after, the next start syncs with it, or says that nobody joined', async () => {
+		const whole = open(newPhone())
+		await whole.sync.join(linkOf(await deviceCode('Basia')), 'New phone')
+		const steps = [...whole.steps]
+		await closeAll()
+		const paired = steps.lastIndexOf(PAIRING) + 1
+		expect(paired).toBeGreaterThan(1)
+		for (let after = 1; after <= paired + 4; after++) {
+			const phone = newPhone()
+			const killed = open(phone, after)
+			// RECOVER: a phone that died answers nobody.
+			void killed.sync.join(linkOf(await deviceCode('Basia')), 'New phone').catch(() => {})
+			await until(() => killed.dead, 20_000)
+			await closeAll()
+			const next = open(phone)
+			if (after >= paired) await next.synced()
+			else await Bun.sleep(100)
+			expect({ after, step: steps[after - 1], stand: next.sync.stand.kind }).toEqual({ after, step: steps[after - 1], stand: after < paired ? 'not-joined' : 'on' })
+			await closeAll()
+		}
+	})
+
 	test('a new pairing leaves its join file for as long as it may still get lost, and the next starts ask nobody about it; then the file and the keys go', async () => {
 		const keys = (phone: Phone) => phone.databases.get('oxidian-joining')?.data.size ?? 0
 		const phone = newPhone()

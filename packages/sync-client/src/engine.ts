@@ -1258,12 +1258,10 @@ export class SyncEngine {
 			//   - last, what says which notes hold an edit not sent. Without it, such a note's record would be taken for proven.
 			const [listed] = recordKeys({ path: '', fileId: '' });
 			const rest = (await store.keys('')).filter((key) => !keys.has(key) && key !== EDITED_NOTES && key !== 'position');
-			if (!lostList) await store.delete('position');
+			await store.delete('position');
 			for (const key of rest) if (!key.startsWith(listed)) await store.delete(key);
 			for (const key of rest) if (key.startsWith(listed)) await store.delete(key);
 			await store.delete(EDITED_NOTES);
-			// (With no record left to say so, only the place says that this isn't through.)
-			if (lostList) await store.delete('position');
 			if (verdict === 'other-folder' || verdict === 'not-here') this.events.emit('folder-reset', { reason: verdict, files: tracked.length, kept: proven });
 		}
 		if (known !== id) await store.set(STORE_FOLDER, id);

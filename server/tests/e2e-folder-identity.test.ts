@@ -449,7 +449,7 @@ describe('starting over keeps what the folder proves', () => {
 	 * A device that edited a note offline (read in and agreed here, never sent), then started over for another folder;
 	 * `again` is edited into the note after the start over, before its first sync. Returns what both sides hold.
 	 */
-	async function resetWithUnsentEdit(name: string, again?: string, cutShort = false) {
+	async function resetWithUnsentEdit(name: string, again?: string, cutShort?: string) {
 		const path = `Notes/${name}.md`;
 		laptop.fs.put(path, 'one\ntwo\nthree\n');
 		await laptop.engine.syncNow();
@@ -492,7 +492,7 @@ describe('starting over keeps what the folder proves', () => {
 		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
 
 		fs.put(FOLDER_ID_FILE, `Other${name}Folder1234`);
-		if (cutShort) await startCutShort(d.store, make);
+		if (cutShort) await startCutShort(d.store, make, cutShort);
 		net.offline = false;
 		let release = () => {};
 		if (again) net.held = new Promise((resolve) => (release = resolve));
@@ -516,20 +516,24 @@ describe('starting over keeps what the folder proves', () => {
 		};
 	}
 
-	/** A start over that ends once it has deleted a few of the store's keys, which go by name (IndexedDB), and none of the files' records. */
-	async function startCutShort(store: MemoryStore, make: () => SyncEngine): Promise<void> {
+	/** A start over that ends as it is about to delete the first of the store's keys that begin with `at`. Keys go by name (IndexedDB). */
+	async function startCutShort(store: MemoryStore, make: () => SyncEngine, at: string): Promise<void> {
 		const [keys, remove] = [store.keys.bind(store), store.delete.bind(store)];
 		store.keys = async (prefix) => (await keys(prefix)).sort();
 		store.delete = async (key) => {
-			if (key.startsWith('fid:')) throw new Error('cut short');
+			if (key.startsWith(at)) throw new Error('cut short');
 			await remove(key);
 		};
 		await expect(make().start()).rejects.toThrow('cut short');
 		Object.assign(store, { keys, delete: remove });
 	}
 
-	test('nor when that start over was cut short', async () => {
-		const { path, here, server } = await resetWithUnsentEdit('Ulf', undefined, true);
+	test.each([
+		['the files’ ids', 'Ulf', 'fid:'],
+		['the notes’ agreed texts', 'Una', 'text:'],
+		['the files’ records', 'Ute', 'tree:']
+	])('nor when that start over was cut short, before %s', async (_what, name, at) => {
+		const { path, here, server } = await resetWithUnsentEdit(name, undefined, at);
 		for (const side of [here, server]) expect(side).toContain('EDIT1');
 		expect(laptop.fs.text(path)).toBe('one\ntwo\nthree\n');
 	});
