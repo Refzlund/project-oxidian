@@ -3,6 +3,7 @@ import type { HighlightPaper } from '../../shared/highlight-colors'
 import { boundsOf, type Rect } from './geometry'
 import { headSize } from './line-style'
 import { isPath, isStroke, type DrawingElement } from './model'
+import { isLayered } from './stroke-ink'
 
 /*
 	──────────────────────────────
@@ -81,7 +82,7 @@ export function followsPaper(el: DrawingElement): boolean {
  */
 export function opaqueInk(el: DrawingElement): boolean {
 	if ((el.opacity ?? 1) < 1) return false
-	if (isStroke(el) && (el.highlighter || el.brush === 'pencil')) return false
+	if (isStroke(el) && (el.highlighter || isLayered(el))) return false
 	if (el.fill !== undefined) {
 		const { base, alpha } = parseColor(el.fill)
 		if (base !== 'none' && (!base.startsWith('#') || alpha < 100)) return false

@@ -2063,8 +2063,8 @@ body:not(.is-mobile):not(.oxidian-hides-status-bar) .oxidian-drawing-view .oxidi
 	color: var(--text-on-accent);
 }
 
-/* Collapsed (`ToolsToggle.svelte`), the arrow opens every tool rather than the tool's group, so the tool in use
-   is a whole highlighted button with every corner concentric, not half of a flush pair. */
+/* Collapsed (`ToolsToggle.svelte`), the last arrow opens every tool (the one before it, the tool's group), so the
+   tool in use is a whole highlighted button with every corner concentric, not half of a flush pair. */
 .oxidian-drawing-tool-group.is-collapsed-tools {
 	gap: 2px;
 }

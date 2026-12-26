@@ -47,7 +47,8 @@ data class InkOptions(
 private const val SHARP_TURN = 75.0
 
 /**
- * @description The closed outline(s) of a stroke: one polygon, or two for the `rough` brush.
+ * @description The closed outline(s) of a stroke: a polygon for each time its brush goes over the line (two for
+ * `rough`), and a circle for each sharp turn, all to be filled together.
  * @param points - the stroke's points: x, y, width (0–1) and an optional fourth value 1 at a corner
  * @param options - the stroke's size, width sources, brush and seed
  */
@@ -59,13 +60,20 @@ fun inkOutlines(points: List<DoubleArray>, options: InkOptions): List<List<Doubl
     if (!recorded(options.widthBy)) line = line.map { doubleArrayOf(it[0], it[1], 0.5) }
     if ("varied" in options.widthBy) line = varied(line, options.seed, options.size)
 
-    if (options.brush == "rough") {
-        val wobble = 0.8 * penScale(options.size) + options.size * 0.3
-        val first = outline(wobbled(line, "${options.seed}:a", wobble, options.size), options.size * 0.85, options)
-        val second = outline(wobbled(line, "${options.seed}:b", wobble * 1.4, options.size), options.size * 0.5, options)
-        return listOf(first, second)
+    return passesOf(options.brush).flatMap { pass ->
+        val followed = if (pass.stray > 0) wobbled(line, "${options.seed}:${pass.width}", pass.stray * options.size, options.size) else line
+        outline(followed, options.size * pass.width, options)
     }
-    return listOf(outline(line, if (options.brush == "pencil") options.size * 0.8 else options.size, options))
+}
+
+/** One time a brush goes over the line, in pens: how wide, and how far it strays to either side (`Pass` in ink.ts). */
+private class Pass(val width: Double, val stray: Double)
+
+/** How each brush goes over the line, as one path draws it (`passesOf` in ink.ts). */
+private fun passesOf(brush: String) = when (brush) {
+    "pencil" -> listOf(Pass(0.95, 0.0))
+    "rough" -> listOf(Pass(0.6, 0.22), Pass(0.35, 0.6))
+    else -> listOf(Pass(1.0, 0.0))
 }
 
 /**
@@ -74,9 +82,6 @@ fun inkOutlines(points: List<DoubleArray>, options: InkOptions): List<List<Doubl
  */
 fun inkPath(points: List<DoubleArray>, options: InkOptions): String =
     inkOutlines(points, options).joinToString(" ") { svgPath(it) }.trim()
-
-/** How a pen's fixed distances scale with it, for one drawn zoomed in or out (`penScale` in ink.ts). */
-private fun penScale(size: Double) = if (size < 2) size / 2 else if (size > 14) size / 14 else 1.0
 
 /** The distance between the smoothed line's points (`stepFor` in ink.ts). */
 private fun stepFor(size: Double) = min(2.0, max(min(0.75, size / 2), size / 4))
@@ -87,14 +92,61 @@ private const val OUTLINE_SIZE = 16.0
 /** Whether the recorded widths (pressure, speed) are used, rather than one even width. */
 private fun recorded(widthBy: List<String>) = "pressure" in widthBy || "speed" in widthBy
 
-/** perfect-freehand with the options inkPath passes; a thin pen scaled up to OUTLINE_SIZE and back. */
-private fun outline(line: List<DoubleArray>, size: Double, options: InkOptions): List<DoubleArray> {
+/** perfect-freehand with the options inkPath passes; a thin pen scaled up to OUTLINE_SIZE and back. Then its sharp turns' tips. */
+private fun outline(line: List<DoubleArray>, size: Double, options: InkOptions): List<List<DoubleArray>> {
     val thinning = if (options.widthBy.isNotEmpty()) 0.6 else 0.0
     val scale = max(1.0, OUTLINE_SIZE / size)
     val scaled = if (scale == 1.0) line else line.map { p -> DoubleArray(p.size) { if (it < 2) p[it] * scale else p[it] } }
     val strokePoints = strokePoints(scaled)
     val shape = outlinePoints(strokePoints, size * scale, thinning, 0.2, options.complete)
-    return if (scale == 1.0) shape else shape.map { doubleArrayOf(it[0] / scale, it[1] / scale) }
+    val ink = if (scale == 1.0) shape else shape.map { doubleArrayOf(it[0] / scale, it[1] / scale) }
+    return listOf(ink) + tips(line, size, thinning)
+}
+
+/** How many points a round tip's circle has. */
+private const val TIP_POINTS = 16
+
+/** The least turn that gets one, as `tips` measures it: 60°. */
+private const val LEAST_TURN = -0.5
+
+/** The round tips of a line's sharp turns, as circles to fill with its outline (`tips` in ink.ts). */
+private fun tips(line: List<DoubleArray>, size: Double, thinning: Double): List<List<DoubleArray>> {
+    fun radius(p: DoubleArray) = size * (0.5 - thinning * (0.5 - p[2]))
+    fun way(i: Int, by: Int): DoubleArray? {
+        val reach = radius(line[i])
+        var k = i + by
+        var along = 0.0
+        while (k >= 0 && k < line.size && along < 4 * reach) {
+            along += hypot(line[k][0] - line[k - by][0], line[k][1] - line[k - by][1])
+            val dx = line[k][0] - line[i][0]
+            val dy = line[k][1] - line[i][1]
+            val far = hypot(dx, dy)
+            if (far >= reach) return doubleArrayOf(dx / far, dy / far)
+            k += by
+        }
+        return null
+    }
+
+    val out = ArrayList<List<DoubleArray>>()
+    var sharpest = -1
+    var most = LEAST_TURN
+    for (i in 1 until line.size) {
+        val back = if (i < line.size - 1) way(i, -1) else null
+        val on = if (i < line.size - 1) way(i, 1) else null
+        val turn = if (back != null && on != null) back[0] * on[0] + back[1] * on[1] else -1.0
+        if (turn > most) {
+            sharpest = i
+            most = turn
+        }
+        if (turn > LEAST_TURN || sharpest < 0) continue
+
+        val at = line[sharpest]
+        val r = radius(at) / cos(PI / TIP_POINTS)
+        out.add(List(TIP_POINTS) { k -> doubleArrayOf(at[0] + r * cos((2 * PI * k) / TIP_POINTS), at[1] + r * sin((2 * PI * k) / TIP_POINTS)) })
+        sharpest = -1
+        most = LEAST_TURN
+    }
+    return out
 }
 
 /**
@@ -228,7 +280,7 @@ private fun distances(line: List<DoubleArray>): DoubleArray {
 private fun varied(line: List<DoubleArray>, seed: String, size: Double): List<DoubleArray> {
     val start = hash(seed)
     val along = distances(line)
-    val span = 30 * penScale(size) + size * 4
+    val span = size * 11.5
     return line.mapIndexed { i, p -> doubleArrayOf(p[0], p[1], min(1.0, max(0.05, p[2] * (0.3 + 1.6 * noise(start, along[i] / span))))) }
 }
 
@@ -240,7 +292,7 @@ private fun wobbled(line: List<DoubleArray>, seed: String, amount: Double, size:
         val a = line[max(0, i - 1)]
         val b = line[min(line.size - 1, i + 1)]
         val d = hypot(b[0] - a[0], b[1] - a[1]).let { if (it == 0.0) 1.0 else it }
-        val shift = (noise(start, along[i] / (45 * penScale(size))) - 0.5) * 2 * amount
+        val shift = (noise(start, along[i] / (size * 8)) - 0.5) * 2 * amount
         doubleArrayOf(p[0] - ((b[1] - a[1]) / d) * shift, p[1] + ((b[0] - a[0]) / d) * shift, p[2])
     }
 }

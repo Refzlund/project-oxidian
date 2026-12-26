@@ -182,8 +182,8 @@ function check(b: Record<string, unknown>, space: SharedSpace): DrawingDraftBody
 }
 
 /** Fields a draft's element may have, by the type each must be: every one is checked before anything reads it. */
-const stringFields = ['text', 'name', 'stroke', 'fill', 'textColor', 'src', 'link', 'icon', 'plot', 'caption', 'linkTo', 'align', 'valign', 'strokeStyle', 'strokeEdges', 'route', 'labelStyle', 'labelFill', 'startHead', 'endHead', 'brush', 'thread']
-const numberFields = ['angle', 'strokeWidth', 'flow', 'opacity', 'fontSize', 'radius', 'labelAt', 'size', 'arcFrom', 'arcSweep', 'zoom']
+const stringFields = ['text', 'name', 'stroke', 'fill', 'textColor', 'src', 'link', 'icon', 'plot', 'caption', 'linkTo', 'align', 'valign', 'strokeStyle', 'strokeEdges', 'route', 'labelStyle', 'labelFill', 'startHead', 'endHead', 'brush', 'fadeBy', 'thread']
+const numberFields = ['angle', 'strokeWidth', 'flow', 'opacity', 'fontSize', 'radius', 'labelAt', 'size', 'arcFrom', 'arcSweep', 'zoom', 'grain']
 const booleanFields = ['autoSize', 'locked', 'sticky', 'closed', 'jump', 'avoid', 'pressure', 'highlighter', 'arcOpen', 'border', 'header']
 
 const plainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)

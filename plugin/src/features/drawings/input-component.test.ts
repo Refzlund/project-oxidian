@@ -286,6 +286,56 @@ describe('the toolbar’s menus', () => {
 		m.done()
 	})
 
+	test('collapsed, the tool in use offers its group beside it: a pen’s has the eraser, picked with the toolbar still collapsed', async () => {
+		const m = mounted([], { collapseTools: true })
+		m.session.setTool!('pen')
+		await settle()
+		const [group] = groups(m)
+		const tools = () => m.target.querySelectorAll('.oxidian-drawing-toolbar button').length
+		expect(tools()).toBe(3)
+		press(m, caret(group))
+		await settle()
+		expect(menuOf(m)).toBe('pen')
+		expect(caret(group).getAttribute('aria-expanded')).toBe('true')
+		press(m, [...m.target.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((item) => item.textContent?.includes('Eraser'))!)
+		await settle()
+		expect(menuOf(m)).toBeNull()
+		expect(m.target.querySelector('.oxidian-drawing-toolbar button')!.getAttribute('aria-label')).toStartWith('Eraser')
+		expect(tools()).toBe(3)
+		// (Frame is in no group: no arrow for one.)
+		m.session.setTool!('frame')
+		await settle()
+		expect(tools()).toBe(2)
+		m.done()
+	})
+
+	test('collapsed, a mouse on the group’s arrow opens the group’s menu, not every tool; on the tool beside it, every tool', async () => {
+		const m = mounted([], { collapseTools: true })
+		m.session.setTool!('pen')
+		await settle()
+		const bar = m.target.querySelector<HTMLElement>('.oxidian-drawing-toolbar')!
+		const [group] = groups(m)
+		// (Nothing is laid out here: the arrow is given a place, 40 to 64 across.)
+		caret(group).getBoundingClientRect = () => ({ left: 40, right: 64, top: 0, bottom: 36, width: 24, height: 36 }) as DOMRect
+		m.send(bar, 'pointerover', { clientX: 50, clientY: 1 })
+		m.send(bar, 'pointerenter', { clientX: 50, clientY: 1 })
+		m.send(caret(group), 'pointerover', { clientX: 50, clientY: 18 })
+		m.send(caret(group), 'pointerenter', { clientX: 50, clientY: 18 })
+		await settle(200)
+		expect(caret(groups(m)[0])).toBe(caret(group))
+		expect(menuOf(m)).toBe('pen')
+		press(m, caret(group))
+		await settle()
+		expect(menuOf(m)).toBe('pen')
+		expect(groups(m)).toHaveLength(1)
+		// On to the tool: every tool, and no menu left where the arrow was.
+		m.send(group.querySelector('.oxidian-drawing-tool')!, 'pointerover', { clientX: 20, clientY: 18 })
+		await settle()
+		expect(groups(m).length).toBeGreaterThan(1)
+		expect(menuOf(m)).toBeNull()
+		m.done()
+	})
+
 	test('pointing at a group opens its menu, with nothing over the canvas; a click on its arrow keeps it', async () => {
 		const m = mounted()
 		const [group] = groups(m)
@@ -452,6 +502,66 @@ describe('the style bar', () => {
 		await settle()
 		return m.saved.at(-1)!.elements.find((el) => el.text === words)!
 	}
+
+	test('the pen’s style: opacity follows pressure and the pencil, each drawn as it is saved, its samples with the pencil’s grain', async () => {
+		const m = mounted()
+		m.session.setTool!('pen')
+		await settle()
+		await pick(m, 'Pen style', 'Pencil')
+		await pick(m, 'Pen style', 'Pressure: fainter where the pen presses lightly (pens only)')
+		const menu = await opened(m, 'Pen style')
+		const masked = menu.querySelector('[aria-label="Pencil"] [mask]')!
+		expect(menu.querySelector(`mask[id="${masked.getAttribute('mask')!.slice(5, -1)}"]`)).not.toBeNull()
+		expect(menu.querySelector('[aria-label="Clean"] [mask], [aria-label="Ink"] [mask]')).toBeNull()
+
+		const layers = () => [...m.target.querySelectorAll('.oxidian-drawing-canvas g[mask] path')].map((path) => path.getAttribute('fill-opacity'))
+		const pen = (type: string, i: number) => m.send(m.target.querySelector('.oxidian-drawing-canvas')!, type, { pointerType: 'pen', button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: 100 + i * 4, clientY: 100 + i, pressure: type === 'pointerup' ? 0 : i / 30 + 0.02 })
+		pen('pointerdown', 0)
+		for (let i = 1; i <= 30; i++) pen('pointermove', i)
+		await settle()
+		const live = layers()
+		expect(live.length).toBeGreaterThan(10)
+		pen('pointerup', 30)
+		await settle()
+		expect(layers()).toEqual(live)
+		const stroke = m.saved.at(-1)!.elements[0] as unknown as { points: number[][] }
+		expect(stroke).toMatchObject({ brush: 'pencil', fadeBy: 'pressure', grain: 1, pressure: true })
+		expect(stroke.points[0][2]).toBeLessThan(0.3)
+		expect(stroke.points.at(-1)![2]).toBeGreaterThan(0.8)
+
+		// Switched off for the stroke, nothing of it is left behind.
+		m.session.setTool!('select')
+		m.session.select!([(stroke as unknown as { id: string }).id])
+		await settle()
+		await pick(m, 'Pen style', 'Pressure: fainter where the pen presses lightly (pens only)')
+		expect('fadeBy' in m.saved.at(-1)!.elements[0]).toBe(false)
+		expect(layers()).toHaveLength(2)
+		m.done()
+	})
+
+	test('opacity by pressure and width by speed take each other’s place; a stroke without pressure keeps the look it has', async () => {
+		const stroke = (id: string, over: object) => ({ id, type: 'stroke', x: 0, y: 0, w: 40, h: 0, points: [[0, 0, 0.2], [40, 0, 0.8]], size: 4, stroke: 'default', ...over }) as unknown as DrawingElement
+		const m = mounted([stroke('pen', { pressure: true, widthBy: ['pressure'] }), stroke('fast', { pressure: true, widthBy: ['speed'] }), stroke('finger', { widthBy: ['varied'] })])
+		const opacity = 'Pressure: fainter where the pen presses lightly (pens only)'
+		m.session.select!(['pen', 'fast', 'finger'])
+		await settle()
+		await pick(m, 'Pen style', opacity)
+		expect(m.now('pen')).toMatchObject({ fadeBy: 'pressure', widthBy: ['pressure'] })
+		expect(m.now('fast')).toEqual(stroke('fast', { pressure: true, widthBy: ['speed'] }))
+		expect(m.now('finger')).toEqual(stroke('finger', { widthBy: ['varied'] }))
+		// The pen's own: speed ticked, the opacity is let go; the opacity ticked, the speed is.
+		m.session.select!([])
+		m.session.setTool!('pen')
+		await settle()
+		const on = async (label: string) => (await opened(m, 'Pen style')).querySelector(`[aria-label="${label}"]`)!.getAttribute('aria-checked')
+		const speed = 'Speed: thinner where you draw fast'
+		if ((await on(opacity)) !== 'true') await pick(m, 'Pen style', opacity)
+		await pick(m, 'Pen style', speed)
+		expect([await on(opacity), await on(speed)]).toEqual(['false', 'true'])
+		await pick(m, 'Pen style', opacity)
+		expect([await on(opacity), await on(speed)]).toEqual(['true', 'false'])
+		m.done()
+	})
 
 	test('a line faded: the text written next is solid, and one selected with it stays as it was', async () => {
 		const m = mounted([line([[0, 0], [100, 60]]), text('t')])

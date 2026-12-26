@@ -72,32 +72,142 @@ const stepFor = (size: number) => Math.min(2, Math.max(Math.min(0.75, size / 2),
 export function inkPath(points: readonly (readonly number[])[], options: InkOptions): string {
 	// (A pen with no width has no ink: outlining it would scale by 16 / 0 and print NaN. The Kotlin port guards the same.)
 	if (!points.length || !(options.size > 0)) return '';
-	const step = stepFor(options.size);
-	let line = smoothLine(points, step);
-	if (!recorded(options.widthBy)) line = line.map(([x, y]) => [x, y, 0.5]);
-	if (options.widthBy.includes('varied')) line = varied(line, options.seed, options.size);
-	if (options.widthBy.includes('nib')) line = nibbed(line);
+	const line = widened(smoothLine(points, stepFor(options.size)), options);
+	return passesOf(options)
+		.map((pass) => outline(passLine(line, pass, options), options.size * pass.width, options))
+		.join(' ')
+		.trim();
+}
 
-	if (options.brush === 'rough') {
-		// Two loose passes over the line, as a quick hand would draw it.
-		const wobble = wobbleOf(options.size);
-		const first = outline(wobbled(line, `${options.seed}:a`, wobble, options.size), options.size * 0.85, options);
-		const second = outline(wobbled(line, `${options.seed}:b`, wobble * 1.4, options.size), options.size * 0.5, options);
-		return `${first} ${second}`.trim();
-	}
-	return outline(line, options.brush === 'pencil' ? options.size * 0.8 : options.size, options);
+/** The line with the widths its sources give it (`InkOptions.widthBy`), from its recorded ones. */
+function widened(line: number[][], options: InkOptions): number[][] {
+	let out = recorded(options.widthBy) ? line : line.map(([x, y]) => [x, y, 0.5]);
+	if (options.widthBy.includes('varied')) out = varied(out, options.seed, options.size);
+	if (options.widthBy.includes('nib')) out = nibbed(out, 3 * stepFor(options.size));
+	return out;
+}
+
+/** One time a brush goes over the line. */
+interface Pass {
+	/** How wide, in pens. */
+	width: number;
+	/** How far it strays from the line to either side, in pens. */
+	stray: number;
+	/** How see-through it is where layers are drawn (`inkLayers`); a single path (`inkPath`) is solid. */
+	opacity: number;
 }
 
 /**
- * @description How a pen's fixed distances (its wobble, how often it swells, a pencil's grain) scale with it. A pen
- *   much finer or broader than those picked at 100% (2 to 14 units) was drawn zoomed in or out, where a unit is many
- *   pixels or few, and must look there as any pen does at 100%. Those from 2 to 14 keep the look they always had: 1.
- * @param size - the pen's width, in drawing units
+ * How each brush goes over the line. Everything is in PENS, so a brush looks the same however far in it was drawn:
+ * with distances in drawing units, the rough brush's two lines were a whole pen apart on small, zoomed-in writing.
  */
-export const penScale = (size: number) => (size < 2 ? size / 2 : size > 14 ? size / 14 : 1);
+const passes: Record<Brush, readonly Pass[]> = {
+	clean: [{ width: 1, stray: 0, opacity: 1 }],
+	// A soft edge, and the darker middle of the lead.
+	pencil: [
+		{ width: 0.95, stray: 0, opacity: 0.5 },
+		{ width: 0.62, stray: 0, opacity: 0.75 }
+	],
+	// Two loose lines, as a quick hand goes over it twice: near enough that a small letter still reads.
+	rough: [
+		{ width: 0.6, stray: 0.22, opacity: 1 },
+		{ width: 0.35, stray: 0.6, opacity: 1 }
+	]
+};
 
-/** How far the rough brush's first pass strays from the line, in drawing units. */
-const wobbleOf = (size: number) => 0.8 * penScale(size) + size * 0.3;
+/** The passes one path draws: a pencil's middle lies wholly in its edge. */
+const passesOf = ({ brush }: Pick<InkOptions, 'brush'>) => (brush === 'pencil' ? passes.pencil.slice(0, 1) : passes[brush]);
+
+/** The line as a pass follows it. */
+const passLine = (line: number[][], pass: Pass, options: InkOptions) => (pass.stray ? wobbled(line, `${options.seed}:${pass.width}`, pass.stray * options.size, options.size) : line);
+
+/** A layer of a stroke's ink: a path, and how see-through it's filled. */
+export interface InkLayer {
+	d: string;
+	opacity: number;
+}
+
+/** How many shades a stroke that fades has: enough that no step shows (a pencil's grain hides more). */
+const shadesOf = (brush: Brush) => (brush === 'pencil' ? 6 : 10);
+
+/** How much narrower than the pen the darkest shade is: layers add up along an edge they share, which made it hard. */
+const shadeInset = 0.12;
+
+/** How see-through ink pressed this hard is: a light touch still shows, and half the pen's reach is nearly solid. */
+const pressedOpacity = (pressure: number) => Math.min(1, 0.1 + 1.6 * pressure);
+
+/**
+ * @description A stroke's ink as layers, drawn one over the other in its colour: the pencil's soft edge and dark
+ *   middle, and, when it fades, a shade for each step of pressure.
+ *
+ * → KEY: a fading stroke isn't cut into pieces of different opacity, which show where they overlap or part. Each shade
+ *   is drawn wherever the ink is at least that dark, over the lighter ones, and is just see-through enough that
+ *   together they're the shade asked for. Within a shade the ink is one path, so where a stroke crosses itself it
+ *   doesn't darken. The shades the whole stroke has are one layer: evenly pressed, it's drawn as plain ink is.
+ * @param options - as `inkPath`'s, and whether its opacity follows its recorded widths (the pen's pressure)
+ */
+export function inkLayers(points: readonly (readonly number[])[], options: InkOptions & { fades?: boolean }): InkLayer[] {
+	if (!points.length || !(options.size > 0)) return [];
+	const smooth = smoothLine(points, stepFor(options.size));
+	const line = widened(smooth, options);
+	return passes[options.brush].flatMap((pass) => {
+		const followed = passLine(line, pass, options);
+		const drawn = (part: number[][], inset = 0) => outline(part, options.size * pass.width * (1 - inset), options);
+		if (!options.fades) return [{ d: drawn(followed), opacity: pass.opacity }];
+
+		const shades = shadesOf(options.brush);
+		const dark = smooth.map((p) => pressedOpacity(p[2]) * shades);
+		const everywhere = Math.max(1, Math.floor(dark.reduce((least, v) => Math.min(least, v), shades) + 0.5));
+		const end = followed[followed.length - 1];
+		const layers: InkLayer[] = [{ d: drawn(followed), opacity: (everywhere / shades) * pass.opacity }];
+		for (let k = everywhere; k < shades; k++) {
+			const [under, upTo] = [(k / shades) * pass.opacity, ((k + 1) / shades) * pass.opacity];
+			const inset = (shadeInset * (k + 1 - everywhere)) / shades;
+			const d = stretches(followed, dark, k + 0.5)
+				.map((part) => (options.complete === false && part[part.length - 1] !== end ? finished(part, options, pass.width * (1 - inset), () => drawn(part, inset)) : drawn(part, inset)))
+				.join(' ');
+			if (d) layers.push({ d, opacity: Math.round((1 - (1 - upTo) / (1 - under)) * 1000) / 1000 });
+		}
+		return layers;
+	});
+}
+
+/** The outlines of the stroke being drawn's finished stretches, and that stroke's seed. */
+let drawing = { seed: '', outlines: new Map<string, string>() };
+
+/**
+ * @description The outline of a stretch of a stroke still being drawn that the pen has left behind: kept, as it's the
+ *   same at every move of the pen. (A long stroke that fades took 40 ms a move without this, and the ink fell behind.)
+ * → A stretch is known by its ends and how many points it has: within one stroke, what lies between follows from them.
+ */
+function finished(part: readonly number[][], options: InkOptions, width: number, draw: () => string): string {
+	if (drawing.seed !== options.seed) drawing = { seed: options.seed, outlines: new Map() };
+	const key = [options.size, options.brush, options.widthBy, width, part.length, part[0], part[part.length - 1]].join('|');
+	let outline = drawing.outlines.get(key);
+	if (outline === undefined) drawing.outlines.set(key, (outline = draw()));
+	return outline;
+}
+
+/** The stretches of a line where `values` (one a point) is at least `least`, cut where it crosses it. */
+function stretches(line: number[][], values: readonly number[], least: number): number[][][] {
+	const out: number[][][] = [];
+	let run: number[][] = [];
+	const crossing = (i: number) => {
+		const t = (least - values[i - 1]) / (values[i] - values[i - 1]);
+		return line[i].map((v, k) => line[i - 1][k] + (v - line[i - 1][k]) * t);
+	};
+	line.forEach((p, i) => {
+		const dark = values[i] >= least;
+		if (i && dark !== values[i - 1] >= least) run.push(crossing(i));
+		if (dark) run.push(p);
+		else if (run.length) {
+			out.push(run);
+			run = [];
+		}
+	});
+	if (run.length) out.push(run);
+	return out;
+}
 
 /** How much thinner perfect-freehand draws a low width than a high one, when a stroke's width varies (`outline`). */
 const thinning = 0.6;
@@ -139,11 +249,7 @@ function reachAtWidth(widest: number, options: Pick<InkOptions, 'size' | 'widthB
 	const thin = options.widthBy.length ? thinning : 0;
 	// perfect-freehand's radius at a width: size × (0.5 − thinning × (0.5 − width)).
 	const radius = (size: number) => size * (0.5 - thin * (0.5 - Math.min(1, widest)));
-	if (options.brush === 'rough') {
-		const wobble = wobbleOf(options.size);
-		return Math.max(radius(options.size * 0.85) + wobble, radius(options.size * 0.5) + wobble * 1.4);
-	}
-	return radius(options.brush === 'pencil' ? options.size * 0.8 : options.size);
+	return Math.max(...passes[options.brush].map((pass) => radius(options.size * pass.width) + pass.stray * options.size));
 }
 
 /** The line along the middle of a stroke, as SVG path data: what dashes are cut along, and what a fill fills. */
@@ -168,7 +274,54 @@ function outline(line: number[][], size: number, options: InkOptions): string {
 		simulatePressure: false,
 		last: options.complete ?? true
 	});
-	return svgPath(scale === 1 ? shape : shape.map(([x, y]) => [x / scale, y / scale]));
+	const ink = svgPath(scale === 1 ? shape : shape.map(([x, y]) => [x / scale, y / scale]));
+	return [ink, ...tips(line, size, options).map(svgPath)].join(' ').trim();
+}
+
+/** How many points a round tip's circle has. */
+const tipPoints = 16;
+/** The least turn that gets one, as `tips` measures it: 60°. */
+const leastTurn = -0.5;
+
+/**
+ * @description The round tips of a line's sharp turns (a "v"'s, a zigzag's), as circles to fill with its outline.
+ * → perfect-freehand rounds only a turn made at one point. One made over a few, as a pen's are, it cuts flat across,
+ *   an eighth of the pen short. A circle as wide as the pen, on the line, is ink wherever it is, so one more than is
+ *   needed adds nothing to see.
+ * → GOTCHA: they go round the way the outline does (its left side first), or filling the two together would leave a
+ *   hole where they overlap.
+ */
+function tips(line: readonly number[][], size: number, options: InkOptions): number[][][] {
+	const radius = (p: readonly number[]) => size * (0.5 - (options.widthBy.length ? thinning : 0) * (0.5 - p[2]));
+	/** The way from point i to the first one a pen's radius away, back (-1) or on (1); null past the line's end, or where it stays closer for long (scribbled over, it's ink all round). */
+	const way = (i: number, by: -1 | 1): [number, number] | null => {
+		const reach = radius(line[i]);
+		let along = 0;
+		for (let k = i + by; k >= 0 && k < line.length && along < 4 * reach; k += by) {
+			along += Math.hypot(line[k][0] - line[k - by][0], line[k][1] - line[k - by][1]);
+			const [dx, dy] = [line[k][0] - line[i][0], line[k][1] - line[i][1]];
+			const far = Math.hypot(dx, dy);
+			if (far >= reach) return [dx / far, dy / far];
+		}
+		return null;
+	};
+
+	const out: number[][][] = [];
+	let sharpest = { i: -1, turn: leastTurn };
+	for (let i = 1; i < line.length; i++) {
+		const [back, on] = i < line.length - 1 ? [way(i, -1), way(i, 1)] : [null, null];
+		// (-1 where it goes straight on, 1 where it goes back the way it came.)
+		const turn = back && on ? back[0] * on[0] + back[1] * on[1] : -1;
+		if (turn > sharpest.turn) sharpest = { i, turn };
+		if (turn > leastTurn || sharpest.i < 0) continue;
+
+		const [x, y] = line[sharpest.i];
+		// (Its curves pass a little inside its points: out by that much.)
+		const r = radius(line[sharpest.i]) / Math.cos(Math.PI / tipPoints);
+		out.push(Array.from({ length: tipPoints }, (_, k) => [x + r * Math.cos((2 * Math.PI * k) / tipPoints), y + r * Math.sin((2 * Math.PI * k) / tipPoints)]));
+		sharpest = { i: -1, turn: leastTurn };
+	}
+	return out;
 }
 
 /** A point as perfect-freehand's outliner takes it. */
@@ -504,7 +657,7 @@ function distances(line: readonly (readonly number[])[]): number[] {
 function varied(line: number[][], seed: string, size: number): number[][] {
 	const start = hash(seed);
 	const along = distances(line);
-	const span = 30 * penScale(size) + size * 4;
+	const span = size * 11.5;
 	return line.map(([x, y, p], i) => [x, y, Math.min(1, Math.max(0.05, p * (0.3 + 1.6 * noise(start, along[i] / span))))]);
 }
 
@@ -514,13 +667,16 @@ const nibSlant = -Math.PI / 4;
 /**
  * The line with the widths a calligraphy nib gives: broad where it goes across the nib's slant, thin where
  * it goes along it (on top of any recorded width, which still thins or swells it). The way it goes is
- * read over a few points either side, so a shaky hand doesn't flicker the width.
+ * read over `reach` to either side, so a shaky hand doesn't flicker the width. (A distance, not a number of points:
+ * those are closer together while a stroke is drawn than once it's saved, and its width would change as the pen lifts.)
  */
-function nibbed(line: number[][]): number[][] {
-	const reach = 3;
+function nibbed(line: number[][], reach: number): number[][] {
+	const along = distances(line);
+	let [from, to] = [0, 0];
 	return line.map(([x, y, p], i) => {
-		const a = line[Math.max(0, i - reach)];
-		const b = line[Math.min(line.length - 1, i + reach)];
+		while (along[i] - along[from] > reach) from++;
+		while (to < line.length - 1 && along[to] - along[i] < reach) to++;
+		const [a, b] = [line[from], line[to]];
 		const dx = b[0] - a[0];
 		const dy = b[1] - a[1];
 		// (A dot, with no way it goes, is drawn broad.)
@@ -538,7 +694,7 @@ function wobbled(line: number[][], seed: string, amount: number, size: number): 
 		const b = line[Math.min(line.length - 1, i + 1)];
 		const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
 		// Across the line, so it wobbles sideways.
-		const shift = (noise(start, along[i] / (45 * penScale(size))) - 0.5) * 2 * amount;
+		const shift = (noise(start, along[i] / (size * 8)) - 0.5) * 2 * amount;
 		return [x - ((b[1] - a[1]) / d) * shift, y + ((b[0] - a[0]) / d) * shift, p];
 	});
 }

@@ -52,6 +52,18 @@ async function meanColour(bytes: Uint8Array, rect: UserRect): Promise<[number, n
 	return sum.map((s) => Math.round(s / (data.length / 4))) as [number, number, number]
 }
 
+test('ink in layers: each adds what the ones under it leave, faded together by the item’s opacity', async () => {
+	const { bytes } = await corpusFile('text')
+	const box = (l: number, r: number) => [[{ x: l, y: 300 }, { x: r, y: 300 }, { x: r, y: 320 }, { x: l, y: 320 }]]
+	const ink = (id: string, opacity?: number): ExportItem => ({ kind: 'ink', id, page: 1, color: '#000000', width: 2, outline: box(300, 400), centre: [[{ x: 300, y: 310 }, { x: 400, y: 310 }]], shades: [{ outline: box(300, 400), opacity: 0.5 }, { outline: box(350, 400), opacity: 0.6 }], ...(opacity ? { opacity } : {}) })
+	// Under one layer half is left of the paper's white, under both 0.5 × 0.4 of it; at half the opacity, half as much is taken.
+	for (const [opacity, light, dark] of [[undefined, 0.5, 0.2], [0.5, 0.75, 0.6]] as const) {
+		const { bytes: out } = await exportAnnotations(bytes, [ink('i', opacity)], { mode: 'flatten' })
+		expect((await meanColour(out, [310, 305, 340, 315]))[0] / 255).toBeCloseTo(light, 1)
+		expect((await meanColour(out, [360, 305, 390, 315]))[0] / 255).toBeCloseTo(dark, 1)
+	}
+})
+
 describe('editable', () => {
 	test('each kind becomes its PDF annotation, every one with an appearance', async () => {
 		const { bytes } = await corpusFile('text')

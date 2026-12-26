@@ -10,7 +10,8 @@
 	  through every coordinate pair is the outline, with its curves as short straight steps.
 */
 
-import { inkPath, widthSourcesOf } from '@oxidian/drawing/ink'
+import { inkPath } from '@oxidian/drawing/ink'
+import { grainCover, inkOptionsOf, isLayered, isPencil, strokeLayers } from '../../drawings/stroke-ink'
 import type { StrokeElement } from '@oxidian/drawing/model'
 
 /** The polygons of SVG path data made of `M`, `L`, `Q`, `T` and `Z`: every coordinate pair, one polygon per `M`. */
@@ -31,5 +32,16 @@ export function pathPolygons(d: string): [number, number][][] {
  * (`CopyDeps.strokeOutline`): the drawing engine's ink, with the stroke's own pen, width sources and brush.
  */
 export function strokeOutline(stroke: StrokeElement): [number, number][][] {
-	return pathPolygons(inkPath(stroke.points, { size: stroke.size, widthBy: widthSourcesOf(stroke), brush: stroke.brush ?? 'clean', seed: stroke.id }))
+	return pathPolygons(inkPath(stroke.points, inkOptionsOf(stroke)))
+}
+
+/**
+ * The layers of a stroke that is drawn in some (a pencil's, one whose opacity follows the pen's pressure), as `buildCopy`
+ * takes them (`CopyDeps.strokeShades`); none for one that's a single outline. A pencil's are as light as the paper's
+ * grain makes them on the whole: the copy has no grain.
+ */
+export function strokeShades(stroke: StrokeElement): { outline: [number, number][][]; opacity: number }[] | null {
+	if (!isLayered(stroke)) return null
+	const cover = isPencil(stroke) ? grainCover() : 1
+	return strokeLayers(stroke).map((layer) => ({ outline: pathPolygons(layer.d), opacity: layer.opacity * cover }))
 }

@@ -85,8 +85,9 @@ describe('thickness', () => {
 		}
 		// The wobble belongs to the stroke: another stroke wobbles differently.
 		expect(inkPath(pts, { size: 4, widthBy: ['varied'], brush: 'clean', seed: 'b' })).not.toBe(inkPath(pts, { size: 4, widthBy: ['varied'], brush: 'clean', seed: 'a' }))
-		// Rough is two passes.
-		expect(inkPath(pts, { size: 4, widthBy: [], brush: 'rough', seed: 'a' }).match(/M/g)?.length).toBe(2)
+		// Rough is two passes, each an outline and the round tip of the L's corner; clean is one.
+		const paths = (brush: 'clean' | 'rough') => inkPath(pts, { size: 4, widthBy: [], brush, seed: 'a' }).match(/M/g)?.length
+		expect([paths('clean'), paths('rough')]).toEqual([2, 4])
 	})
 })
 

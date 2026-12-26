@@ -137,13 +137,14 @@
 	} from './model'
 	import { eraseFromStroke, PalmRejection, pressureOf, strokeDrawn, strokePath, widthFrom } from './pen'
 	import { pressPan, tapReach } from './finger-pan'
-	import { type Brush, centerPath, inkPath, inkPoint, type InkPoint, penScale, speedWidths, steadyLine, type WidthSource, widthSourcesOf } from './ink'
+	import { type Brush, centerPath, type InkLayer, inkPoint, type InkPoint, speedWidths, steadyLine, type WidthSource, widthSourcesOf } from './ink'
 	import { isInkPicture } from './ink-picture'
 	import { adjustShape, recognizeShape, type SnappedShape } from './shape-snap'
 	import type { CanvasFeature, DrawingSession, HostTool, PinEditing } from './session.svelte'
 	import { bareKey, clashingIds, clashingKeys, toolbarWith, tools, toolTitle, type ToolInfo } from './tools'
 	import { inField as inFieldOf } from './fields'
 	import { highlighterPaint, highlightPaperOf, paperClass, paperOf } from './paper'
+	import { fades, grainKey, grainPicture, grainReach, grainScale, grainTurn, type InkOf, isLayered, isPencil, hasPressure, layerColor, paintInk, savedLayers, strokeLayers } from './stroke-ink'
 	import { splitOf, themeOf, type PaperPart } from './paper-split'
 	import { isPdfPart, linkLabel, pdfPartFromPaste, pdfPartTarget, type PastedPdfPart } from './pdf-element'
 	import DrawingPdf from './DrawingPdf.svelte'
@@ -372,7 +373,7 @@
 	const toolsCollapsed = $derived(!!session.options.collapseTools && !toolsOpen)
 	/** The collapsed toolbar opens while a mouse points at it, and collapses a moment after it leaves (`tools-hover.ts`). */
 	const toolsHover = new ToolsHover(
-		{ isOpen: () => toolsOpen, open: () => (toolsOpen = true), collapse: () => (toolsOpen = false), held: () => !!toolMenu },
+		{ isOpen: () => toolsOpen, open: () => ((toolMenu = null), (toolsOpen = true)), collapse: () => (toolsOpen = false), held: () => !!toolMenu },
 		{ set: (fn, ms) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id) }
 	)
 	// (Collapsed by any means, the tools are no longer hover's to close.)
@@ -383,11 +384,24 @@
 	/**
 	 * An attachment on the toolbar: a mouse pointing at it opens the tools, while they collapse (the option); the
 	 * click aimed at the collapsed bar that opening moved a tool under keeps them open and picks nothing.
+	 * → KEY: not while it points at the arrow of the tool's group: opening every tool would take the arrow away before
+	 *   it could be clicked. That arrow opens its own menu on hover, as a group's does.
 	 */
 	function hoverOpensTools(el: HTMLElement) {
 		if (!session.options.collapseTools) return
 		// (Where the collapsed bar is as the pointer arrives: the spot a click aimed at it lands on.)
 		const enter = (e: PointerEvent) => toolsHover.enter(e, toolsOpen ? null : el.getBoundingClientRect())
+		const groupArrow = () => (toolsOpen ? null : el.querySelector('[data-tool-group] > .oxidian-drawing-tool-caret[aria-haspopup]'))
+		// (On its way to the arrow it crosses the bar's edge above or below it.)
+		const arrive = (e: PointerEvent) => {
+			const arrow = groupArrow()?.getBoundingClientRect()
+			if (!arrow || e.clientX <= arrow.left || e.clientX >= arrow.right) enter(e)
+		}
+		// (And from the arrow onto the tool in use, or the arrow for every tool.)
+		const over = (e: PointerEvent) => {
+			const button = (e.target as Element).closest('button')
+			if (!toolsOpen && button && button !== groupArrow()) enter(e)
+		}
 		const leave = (e: PointerEvent) => toolsHover.leave(e)
 		// (Captured on the bar, so the tool's own click handler never sees it.)
 		const click = (e: MouseEvent) => {
@@ -396,11 +410,13 @@
 			e.preventDefault()
 			root?.focus({ preventScroll: true })
 		}
-		el.addEventListener('pointerenter', enter)
+		el.addEventListener('pointerenter', arrive)
+		el.addEventListener('pointerover', over)
 		el.addEventListener('pointerleave', leave)
 		el.addEventListener('click', click, true)
 		return () => {
-			el.removeEventListener('pointerenter', enter)
+			el.removeEventListener('pointerenter', arrive)
+			el.removeEventListener('pointerover', over)
 			el.removeEventListener('pointerleave', leave)
 			el.removeEventListener('click', click, true)
 		}
@@ -423,6 +439,11 @@
 		const t = toolById.get(tool) ?? toolById.get('select')!
 		return { title: toolTitle(t), icon: t.icon }
 	})
+	/** The group the tool in use is in, whose menu the collapsed toolbar offers beside it (a pen's: the eraser). */
+	const collapsedGroup = $derived.by(() => {
+		const slot = toolbar.find((s) => 'group' in s && s.tools.includes(tool))
+		return slot && 'group' in slot ? { id: slot.group, label: slot.label, open: toolMenu?.group === slot.group } : null
+	})
 
 	/** The collapsed toolbar's toggle (`ToolsToggle.svelte`): opens the tools, or collapses them again. */
 	function toggleTools(viaKeyboard: boolean) {
@@ -434,6 +455,8 @@
 
 	/** Opens the collapsed toolbar; from the keyboard, the focus goes to the tool in use, as a menu's does. */
 	function openTools(viaKeyboard: boolean) {
+		// (A menu opened beside the collapsed tool would be left where that was.)
+		toolMenu = null
 		toolsOpen = true
 		// (Opened on purpose: it stays open when the pointer leaves.)
 		toolsHover.settled()
@@ -549,7 +572,7 @@
 	const newTextSize = untrack(() => host.newTextSize) ?? 20
 	// The style new elements get; changed by the style bar.
 	// (Text has a colour of its own, `textColor`: a line's colour or opacity changed isn't the next text's, nor the reverse.)
-	let style = $state({ stroke: 'default', textColor: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, strokeEdges: 'round' as StrokeEdges, flow: 0, route: 'straight' as Route, fontSize: newTextSize, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush })
+	let style = $state({ stroke: 'default', textColor: 'default', fill: 'none', strokeWidth: 2, strokeStyle: 'solid' as StrokeStyle, strokeEdges: 'round' as StrokeEdges, flow: 0, route: 'straight' as Route, fontSize: newTextSize, penSize: 4, widthBy: ['pressure'] as WidthSource[], brush: 'clean' as Brush, fadeBy: undefined as 'pressure' | undefined })
 
 	// (Its undo and redo tell the comments which pins they take away and bring back.)
 	const history = new DrawingHistory(() => host.comments)
@@ -2468,6 +2491,8 @@
 	const shapeWidthBy = (): WidthSource[] => (style.widthBy.includes('varied') ? ['varied'] : [])
 	/** Highlighters stay clean, flat ink. */
 	const liveBrush = (): Brush => (tool === 'highlighter' ? 'clean' : style.brush)
+	/** (And even: only a pen's opacity follows its pressure.) */
+	const liveFadeBy = () => (tool === 'highlighter' ? undefined : style.fadeBy)
 	/**
 	 * How wide the stroke being drawn is, in drawing units. The pen's size is what it is on SCREEN, at any zoom:
 	 * zoomed in, it writes finer, as a pen held closer to the paper. (In drawing units it grew with the zoom, so
@@ -2488,14 +2513,16 @@
 			highlighter,
 			id: liveId,
 			widthBy: liveShape ? shapeWidthBy() : style.widthBy,
-			brush: liveBrush()
+			brush: liveBrush(),
+			fadeBy: liveFadeBy()
 		})
 	}
 
 	/** The stroke being drawn, as it will be saved: its shape, or its points steadied (`steadyLine`), with widths. */
 	function inkedLive(): InkPoint[] {
 		if (liveShape) return liveShape
-		const byPressure = style.widthBy.includes('pressure') && livePressure
+		// (Where the opacity follows the pressure it's kept, too, whether or not the width does: `inkPath` then draws the width evenly.)
+		const byPressure = (style.widthBy.includes('pressure') || !!liveFadeBy()) && livePressure
 		const speeds = style.widthBy.includes('speed') ? speedWidths(liveStroke, liveTimes, 1 / livePixel) : null
 		const widened = liveStroke.map((p, i) => {
 			// Pressure and speed together: each scales the other (a speed width of 0.55 is a steady pace).
@@ -3811,8 +3838,12 @@
 				// (A pen stroke can be filled, as a shape is; a highlighter can't.)
 				if (isStroke(el) && el.highlighter && 'fill' in change) delete next.fill
 				// Width sources and brush are only strokes'.
-				if (!isStroke(el)) for (const key of ['widthBy', 'brush']) if (key in change) delete next[key]
+				if (!isStroke(el)) for (const key of ['widthBy', 'brush', 'fadeBy']) if (key in change) delete next[key]
 				if (next.brush === 'clean') delete next.brush
+				// (Opacity by pressure is only for a stroke that has pressure to follow: any other keeps the look it has.)
+				if (isStroke(el) && change.fadeBy && !hasPressure(el)) Object.assign(next, { widthBy: el.widthBy, fadeBy: undefined })
+				if (!next.widthBy) delete next.widthBy
+				if (!next.fadeBy) delete next.fadeBy
 				if (next.strokeStyle === 'solid') delete next.strokeStyle
 				// (Pen strokes end as their ink does; text has no line.)
 				if (next.strokeEdges === 'round' || isStroke(el) || el.type === 'text') delete next.strokeEdges
@@ -5638,6 +5669,13 @@
 		return { open: centerPath(points, el.size), closed: centerPath(points, el.size, true) }
 	}
 
+	/** The layers of a stroke drawn in some (`stroke-ink.ts`), in its own frame, as shown: values may resize it. */
+	function shownLayers(el: StrokeElement, original: DrawingElement | undefined): InkLayer[] {
+		const sx = original && original.w ? el.w / original.w : 1
+		const sy = original && original.h ? el.h / original.h : 1
+		return savedLayers(sx === 1 && sy === 1 ? el : { ...el, points: el.points.map((p) => inkPoint(p[0] * sx, p[1] * sy, p[2], p[3])) })
+	}
+
 	function strokeD(el: StrokeElement, original: DrawingElement | undefined): string {
 		return strokePath({ ...el, points: shownStrokePoints(el, original) })
 	}
@@ -5769,17 +5807,28 @@
 		return fitTo({ ...original, x: el.x, y: el.y } as PathElement, { x: el.x, y: el.y, w: el.w, h: el.h })
 	}
 
-	const liveD = $derived(
-		liveStroke.length
-			? inkPath(inkedLive(), { size: livePenSize(), widthBy: liveShape ? shapeWidthBy() : style.widthBy, brush: liveBrush(), seed: liveId, complete: !!liveShape })
-			: ''
-	)
+	/** The look of the stroke being drawn, for its ink (`stroke-ink.ts`). */
+	const liveInk = (): InkOf => ({
+		id: liveId,
+		points: inkedLive(),
+		size: livePenSize(),
+		pressure: livePressure,
+		highlighter: tool === 'highlighter',
+		widthBy: liveShape ? shapeWidthBy() : style.widthBy,
+		brush: liveBrush(),
+		fadeBy: liveFadeBy()
+	})
+	/** The ink of the stroke being drawn, as layers (`strokeLayers`); none while nothing is. */
+	const liveLayers = $derived(liveStroke.length ? strokeLayers(liveInk(), !!liveShape) : [])
 
-	/** How coarse a pencil's grain is for a pen this wide: `penScale` to the nearest power of two, so few filters are needed. */
-	const grainOf = (size: number) => 2 ** Math.max(-8, Math.round(Math.log2(penScale(size))))
-	const pencilId = (grain: number) => `${uid}-pencil-${String(grain).replace('.', '_')}`
-	/** The grains the drawing's pencil strokes need (others' being drawn, too), and the pen in hand's. */
-	const pencilGrains = $derived([...new Set([...drawn.flatMap((el) => (isStroke(el) && el.brush === 'pencil' ? [grainOf(el.size)] : [])), ...(style.brush === 'pencil' ? [grainOf(livePenSize())] : [])])])
+	const pencilId = (scale: number) => `${uid}-pencil-${grainKey(scale)}`
+	/** The grains the drawing's pencil strokes need (others' being drawn, too), and the pen in hand's: now, and as its stroke began. */
+	const pencilGrains = $derived([
+		...new Set([
+			...drawn.flatMap((el) => (isStroke(el) && isPencil(el) ? [grainScale(el)] : [])),
+			...(style.brush === 'pencil' && mode !== 'picture' ? [1 / camera.zoom, livePixel].map((grain) => grainScale({ grain, size: 1 })) : [])
+		])
+	])
 
 	// Selection outline and handles, in screen units so they stay the same size when zoomed.
 	const selectionBox = $derived.by(() => {
@@ -6029,6 +6078,13 @@
 			varied: () => 0.5,
 			nib: () => 0.5
 		}
+		/** A sample drawn as the pen would draw it: its look, its grain, and its opacity where that follows pressure. */
+		const ink = (g: SVGGElement, points: number[][], look: Pick<InkOf, 'size' | 'widthBy' | 'brush' | 'fadeBy'>, stroke?: string) => {
+			const painted = paintInk(g, { id: 'menu', points: points as InkPoint[], pressure: true, grain: 1, stroke, ...look })
+			// (Without a colour of its own it takes the menu's.)
+			if (!stroke) painted.setAttribute('style', `${glyphFill('ink')}; stroke: none`)
+		}
+		const pressed = samples.pressure
 		const name = (g: SVGGElement, x: number, y: number, text: string, anchor = 'start') => {
 			const label = svgEl('text', { x, y, class: 'oxidian-picker-label', 'text-anchor': anchor }, g)
 			label.textContent = text
@@ -6043,12 +6099,31 @@
 					value: c.value,
 					label: c.hint,
 					draw: (g: SVGGElement, w: number, h: number) => {
-						svgEl('path', { d: inkPath(sample(8, 46, h, samples[c.value]), { size: 5, widthBy: [c.value], brush: 'clean', seed: 'menu' }), style: `${glyphFill('ink')}; stroke: none` }, g)
+						ink(g, sample(8, 46, h, samples[c.value]), { size: 5, widthBy: [c.value] })
 						name(g, 66, h / 2 + 4, c.label)
 					}
 				})),
 				isOn: (v) => widthByValue.includes(v),
-				pick: (v) => setStyle({ widthBy: widthByValue.includes(v) ? widthByValue.filter((x) => x !== v) : [...widthByValue, v] })
+				// (A point has one recorded value, the speed's or the pressure's that the opacity follows: each takes the other's place.)
+				pick: (v) => setStyle({ widthBy: widthByValue.includes(v) ? widthByValue.filter((x) => x !== v) : [...widthByValue, v], ...(v === 'speed' && fadeValue ? { fadeBy: undefined } : {}) })
+			}),
+			section({
+				title: 'Opacity follows',
+				columns: 1,
+				toggle: true,
+				cell: { w: 150, h: 26 },
+				options: [
+					{
+						value: 'pressure' as const,
+						label: 'Pressure: fainter where the pen presses lightly (pens only)',
+						draw: (g: SVGGElement, w: number, h: number) => {
+							ink(g, sample(8, 46, h, (t) => 0.02 + 0.6 * t), { size: 5, widthBy: [], fadeBy: 'pressure' })
+							name(g, 66, h / 2 + 4, 'Pressure')
+						}
+					}
+				],
+				isOn: (v) => fadeValue === v,
+				pick: (v) => setStyle(fadeValue === v ? { fadeBy: undefined } : { fadeBy: v, widthBy: widthByValue.filter((x) => x !== 'speed') })
 			}),
 			section({
 				title: 'Look',
@@ -6058,8 +6133,8 @@
 					value: c.value,
 					label: c.label,
 					draw: (g: SVGGElement, w: number, h: number) => {
-						const path = svgEl('path', { d: inkPath(sample(8, w - 16, h - 12, () => 0.5), { size: 4, widthBy: [], brush: c.value, seed: 'menu' }), style: `${glyphFill('ink')}; stroke: none` }, g)
-						if (c.value === 'pencil') path.setAttribute('opacity', '0.75')
+						// (Its width and opacity as the pen's now, so the look shows as it will be drawn.)
+						ink(g, sample(8, w - 16, h - 12, pressed), { size: 4, widthBy: widthByValue, brush: c.value, fadeBy: fadeValue })
 						name(g, w / 2, h - 3, c.label === 'Hand-drawn' ? 'Rough' : c.label, 'middle')
 					}
 				})),
@@ -6075,8 +6150,7 @@
 						value: b.id,
 						label: b.name,
 						draw: (g: SVGGElement, w: number, h: number) => {
-							const path = svgEl('path', { d: inkPath(sample(8, 46, h, () => 0.5), { size: Math.min(7, Math.max(2, b.size)), widthBy: b.widthBy, brush: b.brush, seed: 'menu' }), style: `fill: ${strokeCss(b.stroke)}; stroke: none` }, g)
-							if (b.brush === 'pencil') path.setAttribute('opacity', '0.75')
+							ink(g, sample(8, 46, h, pressed), { size: Math.min(7, Math.max(2, b.size)), widthBy: b.widthBy, brush: b.brush, fadeBy: b.fadeBy }, b.stroke)
 							name(g, 66, h / 2 + 4, b.name)
 						}
 					})),
@@ -6099,7 +6173,7 @@
 	function penSetup(): PenSetup {
 		// (As the menu's other parts: the pen while it's the tool, else the first selected stroke, its size as seen now.)
 		const stroke = tool === 'pen' || !strokesSelected.length ? null : strokesSelected[0]
-		return { brush: brushValue, widthBy: [...widthByValue], size: stroke ? Math.min(100, penPixels(stroke.size, camera.zoom)) : style.penSize, stroke: stroke ? (stroke.stroke ?? 'default') : style.stroke }
+		return { brush: brushValue, widthBy: [...widthByValue], fadeBy: fadeValue, size: stroke ? Math.min(100, penPixels(stroke.size, camera.zoom)) : style.penSize, stroke: stroke ? (stroke.stroke ?? 'default') : style.stroke }
 	}
 
 	/** Whether the pen is set up exactly as the saved brush with this id. */
@@ -6113,7 +6187,7 @@
 		const brush = session.options.brushes.find((b) => b.id === id)
 		if (!brush) return
 		style.penSize = brush.size
-		setStyle({ brush: brush.brush, widthBy: [...brush.widthBy], stroke: brush.stroke })
+		setStyle({ brush: brush.brush, widthBy: [...brush.widthBy], fadeBy: brush.fadeBy, stroke: brush.stroke })
 		// (Strokes keep their size in `size`, which `setStyle` doesn't take from the pen. Saved without
 		// remembering again: `setStyle` already recorded the state before, so one undo takes back both.)
 		if (strokesSelected.length) {
@@ -6636,6 +6710,7 @@
 	const showPenStyle = $derived(tool === 'pen' || (!penMode && strokesSelected.length > 0))
 	const widthByValue = $derived<WidthSource[]>(tool === 'pen' || !strokesSelected.length ? style.widthBy : widthSourcesOf(strokesSelected[0]))
 	const brushValue = $derived<Brush>(tool === 'pen' || !strokesSelected.length ? style.brush : (strokesSelected[0].brush ?? 'clean'))
+	const fadeValue = $derived(tool === 'pen' || !strokesSelected.length ? style.fadeBy : strokesSelected[0].fadeBy)
 	const lineStyle = $derived(current.strokeStyle ?? 'solid')
 	const flowValue = $derived((current.flow as number | undefined) ?? 0)
 	const edgesValue = $derived<StrokeEdges>(current.strokeEdges ?? 'round')
@@ -6662,7 +6737,7 @@
 		fill: showFill && currentFill !== 'none',
 		width: styleContext && !textOnly && (sizesPen ? widthValue !== 4 : ideaLineWidth !== null ? !!single?.strokeWidth : widthValue !== 2),
 		lineStyle: styleContext && !textOnly && !penMode && (lineStyle !== 'solid' || !!flowValue || (showEdges && edgesValue !== 'round')),
-		penStyle: showPenStyle && (widthByValue.join() !== 'pressure' || brushValue !== 'clean'),
+		penStyle: showPenStyle && (widthByValue.join() !== 'pressure' || brushValue !== 'clean' || !!fadeValue),
 		textColor: showText && !!textColorValue,
 		textFill: textBoxes.length > 0 && textFillValue !== 'none',
 		textSize: sizableTexts.length > 0 && !autoSizeValue,
@@ -7131,15 +7206,20 @@
 						<path d={centre.open} fill="none" stroke="white" stroke-width={el.size * 1.3} stroke-dasharray={dashes.join(' ')} stroke-linecap="round" />
 					</mask>
 				{/if}
-				<path
-					d={strokeD(el, savedById.get(el.id))}
-					fill={highlighter?.fill ?? strokeCss(el.stroke)}
-					fill-opacity={highlighter?.fillOpacity}
-					class={{ 'is-highlighter': el.highlighter }}
-					filter={el.brush === 'pencil' ? `url(#${pencilId(grainOf(el.size))})` : undefined}
-					mask={dashes ? `url(#${uid}-dash-${partId(el.id, part)})` : undefined}
-					clip-path={highlighter ? clip : undefined}
-				/>
+				{#if isLayered(el)}
+					<g mask={dashes ? `url(#${uid}-dash-${partId(el.id, part)})` : undefined}>
+						{@render layeredInk(shownLayers(el, savedById.get(el.id)), el.stroke, isPencil(el) ? grainScale(el) : null, el)}
+					</g>
+				{:else}
+					<path
+						d={strokeD(el, savedById.get(el.id))}
+						fill={highlighter?.fill ?? strokeCss(el.stroke)}
+						fill-opacity={highlighter?.fillOpacity}
+						class={{ 'is-highlighter': el.highlighter }}
+						mask={dashes ? `url(#${uid}-dash-${partId(el.id, part)})` : undefined}
+						clip-path={highlighter ? clip : undefined}
+					/>
+				{/if}
 			</g>
 		{/if}
 	</g>
@@ -7196,17 +7276,30 @@
 	{/each}
 {/snippet}
 
-<!-- Pencil strokes: grain through the ink, and slightly ragged edges. One filter per fineness in use (`grainOf`). -->
-{#snippet pencilFilter()}
+<!-- Ink drawn in layers (`stroke-ink.ts`): filled with the colour alone and faded as one, a pencil's (`grain`, its scale)
+     through the paper's grain. -->
+{#snippet layeredInk(layers: InkLayer[], stroke: string | undefined, grain: number | null, at: Point | null = null)}
+	{@const color = layerColor(stroke)}
+	<!-- (The grain is the drawing's paper's, not the stroke's own: as the pen lifts, the ink moves into its frame (`at`), and the grain must not.) -->
+	<g fill={color.fill} opacity={color.opacity} mask={grain === null ? undefined : `url(#${pencilId(grain)})`}>
+		<g transform={at ? `translate(${at.x} ${at.y})` : undefined}>
+			{#each layers as layer, i (i)}
+				<path d={layer.d} fill-opacity={layer.opacity < 1 ? layer.opacity : undefined} />
+			{/each}
+		</g>
+	</g>
+{/snippet}
+
+<!-- The paper's grain, which pencil strokes are seen through: a mask for each scale in use (`grainScale`). -->
+{#snippet pencilGrain()}
 	<defs>
-		{#each pencilGrains as grain (grain)}
-			<filter id={pencilId(grain)} x="-10%" y="-10%" width="120%" height="120%">
-				<feTurbulence type="fractalNoise" baseFrequency={0.9 / grain} numOctaves="2" seed="3" result="grain" />
-				<feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -2.4 0 0 0 1.9" result="mask" />
-				<feComposite in="SourceGraphic" in2="mask" operator="in" result="grainy" />
-				<feTurbulence type="fractalNoise" baseFrequency={0.35 / grain} numOctaves="1" seed="7" result="edge" />
-				<feDisplacementMap in="grainy" in2="edge" scale={1.2 * grain} xChannelSelector="R" yChannelSelector="G" />
-			</filter>
+		{#each pencilGrains as scale (scale)}
+			<pattern id={`${pencilId(scale)}-paper`} width={scale} height={scale} patternUnits="userSpaceOnUse" patternTransform={grainTurn}>
+				<image href={grainPicture()} width={scale} height={scale} preserveAspectRatio="none" />
+			</pattern>
+			<mask id={pencilId(scale)}>
+				<rect x={-grainReach} y={-grainReach} width={2 * grainReach} height={2 * grainReach} fill={`url(#${pencilId(scale)}-paper)`} />
+			</mask>
 		{/each}
 	</defs>
 {/snippet}
@@ -7223,7 +7316,7 @@
 		onclick={onClick}
 		onmouseover={onLinkHover}
 	>
-		{@render pencilFilter()}
+		{@render pencilGrain()}
 		{@render mindBranchesOf(branches)}
 		{#each shown as el (el.id)}
 			{@render shownElement(el)}
@@ -7279,7 +7372,7 @@
 			onmouseover={onLinkHover}
 			{@attach longPressMenu({ onStart: cancelGesture, accepts: longPressAccepts })}
 		>
-			{@render pencilFilter()}
+			{@render pencilGrain()}
 			{#if session.options.grid}
 				<defs>
 					<pattern id="oxidian-grid" width={gridSize * camera.zoom} height={gridSize * camera.zoom} x={camera.x} y={camera.y} patternUnits="userSpaceOnUse">
@@ -7323,11 +7416,11 @@
 						<div class="oxidian-drawing-icon" style:color={strokeCss(style.stroke)} style:font-size={`${ghost.w * 0.85}px`} {@attach (div: HTMLElement) => drawIcon(div, icon)}></div>
 					</foreignObject>
 				{/if}
-				{#if liveD}
+				{#if liveLayers.length}
 					{@const highlighting = tool === 'highlighter'}
 					<!-- (Over a host's paper, in the colours of the paper under its middle, as it will be once saved; across
 					     a page's edge, split as it will be, each part clipped to its paper, `paper-split.ts`.) -->
-					{@const parts = paperSplit({ id: 'live', type: 'stroke', ...liveBounds(), points: [], size: livePenSize(), stroke: highlighting ? highlighterInk(style.stroke) : style.stroke, highlighter: highlighting, brush: liveBrush() })}
+					{@const parts = paperSplit({ id: 'live', type: 'stroke', ...liveBounds(), points: [], size: livePenSize(), stroke: highlighting ? highlighterInk(style.stroke) : style.stroke, highlighter: highlighting, brush: liveBrush(), fadeBy: liveFadeBy(), pressure: livePressure, widthBy: style.widthBy })}
 					{#each parts ?? [null] as part (part ? (part.paper ?? 'beside') : 'whole')}
 						{@const paper = part ? themeOf(part.paper) : session.host.paperAt ? paperOf(liveBounds(), session.host) : null}
 						{@const highlight = part ? part.paper : session.host.paperAt ? highlightPaperOf(liveBounds(), session.host) : null}
@@ -7337,7 +7430,14 @@
 								<path d={part.clip} clip-rule="evenodd" />
 							</clipPath>
 						{/if}
-						<path d={liveD} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} filter={liveBrush() === 'pencil' ? `url(#${pencilId(grainOf(livePenSize()))})` : undefined} clip-path={part && !part.whole ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined} />
+						{@const clip = part && !part.whole ? `url(#${uid}-live-paper-${part.paper ?? 'beside'})` : undefined}
+						{#if isLayered({ highlighter: highlighting, brush: liveBrush(), fadeBy: liveFadeBy(), pressure: livePressure, widthBy: style.widthBy })}
+							<g class={paperClass(paper)} clip-path={clip}>
+								{@render layeredInk(liveLayers, style.stroke, liveBrush() === 'pencil' ? grainScale({ grain: livePixel, size: livePenSize() }) : null)}
+							</g>
+						{:else}
+							<path d={liveLayers[0].d} fill={ink} class={[paperClass(paper), { 'is-highlighter': highlighting }]} clip-path={clip} />
+						{/if}
 					{/each}
 				{/if}
 			</g>
@@ -7667,7 +7767,7 @@
 		>
 			{#if toolsCollapsed}
 				<!-- Collapsed (`DrawingOptions.collapseTools`): the tool in use, which opens every tool when clicked. -->
-				<ToolsToggle open={toolsOpen} tool={collapsedTool} ontoggle={toggleTools} />
+				<ToolsToggle open={toolsOpen} tool={collapsedTool} group={collapsedGroup} ontoggle={toggleTools} ongroup={toggleToolMenu} hoverGroup={collapsedGroup && hoverOpensMenu(collapsedGroup.id)} />
 			{:else}
 				{#each toolbar as slot ('group' in slot ? slot.group : slot.tool)}
 					{#if 'group' in slot}
@@ -7880,7 +7980,7 @@
 					{#if !textOnly}
 						<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.width }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={sizesPen ? 'Pen size' : 'Line width'} {@attach styleButton({ menu: widthMenu, clear: clearWidth })} {@attach icon('lucide-line-squiggle')}></button>
 						{#if showPenStyle}
-							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.penStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Pen style'} {@attach styleButton({ menu: penStyleMenu, clear: () => setStyle({ widthBy: ['pressure'], brush: 'clean' }) })} {@attach icon('lucide-brush')}></button>
+							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.penStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Pen style'} {@attach styleButton({ menu: penStyleMenu, clear: () => setStyle({ widthBy: ['pressure'], brush: 'clean', fadeBy: undefined }) })} {@attach icon('lucide-brush')}></button>
 						{/if}
 						{#if !penMode && !iconsOnly}
 							<button type="button" class={['oxidian-format-item', 'clickable-icon', { 'is-active': changed.lineStyle }]} style:--no-tooltip={session.options.menusOnHover ? 'true' : null} aria-label={'Line style'} {@attach styleButton({ menu: lineStyleMenu, clear: () => setStyle({ strokeStyle: 'solid', strokeEdges: 'round', flow: 0 }) })} {@attach icon('lucide-square-dashed')}></button>

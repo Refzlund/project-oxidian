@@ -213,6 +213,8 @@ describe('no seam where the parts meet', () => {
 		expect(opaqueInk(stroke(0, 0, 1, 1))).toBe(true)
 		expect(opaqueInk(stroke(0, 0, 1, 1, { stroke: 'red', fill: '#00ff00', brush: 'rough' } as Partial<DrawingElement>))).toBe(true)
 		expect(opaqueInk(stroke(0, 0, 1, 1, { fill: 'none' }))).toBe(true)
+		expect(opaqueInk(stroke(0, 0, 1, 1, { brush: 'pencil' } as Partial<DrawingElement>))).toBe(false)
+		expect(opaqueInk(stroke(0, 0, 1, 1, { fadeBy: 'pressure', pressure: true } as Partial<DrawingElement>))).toBe(false)
 		expect(opaqueInk({ id: 'r', type: 'rectangle', x: 0, y: 0, w: 1, h: 1, stroke: 'blue' } as DrawingElement)).toBe(true)
 		expect(opaqueInk({ id: 'r', type: 'rectangle', x: 0, y: 0, w: 1, h: 1, stroke: 'blue', fill: 'blue' } as DrawingElement)).toBe(false)
 	})

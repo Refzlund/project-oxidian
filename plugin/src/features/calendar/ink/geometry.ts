@@ -67,6 +67,7 @@ export function transformStroke(stroke: StrokeElement, fit: Fit): StrokeElement 
 		w: stroke.w * scale,
 		h: stroke.h * scale,
 		size: fine(stroke.size * scale),
+		...(stroke.grain ? { grain: stroke.grain * scale } : {}),
 		points: stroke.points.map((p) => inkPoint(fine(p[0] * scale), fine(p[1] * scale), p[2], p[3]))
 	}
 }

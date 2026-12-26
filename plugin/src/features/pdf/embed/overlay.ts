@@ -9,6 +9,7 @@ import { highlighterPaint } from '../../drawings/paper'
 import { isInkPicture } from '../../drawings/ink-picture'
 import { closedPathD } from '../../drawings/polygon'
 import { strokePath } from '../../drawings/pen'
+import { isLayered, paintInk } from '../../drawings/stroke-ink'
 import { textLook } from '../../drawings/text-color'
 import { isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
@@ -110,7 +111,8 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 	const dashes = { 'stroke-dasharray': dashArray(el.strokeStyle, width, el.strokeEdges)?.join(' ') }
 	if (isStroke(el)) {
 		const points = el.points.map((p) => [el.x + p[0], el.y + p[1], ...p.slice(2)] as typeof p)
-		make(doc, 'path', { d: strokePath({ ...el, points }), fill: highlighter?.fill ?? stroke, 'fill-opacity': highlighter?.fillOpacity, class: el.highlighter ? 'is-highlighter' : undefined }, g)
+		if (isLayered(el)) paintInk(g, { ...el, points })
+		else make(doc, 'path', { d: strokePath({ ...el, points }), fill: highlighter?.fill ?? stroke, 'fill-opacity': highlighter?.fillOpacity, class: el.highlighter ? 'is-highlighter' : undefined }, g)
 		return
 	}
 	if (isPath(el) && el.closed) {

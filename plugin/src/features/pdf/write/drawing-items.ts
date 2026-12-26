@@ -40,6 +40,8 @@ export interface DrawingItemDeps {
 	 * relative to x/y, y up), as `@oxidian/drawing`'s ink outline gives them.
 	 */
 	strokeOutline: (stroke: StrokeElement) => [number, number][][]
+	/** The layers of a stroke drawn in some, from the bottom, each with its own opacity, in the same frame; null for one that is a single outline. */
+	strokeShades?: (stroke: StrokeElement) => { outline: [number, number][][]; opacity: number }[] | null
 	/** A picture's file (`src`), as PNG or JPEG bytes; undefined when it can't be read. */
 	imageBytes?: (src: string) => Promise<Uint8Array | undefined>
 	/** A text box's or shape label's Markdown as plain text (variables worked out); `plainText` by default. */
@@ -147,12 +149,15 @@ function describe(el: PlacedElement): string {
 function strokeItem(el: StrokeElement & { page: PageNumber }, deps: DrawingItemDeps): ExportItem {
 	const place = placer(el)
 	const ink = faded(el, el.stroke ?? defaults.stroke, deps.colour)
+	const placed = (outline: [number, number][][]) => outline.map((polygon) => polygon.map(([x, y]) => place(x, y)))
+	const shades = deps.strokeShades?.(el)
 	return {
 		kind: 'ink',
 		id: el.id,
 		page: el.page,
 		color: ink.colour,
-		outline: deps.strokeOutline(el).map((polygon) => polygon.map(([x, y]) => place(x, y))),
+		outline: placed(deps.strokeOutline(el)),
+		...(shades ? { shades: shades.map((shade) => ({ outline: placed(shade.outline), opacity: shade.opacity })) } : {}),
 		centre: [el.points.map((p) => place(p[0], p[1]))],
 		width: el.size,
 		...(el.highlighter ? { highlighter: true } : {}),

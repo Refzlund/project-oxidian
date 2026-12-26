@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { eraseFromStroke, PalmRejection, pressureOf, simplify, straightened, strokeFrom, strokePath, widthFrom } from './pen'
+import { eraseFromStroke, PalmRejection, pressureOf, simplify, straightened, strokeDrawn, strokeFrom, strokePath, widthFrom } from './pen'
 
 const line = (n: number, y = 0): [number, number, number][] => Array.from({ length: n }, (_, i) => [i * 2, y, 0.5])
 
@@ -140,9 +140,9 @@ describe('erasing', () => {
 		expect(eraseFromStroke(heavy, { x: 50, y: 4.7 }, 3)).toBeNull()
 		// The same line at an even width (0.5 of the pen) is clear at 4.5, as before.
 		expect(eraseFromStroke(stroke, { x: 50, y: 4.5 }, 3)).toBeNull()
-		// A rough stroke wobbles 0.8 + 0.3 × pen sideways (1.4 for the second pass): its ink reaches past 4.5.
+		// A rough stroke's second line strays 0.6 of the pen, and is 0.35 of it to either side: 1.55 from its middle.
 		const rough = { ...stroke, brush: 'rough' as const }
-		expect(eraseFromStroke(rough, { x: 50, y: 5 }, 3)).not.toBeNull()
+		expect(eraseFromStroke(rough, { x: 50, y: 4.5 }, 3)).not.toBeNull()
 	})
 
 	test('a turned stroke is erased where it is drawn, even when handed over turned', () => {
@@ -177,13 +177,20 @@ describe('erasing', () => {
 		expect(eraseFromStroke(brush, at, 1)).not.toBeNull()
 	})
 
+	test('a pencil keeps how fine its grain is, and only a stroke with pressure fades', () => {
+		const pen = { size: 2, stroke: 'default', fadeBy: 'pressure' as const }
+		expect(strokeDrawn(line(51), 0.25, { ...pen, pressure: true, brush: 'pencil' })).toMatchObject({ grain: 0.25, fadeBy: 'pressure' })
+		const plain = strokeDrawn(line(51), 0.25, { ...pen, pressure: false })
+		expect('grain' in plain).toBe(false)
+		expect('fadeBy' in plain).toBe(false)
+	})
+
 	test('a rough brush\'s second, wider-wobbling pass is erased where only it reaches', () => {
-		// The first pass reaches 0.85 + 1.4 = 2.25 from the line, the second 0.5 + 1.96 = 2.46; this id's
-		// second pass is drawn out to 2.34.
+		// The first pass reaches 0.6 + 0.44 = 1.04 from the line, the second 0.35 + 1.2 = 1.55.
 		const rough = { ...strokeFrom(line(51), { id: 'c', size: 2, stroke: 'default', pressure: false }), brush: 'rough' as const }
-		const at = { x: 50, y: 5.3 }
+		const at = { x: 50, y: 4.25 }
 		expect(drawnReach(rough) + 3).toBeGreaterThan(at.y)
-		expect(3 + 2.25).toBeLessThan(at.y)
+		expect(3 + 1.04).toBeLessThan(at.y)
 		expect(eraseFromStroke(rough, at, 3)).not.toBeNull()
 	})
 

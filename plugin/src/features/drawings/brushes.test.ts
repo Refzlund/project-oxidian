@@ -44,5 +44,16 @@ describe('saved brushes', () => {
 		expect(isPenOf(b, { brush: 'clean', widthBy: ['nib', 'pressure'], size: 4, stroke: 'default' })).toBe(true)
 		expect(isPenOf(b, { brush: 'clean', widthBy: ['nib'], size: 4, stroke: 'default' })).toBe(false)
 		expect(isPenOf(b, { brush: 'clean', widthBy: ['nib', 'pressure'], size: 8, stroke: 'default' })).toBe(false)
+		expect(isPenOf(b, { brush: 'clean', widthBy: ['nib', 'pressure'], fadeBy: 'pressure', size: 4, stroke: 'default' })).toBe(false)
+	})
+
+	test('one whose opacity follows pressure keeps that; one without it says nothing of it', () => {
+		const pen = { brush: 'clean' as const, widthBy: [], size: 4, stroke: 'default' }
+		const [fading] = withBrush([], { ...pen, fadeBy: 'pressure' }, 'Soft')!
+		expect(fading.fadeBy).toBe('pressure')
+		expect(savedBrushesOf([fading])).toEqual([fading])
+		expect(isPenOf(fading, { ...pen, fadeBy: 'pressure' })).toBe(true)
+		expect('fadeBy' in withBrush([], { ...pen, fadeBy: undefined }, 'Solid')![0]).toBe(false)
+		expect(isSavedBrush(brush({ fadeBy: 'tilt' as never }))).toBe(false)
 	})
 })

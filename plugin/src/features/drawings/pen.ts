@@ -55,12 +55,14 @@ export function simplify(points: readonly InkPoint[], tolerance = 0.6, widthTole
 
 /**
  * @description A stroke just drawn with a pen, as it's saved: `strokeFrom`, dropping only points nobody could see
- *   go (a twentieth of a screen pixel, a few hundredths of the width), so the ink doesn't twitch as the pen lifts.
+ *   go (a tenth of a screen pixel, a few hundredths of the width), so the ink doesn't twitch as the pen lifts.
  * @param line - the line as it was being shown (`steadyLine`, or an exact shape's points)
  * @param pixel - the size of one screen pixel in drawing units (1 / zoom) while it was drawn
  */
 export function strokeDrawn(line: readonly InkPoint[], pixel: number, options: Omit<StrokeLook, 'tolerance' | 'widthTolerance'>): StrokeElement {
-	return strokeFrom(line, { ...options, tolerance: 0.05 * pixel, widthTolerance: 0.04 })
+	const stroke = strokeFrom(line, { ...options, tolerance: 0.1 * pixel, widthTolerance: 0.04 })
+	// (How fine the paper's grain is where it was drawn: `stroke-ink.ts`.)
+	return stroke.brush === 'pencil' ? { ...stroke, grain: pixel } : stroke
 }
 
 /**
@@ -88,6 +90,8 @@ export interface StrokeLook {
 	id?: string
 	widthBy?: WidthSource[]
 	brush?: Brush
+	/** Its opacity follows the pen's pressure (kept only for a stroke that has some). */
+	fadeBy?: 'pressure'
 	tolerance?: number
 	widthTolerance?: number
 }
@@ -111,6 +115,7 @@ export function strokeFrom(points: readonly InkPoint[], options: StrokeLook): St
 		stroke: options.stroke
 	}
 	if (options.pressure) el.pressure = true
+	if (options.pressure && options.fadeBy) el.fadeBy = options.fadeBy
 	if (options.widthBy) el.widthBy = [...options.widthBy]
 	if (options.brush && options.brush !== 'clean') el.brush = options.brush
 	if (options.highlighter) {

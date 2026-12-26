@@ -20,6 +20,8 @@ export interface SavedBrush {
 	brush: Brush
 	/** What its width follows (`ink.ts`); none for an even width. */
 	widthBy: WidthSource[]
+	/** What its opacity follows; missing for solid ink. */
+	fadeBy?: 'pressure'
 	/** Its size, in pixels on screen (as the pen's size: at 100% also drawing units). */
 	size: number
 	/** Its colour: a colour name (with an opacity, `red/60`) or `#rrggbb`. */
@@ -51,6 +53,7 @@ export function isSavedBrush(value: unknown): value is SavedBrush {
 		looks.includes(b.brush as Brush) &&
 		Array.isArray(b.widthBy) &&
 		b.widthBy.every((s) => sources.includes(s as WidthSource)) &&
+		(b.fadeBy === undefined || b.fadeBy === 'pressure') &&
 		typeof b.size === 'number' &&
 		Number.isFinite(b.size) &&
 		b.size > 0 &&
@@ -65,7 +68,7 @@ export function savedBrushesOf(value: unknown): SavedBrush[] {
 }
 
 /** The pen as a brush can save it: what `SavedBrush` holds but its id and name. */
-export type PenSetup = Pick<SavedBrush, 'brush' | 'widthBy' | 'size' | 'stroke'>
+export type PenSetup = Pick<SavedBrush, 'brush' | 'widthBy' | 'fadeBy' | 'size' | 'stroke'>
 
 /** A name for a new brush that no saved one has: `Brush 1`, `Brush 2`, … */
 export function newBrushName(saved: readonly SavedBrush[]): string {
@@ -83,12 +86,12 @@ export function newBrushName(saved: readonly SavedBrush[]): string {
 export function withBrush(saved: readonly SavedBrush[], pen: PenSetup, name: string, random: () => number = Math.random): SavedBrush[] | null {
 	if (saved.length >= maxBrushes) return null
 	const id = `b${Math.floor(random() * 36 ** 6).toString(36)}`
-	const brush: SavedBrush = { id, name: name.trim() || newBrushName(saved), brush: pen.brush, widthBy: [...pen.widthBy], size: pen.size, stroke: pen.stroke }
+	const brush: SavedBrush = { id, name: name.trim() || newBrushName(saved), brush: pen.brush, widthBy: [...pen.widthBy], ...(pen.fadeBy ? { fadeBy: pen.fadeBy } : {}), size: pen.size, stroke: pen.stroke }
 	return [...saved, brush]
 }
 
 /** Whether the pen is set up exactly as a saved brush (the menu marks it as the one in use). */
 export function isPenOf(brush: SavedBrush, pen: PenSetup): boolean {
 	const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x))
-	return brush.brush === pen.brush && brush.size === pen.size && brush.stroke === pen.stroke && same(brush.widthBy, pen.widthBy)
+	return brush.brush === pen.brush && brush.fadeBy === pen.fadeBy && brush.size === pen.size && brush.stroke === pen.stroke && same(brush.widthBy, pen.widthBy)
 }

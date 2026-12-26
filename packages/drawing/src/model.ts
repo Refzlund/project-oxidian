@@ -270,8 +270,12 @@ export interface StrokeElement extends Base {
 	pressure?: boolean;
 	/** What its width follows (`ink.ts`); none is an even width. See `widthSourcesOf` for strokes saved without it. */
 	widthBy?: WidthSource[];
+	/** Its opacity follows the pen's pressure: faint where it hardly touches. Only with `pressure`; solid when missing. */
+	fadeBy?: 'pressure';
 	/** Its look; clean ink when missing. */
 	brush?: Brush;
+	/** The size of a screen pixel, in drawing units, where a pencil stroke was drawn: how fine the paper's grain is in it. */
+	grain?: number;
 	highlighter?: boolean;
 }
 

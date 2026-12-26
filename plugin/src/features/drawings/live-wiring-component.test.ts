@@ -211,12 +211,19 @@ describe('the pen on a zoomed drawing', () => {
 		done()
 	})
 
-	test('a pencil has its grain at any zoom: every filter asked for is there, live and saved', async () => {
-		const { target, done } = mounted([{ id: 'p', type: 'stroke', x: 0, y: 0, w: 10, h: 0, points: [[0, 0, 0.5], [10, 0, 0.5]], size: 0.5, brush: 'pencil' }, { id: 'q', type: 'stroke', x: 0, y: 50, w: 10, h: 0, points: [[0, 0, 0.5], [10, 0, 0.5]], size: 4, brush: 'pencil' }] as DrawingElement[])
+	test('a pencil has its grain at any zoom: every mask asked for is there, live and saved', async () => {
+		const line = { type: 'stroke', x: 0, w: 10, h: 0, points: [[0, 0, 0.5], [10, 0, 0.5]], brush: 'pencil' }
+		// (The first's fineness is its own, the second's from its pen, the third's as the second's.)
+		const { target, done } = mounted([{ ...line, id: 'p', y: 0, size: 4, grain: 0.125 }, { ...line, id: 'q', y: 50, size: 4 }, { ...line, id: 'r', y: 90, size: 1, grain: 1 }] as unknown as DrawingElement[])
 		await settle()
-		const asked = [...target.querySelectorAll('[filter]')].map((el) => el.getAttribute('filter')!.slice(5, -1))
+		const asked = [...target.querySelectorAll('.oxidian-drawing-el [mask]')].map((el) => el.getAttribute('mask')!.slice(5, -1))
+		expect(asked).toHaveLength(3)
 		expect(new Set(asked).size).toBe(2)
-		for (const id of asked) expect(target.querySelector(`filter[id="${id}"]`)).not.toBeNull()
+		for (const id of asked) {
+			const mask = target.querySelector(`mask[id="${id}"]`)
+			const paper = mask?.querySelector('rect')?.getAttribute('fill')?.slice(5, -1)
+			expect(target.querySelector(`pattern[id="${paper}"] image`)?.getAttribute('href')).toStartWith('data:image/bmp;base64,')
+		}
 		done()
 	})
 

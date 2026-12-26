@@ -5,7 +5,7 @@ import type { CopyDeps } from '../write/copy'
 import type { CanvasAndContext, PdfjsLike } from '../write/render'
 import { lightColour, lightFill } from './light-colours'
 import type { SaveContext } from './save-context'
-import { strokeOutline } from './stroke-outline'
+import { strokeOutline, strokeShades } from './stroke-outline'
 import { readLightPalette } from './theme-palette'
 
 /*
@@ -139,6 +139,7 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 			colour: (stored) => lightColour(stored, palette),
 			fillColour: (stored) => lightFill(stored, palette),
 			strokeOutline,
+			strokeShades,
 			imageBytes: (src) => pictureBytes(ctx.app, src, ctx.pdfFile.path),
 			font,
 			textPicture,

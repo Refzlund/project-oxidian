@@ -99,10 +99,10 @@ describe('how far a stroke\'s ink reaches from its line (what the eraser measure
 	});
 
 	test('a pencil is narrower, a varied pen swells, a rough brush wobbles', () => {
-		expect(inkReach(even, { size: 2, widthBy: [], brush: 'pencil' })).toBeCloseTo(0.8, 9);
+		expect(inkReach(even, { size: 2, widthBy: [], brush: 'pencil' })).toBeCloseTo(0.95, 9);
 		expect(inkReach(even, { size: 2, widthBy: ['varied'], brush: 'clean' })).toBeCloseTo(2 * (0.5 - 0.6 * (0.5 - 0.95)), 9);
-		// Its second pass: half the pen, wobbling 1.4 × (0.8 + 0.3 × 2).
-		expect(inkReach(even, { size: 2, widthBy: [], brush: 'rough' })).toBeCloseTo(0.5 + 1.4 * 1.4, 9);
+		// Its second pass: 0.35 of the pen, straying 0.6 of it.
+		expect(inkReach(even, { size: 2, widthBy: [], brush: 'rough' })).toBeCloseTo(0.35 + 0.6 * 2, 9);
 	});
 
 	test('it covers the drawn outline', () => {
@@ -122,6 +122,36 @@ describe('how far a stroke\'s ink reaches from its line (what the eraser measure
 				for (const points of [even, pressed, widest]) expect(inkReachLimit(options)).toBeGreaterThanOrEqual(inkReach(points, options));
 			}
 		}
+	});
+});
+
+describe('sharp turns', () => {
+	/** A "v" with its tip at (0, 0), its sides this many degrees apart, a point every unit. */
+	const v = (degrees: number) => {
+		const a = (degrees / 360) * Math.PI;
+		return Array.from({ length: 81 }, (_, i) => [(i - 40) * Math.sin(a), -Math.abs(i - 40) * Math.cos(a), 0.5]);
+	};
+	/** How far below its tip the ink goes: half the pen, where the tip is round. */
+	const below = (degrees: number, size: number) => Math.max(...pointsOf(inkPath(v(degrees), { size, widthBy: [], brush: 'clean', seed: 'v' })).map(([, y]) => y));
+
+	test('the tip is round, as wide as the pen, however sharp', () => {
+		for (const size of [4, 16]) for (const degrees of [20, 45, 70, 100]) expect(below(degrees, size) / size).toBeWithin(0.47, 0.53);
+	});
+
+	test('a tip goes round the way the outline does, so where they overlap is no hole', () => {
+		/** Twice the area a closed path goes round, positive one way and negative the other. */
+		const area = (d: string) => {
+			const p = pointsOf(d);
+			return p.reduce((sum, [x, y], i) => sum + x * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * y, 0);
+		};
+		const parts = inkPath(v(45), { size: 16, widthBy: [], brush: 'clean', seed: 'v' }).split(/(?=M)/);
+		expect(parts).toHaveLength(2);
+		expect(Math.sign(area(parts[0]))).toBe(Math.sign(area(parts[1])));
+	});
+
+	test('a line that bends gently gets none', () => {
+		const wave = Array.from({ length: 80 }, (_, i) => [i * 2, Math.sin(i / 8) * 20, 0.5]);
+		expect(inkPath(wave, { size: 4, widthBy: [], brush: 'clean', seed: 'v' }).match(/M/g)).toHaveLength(1);
 	});
 });
 
@@ -150,6 +180,15 @@ describe('a calligraphy nib: broad across its slant, thin along it', () => {
 		const broad = across(draw(100, 100, ['nib']), 100, 100);
 		// (Within the outline's rounding: its numbers are written to two decimals.)
 		expect(inkReach(along(100, 100), { size: pen, widthBy: ['nib'], brush: 'clean' }) * 2).toBeGreaterThanOrEqual(broad - 0.05);
+	});
+
+	test('its width is the same with its points close together (as drawn) or apart (as saved), round a bend too', () => {
+		const bend = (n: number) => Array.from({ length: n + 1 }, (_, i) => [30 * Math.cos((i / n) * Math.PI), 30 * Math.sin((i / n) * Math.PI), 0.5]);
+		const outer = (n: number) => pointsOf(inkPath(bend(n), { size: 12, widthBy: ['nib'], brush: 'clean', seed: 's' })).map(([x, y]) => [Math.atan2(y, x), Math.hypot(x, y)]);
+		const [dense, sparse] = [outer(300), outer(24)];
+		/** How far the ink reaches outward at an angle: the outermost of its points near there. */
+		const reach = (ink: number[][], angle: number) => Math.max(...ink.filter(([a]) => Math.abs(a - angle) < 0.12).map(([, r]) => r));
+		for (let angle = 0.4; angle < 2.8; angle += 0.2) expect(Math.abs(reach(dense, angle) - reach(sparse, angle))).toBeLessThan(0.5);
 	});
 
 	test('without the nib, the way a stroke goes changes nothing', () => {

@@ -53,6 +53,8 @@ export type ExportItem =
 			color: string
 			/** The pressure outline(s) to fill, as the drawing engine draws the stroke. */
 			outline: UserPoint[][]
+			/** Layers filled one over the other instead of `outline`, each with its own opacity (a pencil, ink that fades). */
+			shades?: { outline: UserPoint[][]; opacity: number }[]
 			/** The centre line(s), for the annotation's `/InkList`. */
 			centre: UserPoint[][]
 			width: number
@@ -423,6 +425,17 @@ async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appeara
 
 	if (item.kind === 'ink') {
 		const all = item.outline.flat()
+		if (item.shades) {
+			// Faded together by the item's opacity: each layer adds what the ones under it leave of it.
+			let under = 0
+			const fills = item.shades.map((shade, i) => {
+				const upTo = 1 - (1 - under) * (1 - shade.opacity)
+				states[`GS${i}`] = { opacity: Math.min(1, 1 - (1 - opacity * upTo) / (1 - opacity * under || 1)), multiply: !!item.highlighter }
+				under = upTo
+				return `/GS${i} gs ${shade.outline.map(polygon).join(' ')} f`
+			})
+			return { ops: `q ${fillColor(item.color)} ${fills.join(' ')} Q`, bounds: around(all.length ? all : item.centre.flat(), 0.5), states, fonts, images }
+		}
 		return { ops: `q ${state(!!item.highlighter)}${fillColor(item.color)} ${item.outline.map(polygon).join(' ')} f Q`, bounds: around(all.length ? all : item.centre.flat(), 0.5), states, fonts, images }
 	}
 
@@ -530,7 +543,7 @@ function resourcesFor(doc: PDFDocument, appearance: Appearance, prefix: string):
 	for (const [name, font] of Object.entries(appearance.fonts)) (names.set(name, `${prefix}${name}`), (fonts[`${prefix}${name}`] = font.ref))
 	for (const [name, image] of Object.entries(appearance.images)) (names.set(name, `${prefix}${name}`), (xobjects[`${prefix}${name}`] = image.ref))
 	const dict = dictOf(doc, { ExtGState: ext, Font: fonts, XObject: xobjects })
-	const rename = (ops: string) => ops.replace(/\/(GS0|GS1|F0|Txt|Img|Part)\b/g, (whole, name: string) => (names.has(name) ? `/${names.get(name)}` : whole))
+	const rename = (ops: string) => ops.replace(/\/(GS\d+|F0|Txt|Img|Part)\b/g, (whole, name: string) => (names.has(name) ? `/${names.get(name)}` : whole))
 	return { dict, rename }
 }
 
