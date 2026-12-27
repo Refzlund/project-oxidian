@@ -155,10 +155,11 @@ describe('what else the notes hold', () => {
 		expect(text).toBe(note({ lines: [mark('a')], after: '\nMy words.\n\nTheirs.\n\nMore.\n' + comments(comment('t1', 'thread')) }));
 	});
 
-	test('words of theirs that are a part of others, or of a mark, are carried over too', () => {
-		const into = note({ lines: [mark('a', { text: '#exam' })], after: '\n#exam-2026 for the course\n' });
+	test('words of theirs that are a part of others, or a mark’s, are carried over too', () => {
+		const marked = { lines: [mark('a', { text: '#exam' })], words: [['p. 1', '#exam']] as [string, string][] };
+		const into = note({ ...marked, after: '\n#exam-2026 for the course\n' });
 		const after = '\n#exam-2026 for the course\n\n#exam\n';
-		expect(joined(into, note({ after: '\n#exam\n' }))).toBe(note({ lines: [mark('a', { text: '#exam' })], after }));
+		expect(joined(into, note({ after: '\n#exam\n' }))).toBe(note({ ...marked, after }));
 		expect(joined(note({ after }), note({ after: '\n#exam\n' }))).toBe(note({ after }));
 	});
 

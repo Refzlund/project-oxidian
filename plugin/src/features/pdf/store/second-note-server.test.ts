@@ -185,6 +185,18 @@ test('another PDF put where one was moved away, and marked, with no connection: 
 	expect(arthur.fs.files.has(away)).toBe(true)
 })
 
+test('a PDF moved away, put there once more, and marked: the marks stay with that one', async () => {
+	await start()
+	const away = pdf.replace('Papers/', 'Read/')
+	await basia.fs.rename(pdf, away)
+	basia.engine.fileRenamed(pdf, away)
+	basia.fs.put(pdf, 'a pdf')
+	basia.fs.put(note, noteWith(stroke('b1')).replace('"remaps":[]', '"remaps":[],"size":5'))
+	await world.settle(6)
+	expect(oneAndQuiet()).toEqual({ [note]: ['b1'] })
+	expect(arthur.fs.files.has(away)).toBe(true)
+})
+
 describe('the answer to her first save got lost', () => {
 	const typed = (id: string, text: string) => JSON.stringify({ id, type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text })
 
