@@ -877,6 +877,35 @@ describe('sending: drafts', () => {
 		publisher.leave()
 	})
 
+	// (All of it while the file is read again after the first was put down, so no packet goes meanwhile.)
+	test.each(['given up', 'put down', 'gone by itself'] as const)('begun and ended right after another was put down: its motion goes with it alone, too (%s)', (how) => {
+		const { sent, source, clock, publisher, move } = publishing()
+		source.body = { x: 1 }
+		move([1, 1])
+		publisher.nudge()
+		clock.advance(packetMs)
+		source.body = null
+		publisher.drop({ x: 1 })
+		source.waitsFor = 'unread'
+		source.body = { x: 2 }
+		publisher.nudge()
+		for (const x of [10, 11, 12, 13]) {
+			move([x, 1])
+			clock.advance(20)
+		}
+		source.body = null
+		if (how === 'given up') publisher.cancel()
+		if (how === 'put down') publisher.drop({ x: 2 })
+		clock.advance(20)
+		source.waitsFor = null
+		clock.advance(1000)
+		move([40, 1])
+		clock.advance(packetMs * 2)
+		expect(alone(sent).filter((x) => x > 1 && x < 13)).toEqual([])
+		expect(alone(sent)).toContain(40)
+		publisher.leave()
+	})
+
 	test('while it is withheld the pointer rests, and a run of its own begins after; with nothing in hand it goes on all the while', () => {
 		const { sent, source, clock, publisher, move } = publishing()
 		const across = (...way: number[]) => {

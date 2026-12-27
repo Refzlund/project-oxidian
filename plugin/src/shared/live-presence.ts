@@ -242,6 +242,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 			endHeld()
 			open = null
 			isWithheld = false
+			isUnopened = false
 			// (Used again, it says where the pointer is by then: the way from before may be of what was in hand.)
 			samples = []
 			latest = null
@@ -274,6 +275,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let open: OpenDraft | null = null
 	/** Something is in hand that isn't sent for now (`PresenceSource.waitsFor`). */
 	let isWithheld = false
+	/** Something came into hand after a drop, while a packet waits for the file to be read: `open` is still the one before it. */
+	let isUnopened = false
 	/** The place last sent says less than it will, as the note's properties wait (`PresenceSource.place`). */
 	let isPlaceShort = false
 	/** What must arrive before what is in hand may go. */
@@ -306,7 +309,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	const letGo = () => {
 		if (!open && !isWithheld) return
 		// (After a drop, what waits is the pointer's own again: its gesture's motion went with the drop.)
-		if (open?.state !== 'dropped') {
+		if (open?.state !== 'dropped' || isUnopened) {
 			const last = latest ?? samples.at(-1)
 			samples = last ? [last] : []
 			latest = null
@@ -315,6 +318,11 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		tail = []
 		open = null
 		isWithheld = false
+		isUnopened = false
+	}
+	/** A packet waits (`isReading`): what is in hand is looked at all the same, for its motion is not the bare pointer's. */
+	const seeHand = () => {
+		isUnopened ||= open?.state === 'dropped' && (source.draft() ?? null) !== null
 	}
 
 	/** Another view wrote over what this one sent last: all of it is new again, the pointer's run too. */
@@ -374,8 +382,10 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (open?.state === 'dropped') {
 			// (A new gesture straight after the last: its own draft at once. The dropped one is the receivers' to keep.)
 			const body = source.draft()
-			if (body !== null && body !== undefined) open = opened(body, now)
-			else if (now - open.droppedAt >= dropClearMs) letGo()
+			if (body !== null && body !== undefined) {
+				open = opened(body, now)
+				isUnopened = false
+			} else if (now - open.droppedAt >= dropClearMs) letGo()
 			return
 		}
 		const body = source.draft()
@@ -402,7 +412,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (!state) return
 		const now = clock.now()
 		if (read) {
-			if (isReading(now)) return
+			if (isReading(now)) return seeHand()
 			readDraft(now)
 		}
 		if (isWithheld) {
@@ -472,7 +482,10 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	const look = (step: boolean) => {
 		if (left) return
 		const now = clock.now()
-		if (isReading(now)) return schedule()
+		if (isReading(now)) {
+			seeHand()
+			return schedule()
+		}
 		const before = open?.seq
 		readDraft(now, step)
 		if (open && open.seq !== before) sendNow()
@@ -603,6 +616,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 			const now = clock.now()
 			const json = JSON.stringify(final) ?? 'null'
 			isWithheld = false
+			isUnopened = false
 			// (The last keys typed before the commit, if no packet carried them yet, go with it as steps.)
 			const steps = open && open.json !== json ? keptSteps(open) : open?.steps
 			open = { ...(open ?? opened(final, now)), t: Math.max(Math.round(now), (open?.t ?? 0) + 1), body: final, json, state: 'dropped', droppedAt: now, steps }
