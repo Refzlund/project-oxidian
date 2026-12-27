@@ -1,4 +1,4 @@
-import { DEEPEST, nestedTooDeep } from './nesting';
+import { DEEPEST } from './nesting';
 
 /**
  * The expression language of Bases filters, the subset Oxidian understands:
@@ -82,8 +82,12 @@ const PRECEDENCE: Record<string, number> = { '||': 1, '&&': 2, '==': 3, '!=': 3,
 export function parseExpr(src: string): Expr {
 	const tokens = lex(src);
 	let pos = 0;
-	// The operands being read, one inside the other: every bracket and every `!` or `-` holds one.
+	// How far down what's being read is: an operand, what stands right of an operator, and a list's or call's items are each
+	// a step. What stands left of one isn't, so a row (`a || b || c`, `x.lower().lower()`) is as deep as its deepest part.
 	let depth = 0;
+	const down = () => {
+		if (++depth > DEEPEST) throw new FilterSyntaxError(TOO_DEEP);
+	};
 	const peek = () => tokens[pos];
 	const isOp = (v: string) => peek()?.t === 'op' && peek()!.v === v;
 	const expect = (v: string) => {
@@ -91,15 +95,21 @@ export function parseExpr(src: string): Expr {
 		pos++;
 	};
 
-	const args = (): Expr[] => {
-		expect('(');
+	const items = (close: string): Expr[] => {
 		const list: Expr[] = [];
-		if (!isOp(')')) {
+		down();
+		if (!isOp(close)) {
 			do list.push(binary(0));
 			while (isOp(',') && ++pos);
 		}
-		expect(')');
+		depth--;
+		expect(close);
 		return list;
+	};
+
+	const args = (): Expr[] => {
+		expect('(');
+		return items(')');
 	};
 
 	const primary = (): Expr => {
@@ -111,15 +121,7 @@ export function parseExpr(src: string): Expr {
 			expect(')');
 			return e;
 		}
-		if (tok.t === 'op' && tok.v === '[') {
-			const items: Expr[] = [];
-			if (!isOp(']')) {
-				do items.push(binary(0));
-				while (isOp(',') && ++pos);
-			}
-			expect(']');
-			return { k: 'list', items };
-		}
+		if (tok.t === 'op' && tok.v === '[') return { k: 'list', items: items(']') };
 		if (tok.t === 'op' && tok.v === '!') return { k: 'not', e: operand() };
 		if (tok.t === 'op' && tok.v === '-') {
 			const e = operand();
@@ -154,7 +156,7 @@ export function parseExpr(src: string): Expr {
 	};
 
 	const operand = (): Expr => {
-		if (++depth > DEEPEST) throw new FilterSyntaxError(TOO_DEEP);
+		down();
 		const e = postfix(primary());
 		depth--;
 		return e;
@@ -166,38 +168,39 @@ export function parseExpr(src: string): Expr {
 			const tok = peek();
 			if (tok?.t !== 'op' || !(tok.v in PRECEDENCE) || PRECEDENCE[tok.v] < min) return left;
 			pos++;
+			down();
 			const right = binary(PRECEDENCE[tok.v] + 1);
+			depth--;
 			left = { k: 'bin', op: tok.v as BinOp, a: left, b: right };
 		}
 	};
 
 	const e = binary(0);
 	if (pos !== tokens.length) throw new FilterSyntaxError('unexpected text after the expression');
-	// A row of operators or methods (`a || b || c`) is read without going down, but makes a tree as deep as it's long.
-	if (nestedTooDeep(e)) throw new FilterSyntaxError(TOO_DEEP);
 	return e;
 }
 
-/** Every name, function and method an expression uses, for checking what a rule may refer to. */
-export function walk(e: Expr, visit: (e: Expr) => void): void {
-	visit(e);
-	switch (e.k) {
-		case 'list':
-			e.items.forEach((x) => walk(x, visit));
-			break;
-		case 'call':
-			e.args.forEach((x) => walk(x, visit));
-			break;
-		case 'method':
-			walk(e.target, visit);
-			e.args.forEach((x) => walk(x, visit));
-			break;
-		case 'not':
-			walk(e.e, visit);
-			break;
-		case 'bin':
-			walk(e.a, visit);
-			walk(e.b, visit);
-			break;
+/** What stands to the left in an expression (`a` of `a || b`, `x` of `x.lower()`), and so goes on without end in a row; null for one without. */
+export const leftOf = (e: Expr): Expr | null => (e.k === 'bin' ? e.a : e.k === 'method' ? e.target : null);
+
+/** What else an expression is made of, left to right. */
+const rest = (e: Expr): readonly Expr[] => (e.k === 'bin' ? [e.b] : e.k === 'method' || e.k === 'call' ? e.args : e.k === 'list' ? e.items : e.k === 'not' ? [e.e] : []);
+
+/** Every name, function and method an expression uses, each before what it's made of: for checking what a rule may refer to. */
+export const walk = (e: Expr, visit: (e: Expr) => void): void => visitAll(e, leftOf, rest, visit);
+
+/**
+ * Visits every node of a tree, parents before children and left to right, however deep it goes.
+ * @param left - a node's first child, if any
+ * @param others - its other children
+ */
+export function visitAll<T>(root: T, left: (node: T) => T | null, others: (node: T) => readonly T[], visit: (node: T) => void): void {
+	const waiting = [root];
+	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+		visit(node);
+		const after = others(node);
+		for (let i = after.length - 1; i >= 0; i--) waiting.push(after[i]);
+		const first = left(node);
+		if (first) waiting.push(first);
 	}
 }

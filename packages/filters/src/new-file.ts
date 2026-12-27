@@ -50,9 +50,18 @@ export function ofNewFiles(ast: FilterAst, place: Place, content: 'none' | 'any'
 }
 
 function ofExpr(e: Expr, place: Place, content: 'none' | 'any'): MaySay {
+	// Down a row of `&&` and `||`, and back up it (as evaluate.ts does).
+	const row: Extract<Expr, { k: 'bin' }>[] = [];
+	let first = e;
+	for (; first.k === 'bin' && (first.op === '&&' || first.op === '||'); first = first.a) row.push(first);
+	let says = ofPart(first, place, content);
+	for (let above = row.pop(); above; above = row.pop()) says = (above.op === '&&' ? all : any)([says, ofExpr(above.b, place, content)]);
+	return says;
+}
+
+/** What an expression that is no `&&` or `||` may say. */
+function ofPart(e: Expr, place: Place, content: 'none' | 'any'): MaySay {
 	if (e.k === 'not') return not(ofExpr(e.e, place, content));
-	if (e.k === 'bin' && e.op === '&&') return all([ofExpr(e.a, place, content), ofExpr(e.b, place, content)]);
-	if (e.k === 'bin' && e.op === '||') return any([ofExpr(e.a, place, content), ofExpr(e.b, place, content)]);
 	if (e.k === 'method' && e.name === 'inFolder' && e.target.k === 'name' && e.target.path.join() === 'file' && e.args.every((arg) => arg.k === 'lit'))
 		return any(e.args.map((arg) => (arg.k === 'lit' && typeof arg.v === 'string' ? inFolder(arg.v, place) : NO)));
 	const folder = folderAsText(e, place);

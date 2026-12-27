@@ -1,7 +1,7 @@
 import type { FileFacts } from '@oxidian/protocol';
 import type { FilterVault } from './bases/links';
 import type { Meter } from './bases/work';
-import type { BinOp, Expr } from './expr';
+import { leftOf, type BinOp, type Expr } from './expr';
 
 /** A file as filters see it: its path and the facts read out of it. */
 export interface FilterFile {
@@ -222,6 +222,31 @@ const contains = (hay: Value, needle: Value): boolean => {
  * @throws FilterEvalError where it can't be worked out (a duration it doesn't read, an unknown name)
  */
 export function evaluate(e: Expr, file: FilterFile, ctx: EvalContext): Value {
+	// Down what stands to the left, and back up it: a row of any length (`a || b || c`) is one step down.
+	const row: { node: Expr; args: Value[] }[] = [];
+	let first = e;
+	for (let left = leftOf(first); left && !onFile(first); left = leftOf(first)) {
+		row.push({ node: first, args: first.k === 'method' ? first.args.map((x) => evaluate(x, file, ctx)) : [] });
+		first = left;
+	}
+	let value = start(first, file, ctx);
+	for (let above = row.pop(); above; above = row.pop()) {
+		const { node, args } = above;
+		if (node.k === 'method') value = method(node.name, value, args);
+		else if (node.k === 'bin') value = joined(node, value, file, ctx);
+	}
+	return value;
+}
+
+/** An operator's value, what stands left of it worked out: the right side of `&&` and `||` only when that leaves it open. */
+function joined(e: Extract<Expr, { k: 'bin' }>, a: Value, file: FilterFile, ctx: EvalContext): Value {
+	if (e.op === '&&') return truthy(a) && truthy(evaluate(e.b, file, ctx));
+	if (e.op === '||') return truthy(a) || truthy(evaluate(e.b, file, ctx));
+	return operate(e.op, a, evaluate(e.b, file, ctx));
+}
+
+/** An expression that has nothing to its left, or asks a file itself (`onFile`). */
+function start(e: Expr, file: FilterFile, ctx: EvalContext): Value {
 	const ev = (x: Expr) => evaluate(x, file, ctx);
 	switch (e.k) {
 		case 'lit':
@@ -249,17 +274,11 @@ export function evaluate(e: Expr, file: FilterFile, ctx: EvalContext): Value {
 		case 'call':
 			return call(e.fn, e.args.map(ev), ctx);
 		case 'method':
-			return method(e, file, ctx);
+			return fileMethod(e, e.args.map(ev), file, ctx);
 		case 'not':
 			return !truthy(ev(e.e));
-		case 'bin': {
-			if (e.op === '&&') return truthy(ev(e.a)) && truthy(ev(e.b));
-			if (e.op === '||') return truthy(ev(e.a)) || truthy(ev(e.b));
-			const a = ev(e.a);
-			const b = ev(e.b);
-			return operate(e.op, a, b);
-		}
 	}
+	throw new FilterEvalError('an expression with nothing to its left was expected');
 }
 
 /** `==`, `!=`, comparisons and `+`/`-` (dates and durations, numbers, text) in Oxidian's older reading. */
@@ -297,28 +316,34 @@ function call(fn: string, args: Value[], ctx: EvalContext): Value {
 	throw new FilterEvalError(`unknown function "${fn}"`);
 }
 
-function method(e: Extract<Expr, { k: 'method' }>, file: FilterFile, ctx: EvalContext): Value {
-	const args = e.args.map((x) => evaluate(x, file, ctx));
-	// file.hasTag(...) and friends act on the file the method is called on (`file` or `this.file`).
-	if (e.target.k === 'name' && (e.target.path[0] === 'file' || (e.target.path[0] === 'this' && e.target.path[1] === 'file'))) {
-		const subject = e.target.path[0] === 'this' ? ctx.this : file;
-		if (!subject) return false;
-		switch (e.name) {
-			case 'hasTag':
-				return args.some((t) => typeof t === 'string' && subject.facts.tags.some((have) => tagMatches(have, t)));
-			case 'inFolder':
-				return args.some((f) => typeof f === 'string' && (f === '' || subject.path.toLowerCase().startsWith(f.toLowerCase().replace(/\/$/, '') + '/')));
-			case 'hasProperty':
-				return args.some((p) => typeof p === 'string' && Object.keys(subject.facts.properties).some((k) => k.toLowerCase() === p.toLowerCase()));
-			case 'hasLink':
-				return args.some((t) => {
-					const path = isFile(t) ? t.file.path : typeof t === 'string' ? t : null;
-					return !!path && [...subject.facts.links, ...subject.facts.embeds].some((l) => linkMatches(l, path) || linkMatches(path, l));
-				});
-		}
-	}
-	const target = evaluate(e.target, file, ctx);
+/** Whether an expression is a method called on a file itself (`file.hasTag("a")`, `this.file.inFolder("b")`). */
+function onFile(e: Expr): boolean {
+	return e.k === 'method' && e.target.k === 'name' && (e.target.path[0] === 'file' || (e.target.path[0] === 'this' && e.target.path[1] === 'file'));
+}
+
+/** file.hasTag(...) and friends act on the file the method is called on (`file` or `this.file`). */
+function fileMethod(e: Extract<Expr, { k: 'method' }>, args: Value[], file: FilterFile, ctx: EvalContext): Value {
+	const subject = e.target.k === 'name' && e.target.path[0] === 'this' ? ctx.this : file;
+	if (!subject) return false;
 	switch (e.name) {
+		case 'hasTag':
+			return args.some((t) => typeof t === 'string' && subject.facts.tags.some((have) => tagMatches(have, t)));
+		case 'inFolder':
+			return args.some((f) => typeof f === 'string' && (f === '' || subject.path.toLowerCase().startsWith(f.toLowerCase().replace(/\/$/, '') + '/')));
+		case 'hasProperty':
+			return args.some((p) => typeof p === 'string' && Object.keys(subject.facts.properties).some((k) => k.toLowerCase() === p.toLowerCase()));
+		case 'hasLink':
+			return args.some((t) => {
+				const path = isFile(t) ? t.file.path : typeof t === 'string' ? t : null;
+				return !!path && [...subject.facts.links, ...subject.facts.embeds].some((l) => linkMatches(l, path) || linkMatches(path, l));
+			});
+	}
+	return method(e.name, evaluate(e.target, file, ctx), args);
+}
+
+/** A method of a value (`tags.contains("x")`). */
+function method(name: string, target: Value, args: Value[]): Value {
+	switch (name) {
 		case 'contains':
 			return contains(target, args[0] ?? null);
 		case 'containsAny':
@@ -336,5 +361,5 @@ function method(e: Extract<Expr, { k: 'method' }>, file: FilterFile, ctx: EvalCo
 		case 'length':
 			return Array.isArray(target) || typeof target === 'string' ? target.length : null;
 	}
-	throw new FilterEvalError(`unknown method "${e.name}"`);
+	throw new FilterEvalError(`unknown method "${name}"`);
 }

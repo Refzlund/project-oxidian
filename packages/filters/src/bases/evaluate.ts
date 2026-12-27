@@ -2,7 +2,7 @@ import type { FilterFile } from '../evaluate';
 import { FilterSyntaxError } from '../expr';
 import { parseDateText, unsure } from './dates';
 import { findMethod, GLOBALS, type BasesFunction } from './functions';
-import { parseBases, type BasesExpr, type BasesOp } from './parse';
+import { leftOf, parseBases, type BasesExpr, type BasesOp } from './parse';
 import { patternShape, readPattern } from './regex';
 import {
 	BasesError,
@@ -231,8 +231,25 @@ export class Evaluation {
  * @throws BasesError where Obsidian itself throws; FilterEvalError where the server can't be sure of its answer
  */
 export function evaluateBases(e: BasesExpr, scope: Scope, ev: Evaluation): BValue {
-	// Every node is a step of work (work.ts): a loop in `map` or a formula read again is charged each time.
-	charge(1);
+	// Down what stands to the left, and back up it: a row of any length (`a || b || c`) is one step down.
+	const row: BasesExpr[] = [];
+	let first = e;
+	for (;;) {
+		// Every node is a step of work (work.ts): a loop in `map` or a formula read again is charged each time.
+		charge(1);
+		if (first.k === 'call' && first.name === 'if') checkIf(first);
+		const left = leftOf(first);
+		if (!left) break;
+		row.push(first);
+		first = left;
+	}
+	let value = start(first, scope, ev);
+	for (let above = row.pop(); above; above = row.pop()) value = follow(above, value, scope, ev);
+	return value;
+}
+
+/** An expression that has nothing to its left. */
+function start(e: BasesExpr, scope: Scope, ev: Evaluation): BValue {
 	const value = (x: BasesExpr) => evaluateBases(x, scope, ev);
 	switch (e.k) {
 		case 'lit':
@@ -244,15 +261,8 @@ export function evaluateBases(e: BasesExpr, scope: Scope, ev: Evaluation): BValu
 			return new ListValue(e.items.map(value));
 		case 'ident':
 			return scope.identifier(e.name);
-		case 'member': {
-			const target = value(e.target);
-			if (target === NULL) return NULL;
-			return target.field(e.name) ?? obsidianThrows(`no field "${e.name}" on a ${(target.constructor as typeof BValue).typeName}`);
-		}
-		case 'index':
-			return index(value(e.target), () => value(e.index));
 		case 'call':
-			return call(e, scope, ev);
+			return call(e, null, scope, ev);
 		case 'not': {
 			const v = value(e.e);
 			return v === NULL ? NULL : bool(!v.isTruthy());
@@ -262,9 +272,24 @@ export function evaluateBases(e: BasesExpr, scope: Scope, ev: Evaluation): BValu
 			if (v === NULL) return NULL;
 			return v instanceof NumberValue ? new NumberValue(-v.data) : obsidianThrows('only a number can be negated');
 		}
-		case 'bin':
-			return binary(e.op, () => value(e.a), () => value(e.b), ev.env);
 	}
+	throw new Error('an expression with nothing to its left was expected');
+}
+
+/** An operator, a `.name`, an `[index]` or a method, what stands to its left worked out. */
+function follow(e: BasesExpr, left: BValue, scope: Scope, ev: Evaluation): BValue {
+	switch (e.k) {
+		case 'member':
+			if (left === NULL) return NULL;
+			return left.field(e.name) ?? obsidianThrows(`no field "${e.name}" on a ${(left.constructor as typeof BValue).typeName}`);
+		case 'index':
+			return index(left, () => evaluateBases(e.index, scope, ev));
+		case 'call':
+			return call(e, left, scope, ev);
+		case 'bin':
+			return binary(e.op, left, () => evaluateBases(e.b, scope, ev), ev.env);
+	}
+	throw new Error('an expression with something to its left was expected');
 }
 
 /**
@@ -305,21 +330,25 @@ class StepScope implements Scope {
 /** The methods an unordered list (a file's links or tags) answers: order and repeats can't change them. */
 const MEMBERSHIP = new Set(['isempty', 'contains', 'containsany', 'containsall', 'istruthy', 'istype']);
 
-/** A function or method call, as Obsidian runs one (see functions.ts's KEY). */
-function call(e: Extract<BasesExpr, { k: 'call' }>, scope: Scope, ev: Evaluation): BValue {
-	const value = (x: BasesExpr, s: Scope = scope) => evaluateBases(x, s, ev);
+/** How many values `if` takes is looked at before any is worked out. */
+function checkIf(e: Extract<BasesExpr, { k: 'call' }>): void {
+	const values = e.args.length + (e.subject ? 1 : 0);
+	if (values < 2 || values > 3) obsidianThrows('if() takes two or three arguments');
+}
+
+/** A function or method call, as Obsidian runs one (see functions.ts's KEY). `subject`: a method's, worked out; null for a function. */
+function call(e: Extract<BasesExpr, { k: 'call' }>, subject: BValue | null, scope: Scope, ev: Evaluation): BValue {
+	const value = (x: BasesExpr) => evaluateBases(x, scope, ev);
 
 	// `if` only as written in lower case: its branches are worked out only when taken.
 	if (e.name === 'if') {
-		const all = e.subject ? [e.subject, ...e.args] : e.args;
-		if (all.length < 2 || all.length > 3) obsidianThrows('if() takes two or three arguments');
-		return value(all[0]).isTruthy() ? value(all[1]) : all.length === 3 ? value(all[2]) : NULL;
+		const [asked, then, otherwise] = subject ? [null, ...e.args] : e.args;
+		if ((subject ?? value(asked!)).isTruthy()) return value(then!);
+		return otherwise ? value(otherwise) : NULL;
 	}
 
-	let subject: BValue | null = null;
 	let fn: BasesFunction | null;
-	if (e.subject) {
-		subject = value(e.subject);
+	if (subject) {
 		fn = findMethod(subject, e.name);
 		if (!fn && subject === NULL) return NULL;
 	} else fn = GLOBALS.get(e.name.toLowerCase()) ?? null;
@@ -329,7 +358,7 @@ function call(e: Extract<BasesExpr, { k: 'call' }>, scope: Scope, ev: Evaluation
 	if (subject instanceof ObjectValue && (e.name === 'map' || e.name === 'filter')) return objectStep(e.name, subject, e.args, scope, ev);
 	// A plugin may have added it to Obsidian (see functions.ts).
 	if (!fn) return unsure(`${e.name}()`);
-	return callFunction(fn, e.name, subject, e.args, (x) => value(x), ev.env);
+	return callFunction(fn, e.name, subject, e.args, value, ev.env);
 }
 
 /** What a step of `map`, `filter` or `reduce` costs beyond its expression (work.ts): its names, made afresh. */
@@ -407,10 +436,9 @@ function callFunction(fn: BasesFunction, name: string, subject: BValue | null, a
  * A binary operator as Obsidian works it out: `&&`/`||` give yes/no and stop early; `==`/`!=` are its loose
  * equality; comparisons with null are null; then arithmetic.
  */
-function binary(op: BasesOp, left: () => BValue, right: () => BValue, env: BasesEnv): BValue {
-	if (op === '&&') return bool(left().isTruthy() && right().isTruthy());
-	if (op === '||') return bool(left().isTruthy() || right().isTruthy());
-	const a = left();
+function binary(op: BasesOp, a: BValue, right: () => BValue, env: BasesEnv): BValue {
+	if (op === '&&') return bool(a.isTruthy() && right().isTruthy());
+	if (op === '||') return bool(a.isTruthy() || right().isTruthy());
 	const b = right();
 	if (op === '==' || op === '!=') return bool(looseEquals(a, b) === (op === '=='));
 	if (op === '<' || op === '>' || op === '<=' || op === '>=') return compare(op, a, b, env);

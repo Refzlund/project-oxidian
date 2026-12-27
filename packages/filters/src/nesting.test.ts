@@ -33,12 +33,24 @@ const ways: [string, (count: number) => string, number][] = [
 	['lists', (count) => `${wrapped(count, '[', ']')} == 1`, 499],
 	['what is not', (count) => `${'!'.repeat(count)}true`, 999],
 	['what is negative', (count) => `${'-'.repeat(count)}1 == 1`, 999],
-	['one function in another', (count) => wrapped(count, 'if(true, ', ')'), 500],
-	['one method in another', (count) => wrapped(count, '"a".contains(', ')', '"a"'), 500],
-	['a row of ||', (count) => `true${' || true'.repeat(count)}`, 1000],
-	['a row of +', (count) => `1${' + 1'.repeat(count)} > 0`, 999],
-	['a row of methods', (count) => `"a"${'.lower()'.repeat(count)} == "a"`, 999]
+	['one function in another', (count) => wrapped(count, 'if(true, ', ')'), 499],
+	['one method in another', (count) => wrapped(count, '"a".contains(', ')', '"a"'), 499],
+	// (Six steps each time: the bracket, and what stands right of each of five operators.)
+	['every operator in a bracket of the one before', (count) => `${'0 || 1 && 0 == 1 < 0 + ('.repeat(count)}1${')'.repeat(count)}`, 166]
 ];
+
+/** Every way an expression goes on without anything in it being inside anything else, and what each comes to for the note. */
+const rows: [string, (count: number) => string, boolean][] = [
+	['||, the last of them true', (count) => `${'file.inFolder("Lists") || '.repeat(count)}file.inFolder("Calendar")`, true],
+	['||, none of them true', (count) => `${'file.inFolder("Lists") || '.repeat(count)}false`, false],
+	['&&, the last of them false', (count) => `${'file.inFolder("Calendar") && '.repeat(count)}false`, false],
+	['&& and ||', (count) => `${'false || true && '.repeat(count)}true`, true],
+	['+ and -', (count) => `1${' + 1 - 1'.repeat(count)} == 1`, true],
+	['==', (count) => `true${' == true'.repeat(count)}`, true],
+	['methods', (count) => `note.Title${'.lower()'.repeat(count)} == "a"`, true]
+];
+/** As many as were always read. */
+const flat = 15_000;
 
 const read = (filter: unknown, use: 'rule' | 'subscription' | 'lenient'): Result<FilterAst, FilterError> =>
 	use === 'lenient' ? parseFilter(filter, 'subscription', { lenient: true }) : parseFilter(filter, use);
@@ -69,7 +81,7 @@ describe('an expression nested too deep', () => {
 				return { skipped: skippedLeaves(filter.value).length, ...matchesLenient(filter.value, { ...NOTE, path }) };
 			};
 			expect(at(most, NOTE.path)).toMatchObject({ skipped: 0, thrown: [] });
-			for (const count of [most + 1, absurd]) {
+			for (const count of [most + 1, 20_000]) {
 				expect(at(count, NOTE.path)).toEqual({ skipped: 1, value: true, thrown: [] });
 				expect(at(count, 'Lists/Dinner.md').value).toBe(false);
 			}
@@ -77,8 +89,8 @@ describe('an expression nested too deep', () => {
 	}
 
 	test('in a formula: it has no value the server can be sure of', () => {
-		const formulas = { Fine: wrapped(400, 'if(true, ', ')', '7'), Deep: wrapped(absurd, 'if(true, ', ')', '7'), Row: `1${' + 1'.repeat(absurd)}` };
-		expect(formulaValues(['Fine', 'Deep', 'Row'], NOTE, { formulas })).toEqual({ values: { Fine: 7, Deep: null, Row: null }, unsure: ['Deep', 'Row'] });
+		const formulas = { Fine: wrapped(400, 'if(true, ', ')', '7'), Deep: wrapped(absurd, 'if(true, ', ')', '7') };
+		expect(formulaValues(['Fine', 'Deep'], NOTE, { formulas })).toEqual({ values: { Fine: 7, Deep: null }, unsure: ['Deep'] });
 	});
 
 	test("many of anything side by side is none too deep: a list's items, a function's values, a name of many parts", () => {
@@ -88,6 +100,60 @@ describe('an expression nested too deep', () => {
 			expect(filter.ok && matchesOrError(filter.value, NOTE).ok).toBe(true);
 		}
 		expect(read({ or: Array.from({ length: absurd }, () => 'true') }, 'rule').ok).toBe(true);
+	});
+});
+
+describe('a long row in one text is no nesting', () => {
+	for (const [what, written, matches] of rows) {
+		test(`${what}: read and worked out, in a rule, a subscription and a view's filter`, () => {
+			for (const count of [3, 1001, flat]) {
+				for (const use of ['rule', 'subscription'] as const) {
+					const filter = read({ and: [written(count)] }, use);
+					if (!filter.ok) throw new Error(`${use}: ${filter.error.error}`);
+					expect(matchesOrError(filter.value, NOTE)).toEqual({ ok: true, value: matches });
+					expect(dependsOnTime(filter.value)).toBe(false);
+				}
+				const view = read({ and: [written(count)] }, 'lenient');
+				if (!view.ok) throw new Error(view.error.error);
+				expect(skippedLeaves(view.value)).toEqual([]);
+				expect(dependsOnTime(view.value)).toBe(false);
+				// (Of a very long one a file's work runs out, and it's then counted every way: as it always was.)
+				if (count < 10_000) expect(matchesLenient(view.value, NOTE)).toEqual({ value: matches, thrown: [] });
+				else expect(matchesLenient(view.value, NOTE).value || !matches).toBe(true);
+			}
+		});
+	}
+
+	test('what may stand in one is looked for in all of it: today, a name a rule may not use', () => {
+		const row = (first: string, last: string) => `${first}${' || false'.repeat(flat)} || ${last}`;
+		for (const leaf of [row('Start > today()', 'false'), row('false', 'Start > today()')]) {
+			for (const use of ['subscription', 'lenient'] as const) {
+				const filter = read({ and: [leaf] }, use);
+				expect(filter.ok && dependsOnTime(filter.value)).toBe(true);
+			}
+			expect(refusal(leaf, 'rule')).toBe('a sharing rule cannot depend on the date');
+		}
+		expect(refusal(row('this.a', 'nothing()'), 'rule')).toBe('a sharing rule can only look at the file itself, not "this"');
+	});
+
+	test('a rule of one says of a new file what each of its parts does', () => {
+		const says = (leaf: string, folder: string, content?: 'any') => {
+			const filter = read({ and: [leaf] }, 'rule');
+			if (!filter.ok) throw new Error(filter.error.error);
+			return ofNewFiles(filter.value, { in: folder }, content);
+		};
+		const folders = Array.from({ length: flat }, (_, i) => `file.inFolder("Shared ${i}")`);
+		for (const [folder, yes] of [['Shared 0', true], [`Shared ${flat - 1}/Deeper`, true], ['Shared', false]] as const) {
+			expect(says(folders.join(' || '), folder, 'any')).toEqual({ yes, no: !yes });
+			expect(says(folders.map((part) => `!${part}`).join(' && '), folder, 'any')).toEqual({ yes: !yes, no: yes });
+		}
+		expect(says(`${folders.join(' || ')} || file.name == "a"`, 'Work')).toEqual({ yes: true, no: true });
+		expect(says(`Title${'.lower()'.repeat(flat)} == "a"`, 'Work')).toEqual({ yes: false, no: true });
+	});
+
+	test("in a base's formula it has its value", () => {
+		const formulas = { Sum: `1${' + 1'.repeat(flat)}`, Text: `note.Title${'.lower()'.repeat(1001)}` };
+		expect(formulaValues(['Sum', 'Text'], NOTE, { formulas })).toEqual({ values: { Sum: flat + 1, Text: 'a' }, unsure: [] });
 	});
 });
 

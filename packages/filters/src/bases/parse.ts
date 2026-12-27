@@ -1,5 +1,5 @@
-import { FilterSyntaxError, TOO_DEEP } from '../expr';
-import { DEEPEST, nestedTooDeep } from '../nesting';
+import { FilterSyntaxError, TOO_DEEP, visitAll } from '../expr';
+import { DEEPEST } from '../nesting';
 import { readPattern } from './regex';
 
 /*
@@ -210,8 +210,11 @@ const LEVEL: Record<string, number> = {
 export function parseBases(src: string): BasesExpr {
 	const tokens = lex(src);
 	let pos = 0;
-	// The operands being read, one inside the other: every bracket and every `!` or `-` holds one.
+	// How far down what's being read is, counted as parseExpr does (expr.ts).
 	let depth = 0;
+	const down = () => {
+		if (++depth > DEEPEST) throw new FilterSyntaxError(TOO_DEEP);
+	};
 	const peek = () => tokens[pos];
 	const isOp = (v: string) => peek()?.t === 'op' && (peek() as { v: string }).v === v;
 	const expect = (v: string) => {
@@ -221,12 +224,13 @@ export function parseBases(src: string): BasesExpr {
 
 	const list = (close: string): BasesExpr[] => {
 		const items: BasesExpr[] = [];
-		if (isOp(close)) return items;
-		for (;;) {
-			items.push(binary(0));
-			if (!isOp(',')) return items;
-			pos++;
+		down();
+		if (!isOp(close)) {
+			do items.push(binary(0));
+			while (isOp(',') && ++pos);
 		}
+		depth--;
+		return items;
 	};
 
 	const primary = (): BasesExpr => {
@@ -257,7 +261,9 @@ export function parseBases(src: string): BasesExpr {
 				e = { k: 'member', target: e, name: name.v };
 			} else if (isOp('[')) {
 				pos++;
+				down();
 				const index = binary(0);
+				depth--;
 				expect(']');
 				e = { k: 'index', target: e, index };
 			} else if (isOp('(')) {
@@ -284,7 +290,7 @@ export function parseBases(src: string): BasesExpr {
 	};
 
 	const unary = (): BasesExpr => {
-		if (++depth > DEEPEST) throw new FilterSyntaxError(TOO_DEEP);
+		down();
 		const e = prefixed();
 		depth--;
 		return e;
@@ -296,43 +302,49 @@ export function parseBases(src: string): BasesExpr {
 			const tok = peek();
 			if (tok?.t !== 'op' || !(tok.v in LEVEL) || LEVEL[tok.v] < min) return left;
 			pos++;
+			down();
 			const right = binary(LEVEL[tok.v] + 1);
+			depth--;
 			left = { k: 'bin', op: tok.v as BasesOp, a: left, b: right };
 		}
 	};
 
 	const e = binary(0);
 	if (pos !== tokens.length) throw new FilterSyntaxError('unexpected text after the expression');
-	// A row of operators or methods (`a || b || c`) is read without going down, but makes a tree as deep as it's long.
-	if (nestedTooDeep(e)) throw new FilterSyntaxError(TOO_DEEP);
 	return e;
 }
 
-/** Visits every node of a Bases expression, parents before children. */
-export function walkBases(e: BasesExpr, visit: (e: BasesExpr) => void): void {
-	visit(e);
+/** What stands to the left in an expression, as expr.ts's: what an operator, a `.name`, an `[index]` or a method follows. */
+export function leftOf(e: BasesExpr): BasesExpr | null {
 	switch (e.k) {
-		case 'list':
-			e.items.forEach((x) => walkBases(x, visit));
-			break;
+		case 'bin':
+			return e.a;
 		case 'member':
-			walkBases(e.target, visit);
-			break;
 		case 'index':
-			walkBases(e.target, visit);
-			walkBases(e.index, visit);
-			break;
+			return e.target;
 		case 'call':
-			if (e.subject) walkBases(e.subject, visit);
-			e.args.forEach((x) => walkBases(x, visit));
-			break;
+			return e.subject;
+	}
+	return null;
+}
+
+/** What else an expression is made of, left to right. */
+function rest(e: BasesExpr): readonly BasesExpr[] {
+	switch (e.k) {
+		case 'bin':
+			return [e.b];
+		case 'index':
+			return [e.index];
+		case 'call':
+			return e.args;
+		case 'list':
+			return e.items;
 		case 'not':
 		case 'neg':
-			walkBases(e.e, visit);
-			break;
-		case 'bin':
-			walkBases(e.a, visit);
-			walkBases(e.b, visit);
-			break;
+			return [e.e];
 	}
+	return [];
 }
+
+/** Visits every node of a Bases expression, parents before children. */
+export const walkBases = (e: BasesExpr, visit: (e: BasesExpr) => void): void => visitAll(e, leftOf, rest, visit);
