@@ -65,7 +65,7 @@
 			const heading = when.day === today ? 'Today' : when.day === addDays(today, 1) ? 'Tomorrow' : shortDate(when.day, Number(today.slice(0, 4)))
 			let group = groups.at(-1)
 			if (group?.heading !== heading) groups.push((group = { heading, items: [] }))
-			group.items.push({ key: r.key, minutes: when.minutes, title: r.title, body: r.body, path: r.path, fromRule: !!r.fromRule })
+			group.items.push({ key: r.key, minutes: when.minutes, title: r.title, body: r.body, path: r.path, fromRule: !!r.ruleViews })
 		}
 		return groups
 	})
@@ -163,7 +163,7 @@
 		{#if service && !service.rulesRun()}
 			This version of Obsidian can't run calendars for their rules, so rule reminders don't ring.
 		{:else}
-			Rule reminders ring in Obsidian on this computer. The phone rings the reminders written in notes.
+			Rule reminders ring in Obsidian while it runs. The phone app rings them too for the calendar it shows and those that one brings in.
 		{/if}
 	</p>
 </div>

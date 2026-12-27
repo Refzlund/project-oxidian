@@ -15,6 +15,7 @@
 
 import type { Day, Occurrence } from '@oxidian/calendar'
 import { formatClock, formatDay } from '../editor/clock'
+import type { RuleView } from '../views/rule-reminders'
 
 /** One reminder to show, with everything the notification needs. */
 export interface DueReminder {
@@ -28,10 +29,10 @@ export interface DueReminder {
 	/** When and where, as one line ("Today 10:00–11:00 · Café Ny"). */
 	body: string
 	/**
-	 * True when a calendar view's reminder rule gives it (@oxidian/calendar views/reminder-rules.ts): the phone reads notes,
-	 * not views, so it never rings one, and this device always does.
+	 * The calendar views whose reminder rules give it (@oxidian/calendar views/reminder-rules.ts); absent for one of the
+	 * note's own. The phone app rings only the rules of the calendar it shows, so it has to have named one of these.
 	 */
-	fromRule?: boolean
+	ruleViews?: RuleView[]
 }
 
 /** What this device remembers between reloads. */
@@ -166,6 +167,11 @@ export interface PhoneReminderStatus {
 	plannedUntil: number | null
 	/** When the phone last reported (ms since epoch). */
 	at: number
+	/**
+	 * The calendar views whose reminder rules it rings, too. Absent when that isn't known (an older phone app or
+	 * server): it may ring none.
+	 */
+	ruleViews?: RuleView[]
 }
 
 /** How old a phone's report may be and still count ("within the last 24 hours"). */
@@ -173,36 +179,46 @@ export const PHONE_REPORT_MAX_AGE_MS = 24 * 60 * 60_000
 
 /**
  * @description "Only when my phone isn't reminding me": whether this device rings a due reminder. A snoozed
- * one and a rule's always ring here; any other stays quiet only when a phone will ring it (`phoneWillRing`).
+ * one always rings here; any other stays quiet only when a phone will ring it (`phoneWillRing`).
  * @param phones - the server's answer; null when it couldn't be asked
  */
 export function ringsHere(ring: Ring, phones: readonly PhoneReminderStatus[] | null, now: number): boolean {
-	return ring.snoozed || !!ring.reminder.fromRule || !phoneWillRing(phones, ring.reminder.at, now)
+	return ring.snoozed || !phoneWillRing(phones, ring.reminder, now)
 }
 
 /**
- * @description The items with each key once: the first of each, in order. The reminder service plans the
- * notes' own reminders before the rules', so a reminder both give is kept as the note's.
+ * @description The reminders with each key once, in order. One that the note gives is kept as the note's own, which the
+ * phone rings whatever calendar it shows; one that the rules of several views give keeps all of those views, as the phone
+ * may ring any one's.
  */
-export function firstOfEachKey<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
-	const seen = new Set<string>()
-	return items.filter((item) => {
-		const key = keyOf(item)
-		if (seen.has(key)) return false
-		seen.add(key)
-		return true
-	})
+export function onceEach(reminders: readonly DueReminder[]): DueReminder[] {
+	const byKey = new Map<string, DueReminder>()
+	for (const reminder of reminders) {
+		const first = byKey.get(reminder.key)
+		if (!first) byKey.set(reminder.key, reminder)
+		else if (first.ruleViews && reminder.ruleViews) byKey.set(reminder.key, { ...first, ruleViews: [...first.ruleViews, ...reminder.ruleViews] })
+		else if (first.ruleViews) byKey.set(reminder.key, reminder)
+	}
+	return [...byKey.values()]
 }
 
 /**
  * @description "Only when my phone isn't reminding me": whether a phone will ring this reminder, so this
  * device stays quiet. True only when some phone has reminders on, reported within the last 24 hours, and has
- * planned past the reminder's moment; anything unknown means the phone may not ring, so this device rings.
+ * planned past the reminder's moment, and, for a rule's reminder, named a view whose rules give it; anything unknown
+ * means the phone may not ring, so this device rings.
  * @param phones - the server's answer; null when it couldn't be asked (no sync, offline)
- * @param reminderAt - when the reminder rings, ms since epoch
+ * @param reminder - when it rings, and by which views' rules
  * @param now - ms since epoch
  */
-export function phoneWillRing(phones: readonly PhoneReminderStatus[] | null, reminderAt: number, now: number): boolean {
+export function phoneWillRing(phones: readonly PhoneReminderStatus[] | null, reminder: Pick<DueReminder, 'at' | 'ruleViews'>, now: number): boolean {
 	if (!phones) return false
-	return phones.some((p) => p.on && now - p.at <= PHONE_REPORT_MAX_AGE_MS && p.plannedUntil !== null && p.plannedUntil > reminderAt)
+	return phones.some(
+		(p) => p.on && now - p.at <= PHONE_REPORT_MAX_AGE_MS && p.plannedUntil !== null && p.plannedUntil > reminder.at && (!reminder.ruleViews || ringsRulesOf(p, reminder.ruleViews))
+	)
+}
+
+/** Whether a phone said that it rings the rules of any of these views. */
+function ringsRulesOf(phone: PhoneReminderStatus, views: readonly RuleView[]): boolean {
+	return !!phone.ruleViews?.some((rung) => views.some((view) => view.base === rung.base && view.view === rung.view))
 }

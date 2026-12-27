@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Occurrence } from '@oxidian/calendar'
-import { emptyMemory, firstOfEachKey, LATE_MS, phoneWillRing, PHONE_REPORT_MAX_AGE_MS, MISSED_WINDOW_MS, nextRing, readMemory, reminderBody, reminderKey, ringsHere, snooze, takeDue, type DueReminder, type PhoneReminderStatus } from './schedule'
+import { emptyMemory, LATE_MS, phoneWillRing, PHONE_REPORT_MAX_AGE_MS, MISSED_WINDOW_MS, nextRing, onceEach, readMemory, reminderBody, reminderKey, ringsHere, snooze, takeDue, type DueReminder, type PhoneReminderStatus } from './schedule'
 
 const MIN = 60_000
 const T0 = Date.UTC(2026, 11, 16, 9, 0)
@@ -84,22 +84,23 @@ describe('the notification text', () => {
 
 describe('only when my phone is not reminding me', () => {
 	const phone = { deviceId: 'p', name: 'Phone', on: true, plannedUntil: T0 + 60 * MIN, at: T0 - MIN }
+	const in10 = { at: T0 + 10 * MIN }
 
 	test('quiet while a phone with reminders on, reported lately, has planned past the reminder', () => {
-		expect(phoneWillRing([phone], T0 + 10 * MIN, T0)).toBe(true)
+		expect(phoneWillRing([phone], in10, T0)).toBe(true)
 	})
 
 	test('rings when the phone is off, stale, not planned far enough, or unknown', () => {
-		expect(phoneWillRing([{ ...phone, on: false }], T0 + 10 * MIN, T0)).toBe(false)
-		expect(phoneWillRing([{ ...phone, at: T0 - PHONE_REPORT_MAX_AGE_MS - 1 }], T0 + 10 * MIN, T0)).toBe(false)
-		expect(phoneWillRing([{ ...phone, plannedUntil: T0 + 10 * MIN }], T0 + 10 * MIN, T0)).toBe(false)
-		expect(phoneWillRing([{ ...phone, plannedUntil: null }], T0 + 10 * MIN, T0)).toBe(false)
-		expect(phoneWillRing([], T0, T0)).toBe(false)
-		expect(phoneWillRing(null, T0, T0)).toBe(false)
+		expect(phoneWillRing([{ ...phone, on: false }], in10, T0)).toBe(false)
+		expect(phoneWillRing([{ ...phone, at: T0 - PHONE_REPORT_MAX_AGE_MS - 1 }], in10, T0)).toBe(false)
+		expect(phoneWillRing([{ ...phone, plannedUntil: T0 + 10 * MIN }], in10, T0)).toBe(false)
+		expect(phoneWillRing([{ ...phone, plannedUntil: null }], in10, T0)).toBe(false)
+		expect(phoneWillRing([], in10, T0)).toBe(false)
+		expect(phoneWillRing(null, in10, T0)).toBe(false)
 	})
 
 	test('any one phone that will ring is enough', () => {
-		expect(phoneWillRing([{ ...phone, on: false }, phone], T0 + 10 * MIN, T0)).toBe(true)
+		expect(phoneWillRing([{ ...phone, on: false }, phone], in10, T0)).toBe(true)
 	})
 })
 
@@ -113,20 +114,59 @@ describe('which reminders ring on this device when the phone reminds too', () =>
 		expect(ringsHere({ reminder: due(), missed: false, snoozed: false }, null, now)).toBe(true)
 	})
 
-	test("a rule's reminder (the phone never sees it) and a snoozed one always ring here", () => {
-		expect(ringsHere({ reminder: due({ fromRule: true }), missed: false, snoozed: false }, phone, now)).toBe(true)
+	test('a snoozed one always rings here', () => {
 		expect(ringsHere({ reminder: due(), missed: false, snoozed: true }, phone, now)).toBe(true)
 	})
 })
 
+describe("a rule's reminder, by old and new phone apps, servers and Obsidian", () => {
+	const now = 1_000_000
+	const birthdays = { base: 'People/Family.base', view: 'Birthdays' }
+	const reminder: DueReminder = { key: 'Bo.md|2026-12-23|1', at: now, path: 'Bo.md', title: 'Bo', body: '', ruleViews: [birthdays] }
+	const phone = (over: Partial<PhoneReminderStatus> = {}): PhoneReminderStatus => ({ deviceId: 'p', name: 'Phone', on: true, at: now, plannedUntil: now + 86_400_000, ...over })
+	const rings = (phones: PhoneReminderStatus[] | null, over: Partial<DueReminder> = {}) => ringsHere({ reminder: { ...reminder, ...over }, missed: false, snoozed: false }, phones, now)
+
+	test('stays quiet once a phone says it rings that view', () => {
+		expect(rings([phone({ ruleViews: [birthdays] })])).toBe(false)
+		expect(rings([phone(), phone({ ruleViews: [{ base: 'Work.base', view: 'All' }, birthdays] })])).toBe(false)
+	})
+
+	test("rings when the phone app or the server is from before that, or the phone can't tell", () => {
+		// An older app says nothing, an older server drops what a newer one says: the same report either way.
+		expect(rings([phone()])).toBe(true)
+		expect(rings([phone({ ruleViews: [] })])).toBe(true)
+		expect(rings(null)).toBe(true)
+		// The notes' own reminders are as they were.
+		expect(rings([phone()], { ruleViews: undefined })).toBe(false)
+	})
+
+	test('rings when the phone rings another view, of the same base or by the same name', () => {
+		expect(rings([phone({ ruleViews: [{ ...birthdays, view: 'Name days' }, { ...birthdays, base: 'Work.base' }] })])).toBe(true)
+	})
+
+	test('rings when the phone naming the view is off, silent for long, or not planned that far, whatever another phone does', () => {
+		const ruleViews = [birthdays]
+		for (const over of [{ on: false }, { at: now - PHONE_REPORT_MAX_AGE_MS - 1 }, { plannedUntil: now }, { plannedUntil: null }]) {
+			expect(rings([phone({ ruleViews, ...over }), phone()])).toBe(true)
+		}
+	})
+
+	test('one that several views give stays quiet when the phone rings any of them', () => {
+		const ruleViews = [{ base: 'Calendar.base', view: 'All' }, birthdays]
+		expect(rings([phone({ ruleViews: [birthdays] })], { ruleViews })).toBe(false)
+	})
+})
+
 describe('one reminder given twice', () => {
-	test('is kept once, the first given: the note’s own before a rule’s', () => {
-		const planned = [
-			{ key: 'a|1', from: 'note' },
-			{ key: 'b|1', from: 'note' },
-			{ key: 'a|1', from: 'rule' },
-			{ key: 'c|1', from: 'rule' }
-		]
-		expect(firstOfEachKey(planned, (p) => p.key)).toEqual([planned[0], planned[1], planned[3]])
+	const own = (key: string): DueReminder => ({ key, at: 1, path: 'a.md', title: 'A', body: '' })
+	const ruled = (key: string, view: string): DueReminder => ({ ...own(key), ruleViews: [{ base: 'a.base', view }] })
+
+	test("is kept once, as the note's own when the note gives it", () => {
+		expect(onceEach([own('a'), own('b'), ruled('a', 'One'), ruled('c', 'One')])).toEqual([own('a'), own('b'), ruled('c', 'One')])
+		expect(onceEach([ruled('a', 'One'), own('a')])).toEqual([own('a')])
+	})
+
+	test('by the rules of several views, is kept once with each of them', () => {
+		expect(onceEach([ruled('a', 'One'), ruled('a', 'Two')])).toEqual([{ ...own('a'), ruleViews: [{ base: 'a.base', view: 'One' }, { base: 'a.base', view: 'Two' }] }])
 	})
 })

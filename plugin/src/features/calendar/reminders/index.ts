@@ -24,8 +24,10 @@
 	→ "Only when my phone isn't reminding me": the server's reminder status
 	  (through the sync controller) is asked when a reminder is due; this device
 	  stays quiet only while a phone reported, within 24 hours, that its reminders
-	  are on and planned past this one (`phoneWillRing`). No sync, offline, or no
-	  answer: it rings. A snoozed reminder always rings here.
+	  are on and planned past this one (`phoneWillRing`). One that a calendar's rule
+	  gives needs more: the phone rings only the rules of the calendar it shows, so
+	  it must have named that view. No sync, offline, no answer, or a phone app that
+	  names none: it rings. A snoozed reminder always rings here.
 */
 
 import { getLanguage, TFile, type App, type TAbstractFile } from 'obsidian'
@@ -36,11 +38,11 @@ import { uses12Hour } from '../editor/clock'
 import { deviceZone } from '../editor/calendar-host'
 import type { CalendarSettingsSource } from '../editor/settings-source'
 import { showReminder } from './notify'
-import { firstOfEachKey, MISSED_WINDOW_MS, nextRing, ringsHere, type PhoneReminderStatus, readMemory, reminderBody, reminderKey, snooze, takeDue, type DueReminder, type ReminderMemory, type Ring } from './schedule'
+import { MISSED_WINDOW_MS, nextRing, onceEach, ringsHere, type PhoneReminderStatus, readMemory, reminderBody, reminderKey, snooze, takeDue, type DueReminder, type ReminderMemory, type Ring } from './schedule'
 import { remindMode } from './device-choice'
-import type { CalendarEntry } from '../host'
+import type { RuleEntry, RuleView } from '../views/rule-reminders'
 
-/** One upcoming reminder, as the Reminders panel lists it (`fromRule` set for a rule's). */
+/** One upcoming reminder, as the Reminders panel lists it (`ruleViews` set for a rule's). */
 export type UpcomingReminder = DueReminder
 
 /** Where this device's reminder memory is kept (per vault). */
@@ -58,8 +60,8 @@ const RULES_SETTLE_MS = 60_000
 /** The most reminders planned at once (two days of a busy calendar fit easily). */
 const PLAN_LIMIT = 1000
 
-/** An event with the note it's in, and whether its reminders come from a calendar's reminder rule. */
-export type NoteEvent = CalEvent & { path: string; fromRule?: boolean }
+/** An event with the note it's in, and the calendar view whose reminder rules its reminders come from, if so. */
+export type NoteEvent = CalEvent & { path: string; ruledBy?: RuleView }
 
 /** One reminder the engine planned for a `NoteEvent`. */
 type Planned = ReturnType<typeof planReminders<NoteEvent>>[number]
@@ -117,7 +119,7 @@ export class Reminders {
 	constructor(
 		private readonly plugin: OxidianPlugin,
 		private readonly settings: CalendarSettingsSource,
-		private readonly ruleEntries: () => CalendarEntry[] = () => []
+		private readonly ruleEntries: () => RuleEntry[] = () => []
 	) {
 		this.#memory = readMemory(plugin.app.loadLocalStorage(STORAGE_KEY))
 	}
@@ -184,27 +186,25 @@ export class Reminders {
 	upcoming(days: number): UpcomingReminder[] {
 		const now = Date.now()
 		const zone = deviceZone()
-		const today = fromInstant(now, zone).day
-		const twelveHour = uses12Hour(this.plugin.settings.data.calendar.clock, getLanguage())
-		return this.#planned(now, days, zone).map((p) => this.#due(p, today, twelveHour))
+		return this.#planned(now, days, zone, fromInstant(now, zone).day)
 	}
 
 	/** The rule entries as events that remind with the rules' reminders only. */
 	#ruleEvents(): NoteEvent[] {
 		return this.ruleEntries()
-			.filter((entry) => entry.ruleReminders?.length)
-			.map((entry) => ({ ...entry.event, reminders: entry.ruleReminders ?? [], path: entry.file.path, fromRule: true }))
+			.filter(({ entry }) => entry.ruleReminders?.length)
+			.map(({ entry, by }) => ({ ...entry.event, reminders: entry.ruleReminders ?? [], path: entry.file.path, ruledBy: by }))
 	}
 
 	/**
 	 * Plans every reminder from `from` for `days`: the notes' own, then the rules'. One ringing both give
-	 * (same note, day and moment) is planned once.
+	 * (same note, day and moment) is planned once (`onceEach`).
 	 */
-	#planned(from: number, days: number, zone: string): Planned[] {
+	#planned(from: number, days: number, zone: string, today: string): DueReminder[] {
+		const twelveHour = uses12Hour(this.plugin.settings.data.calendar.clock, getLanguage())
 		const events = [...this.#events.values(), ...this.#ruleEvents()]
 		const planned = planReminders(events, from, days, zone, this.settings.get().defaultReminders, PLAN_LIMIT)
-		// (`planReminders` keeps the events' order for equal moments, so the note's own copy is the one kept.)
-		return firstOfEachKey(planned, (p) => reminderKey(p.event.path, p.occurrence.original, p.at)).sort((a, b) => a.at - b.at)
+		return onceEach(planned.map((p) => this.#due(p, today, twelveHour)))
 	}
 
 	/** One planned reminder as it rings. */
@@ -215,7 +215,7 @@ export class Reminders {
 			path: p.event.path,
 			title: p.event.title.trim() || '(No title)',
 			body: reminderBody(p.occurrence, p.event.location, today, twelveHour),
-			...(p.event.fromRule ? { fromRule: true } : {})
+			...(p.event.ruledBy ? { ruleViews: [p.event.ruledBy] } : {})
 		}
 	}
 
@@ -303,10 +303,8 @@ export class Reminders {
 		}
 		const now = Date.now()
 		const zone = deviceZone()
-		const today = fromInstant(now, zone).day
-		const twelveHour = uses12Hour(this.plugin.settings.data.calendar.clock, getLanguage())
 		// From an hour back, so reminders missed while Obsidian was closed or asleep are found too.
-		this.#plan = this.#planned(now - MISSED_WINDOW_MS, HORIZON_DAYS, zone).map((p) => this.#due(p, today, twelveHour))
+		this.#plan = this.#planned(now - MISSED_WINDOW_MS, HORIZON_DAYS, zone, fromInstant(now, zone).day)
 		this.#check()
 	}
 
@@ -329,7 +327,7 @@ export class Reminders {
 		}
 		void this.#phones().then((phones) => {
 			const now = Date.now()
-			// A snooze asked for here, and a rule's reminder (the phone never sees those), ring here whatever the phone does.
+			// A snooze asked for here rings here whatever the phone does, and so does a rule's reminder that no phone rings.
 			for (const one of ring) if (ringsHere(one, phones, now)) void showReminder(one, this.#actions)
 		})
 	}

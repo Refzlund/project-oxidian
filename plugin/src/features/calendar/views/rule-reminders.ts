@@ -5,7 +5,8 @@
 	A calendar view's reminder rules (@oxidian/calendar views/reminder-rules.ts) give reminders to entries that exist only in
 	that view: a birthday read from `Date of Birth` and repeated every year by the view. So the views
 	that have rules are run out of sight for as long as Obsidian runs, and the reminder service rings
-	what they hand over (reminders/index.ts).
+	what they hand over (reminders/index.ts), knowing whose rules each is by: the phone app may ring
+	those of some views (reminders/schedule.ts `phoneWillRing`).
 
 	→ KEY: each view is run unseen by view-runner.ts (an embed through Obsidian's internal embed
 	  registry). Without it no view is run, rule reminders don't ring, and the Reminders panel says so;
@@ -17,10 +18,22 @@ import type { CalendarEntry } from '../host'
 import { baseCatalog } from './base-catalog'
 import { canRunViews, runViewUnseen } from './view-runner'
 
+/** A calendar view, by its `.base` file's path and its name. */
+export interface RuleView {
+	base: string
+	view: string
+}
+
+/** An entry with reminders from a view's rules, and that view. */
+export interface RuleEntry {
+	entry: CalendarEntry
+	by: RuleView
+}
+
 /** The views with reminder rules, run for their reminders, until the plugin unloads. */
 export class RuleReminders extends Component {
-	/** Each running view, by `base#view`: its embed, its element and the entries it last handed over. */
-	#running = new Map<string, { stop: () => void; entries: CalendarEntry[] }>()
+	/** Each running view, by `base#view`: which it is, its embed, its element and the entries it last handed over. */
+	#running = new Map<string, { stop: () => void; by: RuleView; entries: CalendarEntry[] }>()
 	#sync = 0
 
 	/**
@@ -39,9 +52,9 @@ export class RuleReminders extends Component {
 		return canRunViews(this.app)
 	}
 
-	/** Every entry the running views hand over that has reminders from a rule. */
-	entries(): CalendarEntry[] {
-		return [...this.#running.values()].flatMap((run) => run.entries)
+	/** Every entry the running views hand over that has reminders from a rule: one for each view that gives it any. */
+	entries(): RuleEntry[] {
+		return [...this.#running.values()].flatMap(({ by, entries }) => entries.map((entry) => ({ entry, by })))
 	}
 
 	onload(): void {
@@ -67,16 +80,16 @@ export class RuleReminders extends Component {
 		for (const key of [...this.#running.keys()]) if (!keys.has(key)) this.#stop(key)
 		for (const view of wanted) {
 			const key = `${view.base}#${view.view}`
-			if (!this.#running.has(key)) this.#start(key, view.base, view.view)
+			if (!this.#running.has(key)) this.#start(key, view)
 		}
 		this.onChange()
 	}
 
-	#start(key: string, path: string, view: string): void {
-		const run = { stop: () => {}, entries: [] as CalendarEntry[] }
+	#start(key: string, by: RuleView): void {
+		const run = { stop: () => {}, by, entries: [] as CalendarEntry[] }
 		// Listed before it runs: a view can hand its entries over the moment it loads.
 		this.#running.set(key, run)
-		const stop = runViewUnseen(this.app, this, path, view, (entries) => {
+		const stop = runViewUnseen(this.app, this, by.base, by.view, (entries) => {
 			if (this.#running.get(key) !== run) return
 			run.entries = entries.filter((e) => e.ruleReminders?.length)
 			this.onChange()
