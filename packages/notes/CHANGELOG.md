@@ -1,5 +1,14 @@
 # @oxidian/notes
 
+## 0.1.17
+
+### Patch Changes
+
+- Updated dependencies [603275e]
+  - @oxidian/protocol@0.7.6
+  - @oxidian/content@0.1.17
+  - @oxidian/metadata@0.1.17
+
 ## 0.1.16
 
 ### Patch Changes

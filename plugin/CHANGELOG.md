@@ -1,5 +1,32 @@
 # @oxidian/plugin
 
+## 0.17.5
+
+### Patch Changes
+
+- 8c18898: PDFs: ink that somebody deletes stays deleted, unless you have it in hand at that moment, or undo a change of your own to it. With others working in the same PDF, a stroke you had drawn could come back after you or they deleted it, now and then, for everybody. Undo takes back a stroke of yours again when somebody else drew something since.
+- cbc2162: Drawings: a stroke you delete stays deleted in a drawing shown inside a note, where it could come back at the next save. Undo takes back a stroke of yours again when somebody else changed the drawing since.
+- 40bce6a: In a vault that syncs, an embed (a picture, a PDF or a note) whose file isn't on this device says "Embed is private or missing" until the file is there. A click on it no longer makes a new, empty note.
+- eb113d5: A printed PDF says what its text boxes and shape labels show. A `{{property}}`, a `{{$variable}}`, a `{{=TODAY()}}` and an answer after `=` came out as they were typed; now their values are printed, and *Save a copy with changes* writes them too. A range of cells is written as a line for each row, and a picture or map as its value. A text box of fixed width grows down to hold a value that is longer than what was typed. A shape's label grows around the middle of its shape. Tabs and special spaces are spaces there, not boxes. A value still being read or worked out is waited for, a few seconds at most, and you are told the page of one that is missing. When a saved copy holds values from other notes, you are told.
+- f9a56cc: Redacted copies of a PDF are checked more thoroughly before they're written. You are told what was left out, which pages have letters that can't be checked for the words you marked, and when the copy's file name repeats them.
+- 7261004: When a new picture or another new file waits because no note of yours shows it, Oxidian tells you so. It's listed under Settings → Oxidian → Sync → Held back from others, and marked in the Sharing view, with a button to share it.
+- 603275e: The phone app rings the reminders that a calendar's rules give, too, such as "1 day before at 09:00" for every birthday. It rings those of the calendar it shows, and of the calendars that one brings in. Until now only Obsidian rang them, while it was open.
+  
+  "Only when my phone isn't reminding me" now covers these reminders as well. The phone says which calendars' rules it rings, and Obsidian keeps quiet for those alone. Where the phone can't be sure that it has all of a calendar's reminders, both ring, so that none is lost: with an older server or an older Obsidian plugin, when the calendar's filter goes by today's date, a link or another note, when the filter or a rule goes by a formula, or when the calendar's Limit leaves notes out. A note that isn't synced, or that changed after the phone last fetched, rings in Obsidian too.
+- 1aafc92: In a spreadsheet, a regular expression whose groups are nested more than 100 deep is answered as one that can't be read, in `REGEXMATCH`, `REGEXEXTRACT`, `REGEXREPLACE` and in find and replace.
+- db8910f: In a spreadsheet, `COUNTIF`, `SUMIF`, `SEARCH`, `VLOOKUP`, `MATCH` and the like answer at once when the text they look for has several `*`, such as `*the*and*of*`. In long cells that could take seconds each time the sheet was calculated. What fits is the same as before.
+- Updated dependencies [603275e]
+  - @oxidian/protocol@0.7.6
+  - @oxidian/access@0.1.17
+  - @oxidian/content@0.1.17
+  - @oxidian/filters@0.1.17
+  - @oxidian/metadata@0.1.17
+  - @oxidian/notes@0.1.17
+  - @oxidian/paths@0.1.17
+  - @oxidian/sync-client@0.6.12
+  - @oxidian/calendar@0.1.17
+  - @oxidian/drawing@0.2.14
+
 ## 0.17.4
 
 ### Patch Changes
