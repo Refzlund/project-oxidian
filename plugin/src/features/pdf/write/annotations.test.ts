@@ -481,10 +481,11 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 	}
 	const placed = (id: string, more: object = {}) => ({ id, type: 'text', page: 1, map: 0, x: 100, y: 500, w: 90, h: 16.8, text: '{{it}}', fontSize: 12, fill: '#ffeeaa', ...more }) as unknown as PlacedElement
 
-	/** A box in both copies: its place (the annotation's, or its background in the page), and those of its letters and pictures. */
+	/** A box, or a shape's label, in both copies: its place (the annotation's, or its background in the page), and those of its letters and pictures. */
 	async function written(el: PlacedElement, pictureText?: ExportOptions['pictureText']) {
 		const { bytes } = await corpusFile('text')
-		const { items } = await drawingItems(el, deps)
+		// (A shape's label by itself, and with a background, which says where its box is.)
+		const items = (await drawingItems(el, deps)).items.flatMap((item) => (item.kind === 'text' ? [{ ...item, fill: '#ffeeaa' }] : []))
 		const options = { font: await liberationSans(), pictureText }
 		const inside: { rect: UserRect; background?: UserRect; drawn: UserRect[] }[] = []
 		for (const mode of ['editable', 'flatten'] as const) {
@@ -552,17 +553,67 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 		}
 	})
 
-	test('one tall enough for its lines keeps its place exactly, and so does a shape’s label', async () => {
+	test('one tall enough for its lines keeps its place exactly', async () => {
 		// (As tall as the view makes one of five lines.)
 		const [{ rect }] = await written(placed('value', { y: 400, h: 84 }))
 		expect(rect).toEqual([100, 400, 190, 484])
 		const [{ rect: oneLine }] = await written(placed('short', { text: 'Short' }))
 		expect(oneLine).toEqual([100, 500, 190, 516.8])
-		const { items } = await drawingItems(placed('value', { type: 'rectangle', h: 60 }), deps)
-		const { bytes } = await exportAnnotations((await corpusFile('text')).bytes, items, { mode: 'editable' })
-		const doc = await PDFDocument.load(bytes)
-		const [, label] = doc.getPage(0).node.Annots()!.asArray().map((ref) => doc.context.lookup(ref, PDFDict).lookup(PDFName.of('Rect'))!.toString())
-		expect(label).toBe('[ 100 522.5 190 537.5 ]')
+	})
+
+	/** A shape 90 wide, its middle at 530, with a label. */
+	const shape = (id: string, more: object = {}) => placed(id, { type: 'rectangle', h: 60, ...more })
+	const [middle, centre] = [530, 145]
+	const rounded = (box: readonly number[]) => box.map((n) => +n.toFixed(2))
+
+	for (const [id, h] of [['value', 60], ['value', 20], ['word', 60]] as const) {
+		test(`a shape’s label grows around the shape’s middle to hold every line (${id}, in ${h})`, async () => {
+			const [editable, flat] = await written(shape(id, { h, y: middle - h / 2 }))
+			for (const { rect, background, drawn } of [editable, flat]) {
+				expect([rect[0], rect[2]]).toEqual([100, 190])
+				expect((rect[1] + rect[3]) / 2).toBeCloseTo(middle, 3)
+				expect(rect[3] - rect[1]).toBeGreaterThan(4 * 12 * 1.2)
+				expect(rounded(background!)).toEqual(rounded(rect))
+				expect(drawn).toHaveLength(shown[id].replaceAll(' ', '').length)
+				expect(drawn.filter((letter) => !contains([rect[0], rect[1], rect[2], rect[3] + 1], letter, 0.01))).toEqual([])
+			}
+			expect(rounded(flat.drawn.flat())).toEqual(rounded(editable.drawn.flat()))
+		})
+	}
+
+	test('each line of a label is aligned as the label is', async () => {
+		for (const align of [undefined, 'left', 'right'] as const) {
+			for (const { drawn } of await written(shape('value', { align }))) {
+				const feet = new Set(drawn.map((letter) => Math.round(letter[1])))
+				expect(feet.size).toBe(5)
+				for (const foot of feet) {
+					const letters = drawn.filter((letter) => Math.round(letter[1]) === foot)
+					const [left, right] = [Math.min(...letters.map((box) => box[0])), Math.max(...letters.map((box) => box[2]))]
+					if (align === 'left') expect(left).toBeCloseTo(102, 1)
+					else if (align === 'right') expect(right).toBeCloseTo(188, 1)
+					else expect((left + right) / 2).toBeCloseTo(centre, 1)
+				}
+			}
+		}
+	})
+
+	test('a label that fits keeps its place exactly, also in a shape hardly as tall as it', async () => {
+		expect((await written(shape('short', { text: 'Short' })))[0].rect).toEqual([100, 522.5, 190, 537.5])
+		expect((await written(shape('short', { text: 'Two\nlines\n' })))[0].rect).toEqual([100, 507.5, 190, 552.5])
+		expect((await written(shape('short', { text: 'Short', y: 523, h: 14 })))[0].rect).toEqual([100, 523, 190, 537])
+	})
+
+	test('a label drawn as a picture is as tall as the picture’s lines, around the shape’s middle', async () => {
+		const asked: { height: number; maxHeight?: number }[] = []
+		const picture = (height: number) => async (item: { height: number; maxHeight?: number }) => (asked.push(item), new Uint8Array(encodePng([new Uint8Array(180 * height * 4).buffer], 180, height, 0)))
+		for (const { rect, background, drawn } of await written(shape('script'), picture(116))) {
+			for (const box of [rect, background!, ...drawn]) expect(rounded(box)).toEqual([100, 501, 190, 559])
+			expect(drawn).toHaveLength(1)
+		}
+		expect(asked[0].height).toBe(15)
+		expect(asked[0].maxHeight).toBeGreaterThan(6 * 12 * 1.2)
+		// (One that fits.)
+		for (const { rect, drawn } of await written(shape('script', { text: '漢字' }), picture(30))) for (const box of [rect, ...drawn]) expect(rounded(box)).toEqual([100, 522.5, 190, 537.5])
 	})
 })
 

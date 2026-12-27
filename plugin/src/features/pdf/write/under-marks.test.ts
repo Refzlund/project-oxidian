@@ -234,8 +234,8 @@ describe('redacted copies, beside what goes past its box', () => {
 				const isLeftOut = notes.length > 0
 				if (isLeftOut) expect(notes).toEqual([`Page 1: a ${name} is left out: it’s under or around a mark for redaction`])
 				const words = annotations.length ? (annotations[0] as { text?: string }).text! : address
-				// (Its start: it may go on in the next line.)
-				expect(((await pageText(bytes!, 1)) + (await allStrings(bytes!))).includes(words.slice(0, 5))).toBe(!isLeftOut)
+				// (Its start: it goes on in the next line.)
+				expect(((await pageText(bytes!, 1)) + (await allStrings(bytes!))).includes(words.slice(0, 4))).toBe(!isLeftOut)
 			}, 60_000)
 		})
 	}
@@ -280,6 +280,23 @@ describe('the check of the finished copy', () => {
 		}
 	})
 
+	test('a shape’s label that goes past its shape above and below', async () => {
+		const rect: UserRect = [200, 300, 280, 315]
+		const label = (text: string): ExportItem => ({ kind: 'text', id: 't', page: 1, rect, text, fontSize: 12, color: '#000000', align: 'center', label: true })
+		for (const mode of ['editable', 'flatten'] as const) {
+			// (Seven lines of words, and a picture as tall as it may be.)
+			for (const item of [label('one two three four five six seven eight nine ten eleven twelve thirteen'), label('漢字'.repeat(15))]) {
+				const { bytes } = await exportAnnotations(base, [item], { mode, font: liberationSans, pictureText: async () => tallPng })
+				const places: [UserRect, boolean][] = [[[200, 380, 280, 390], false], [[200, 328, 280, 334], true], [[200, 302, 280, 312], true], [[200, 281, 280, 287], true], [[200, 225, 280, 235], false]]
+				for (const [place, isIn] of places) {
+					const at = [{ page: 1, rect: place }]
+					expect({ mode, place, under: (await itemsUnder([item], at, { font: liberationSans, mode })).size > 0 }).toEqual({ mode, place, under: isIn })
+					expect({ mode, place, found: (await addedUnder(base, bytes, at, [])).length > 0 }).toEqual({ mode, place, found: isIn })
+				}
+			}
+		}
+	})
+
 	test('cleared areas', async () => {
 		const cover: ExportItem = { kind: 'cover', id: 'v', page: 1, rect: [200, 300, 300, 340], color: '#ffffff' }
 		const { bytes } = await exportAnnotations(base, [cover], { mode: 'editable' })
@@ -311,6 +328,7 @@ function randomFrom(seed: number): () => number {
 
 test('many layouts', async () => {
 	let [leftOut, stayed] = [0, 0]
+	const longLabels = { editable: 0, flatten: 0 }
 	for (let seed = 1; seed <= 400; seed++) {
 		const next = randomFrom(seed)
 		const between = (low: number, high: number) => low + (high - low) * next()
@@ -339,10 +357,12 @@ test('many layouts', async () => {
 		const items = plan.items.filter(({ id }) => !under.has(id))
 		leftOut += under.size
 		stayed += items.length
+		longLabels[mode] += items.filter((item) => item.kind === 'text' && item.label && item.text.length > 40).length
 		const { bytes } = await exportAnnotations(base, items, { mode, outside: 'grow', font: liberationSans, pictureText: async () => tallPng })
 		expect({ seed, mode, problems: await addedUnder(base, bytes, plan.places, []) }).toEqual({ seed, mode, problems: [] })
 	}
 	// (Both happen often, or this says nothing.)
 	expect(leftOut).toBeGreaterThan(500)
 	expect(stayed).toBeGreaterThan(1400)
+	expect(Math.min(longLabels.editable, longLabels.flatten)).toBeGreaterThan(60)
 }, 120_000)

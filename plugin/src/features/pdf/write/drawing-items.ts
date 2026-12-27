@@ -231,7 +231,7 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 	const fontSize = el.fontSize ?? defaultTextSize(el)
 	let rect = boxOf(el)
 	if (label) {
-		// The label's lines, centred up and down in the shape (a text item starts at its top).
+		// The label's lines as typed, centred up and down in the shape. (With more of them it grows from there: `annotations.ts`.)
 		const height = Math.min(el.h, text.split('\n').length * fontSize * 1.25)
 		const middle = el.y + el.h / 2
 		rect = [el.x, middle - height / 2, el.x + el.w, middle + height / 2]

@@ -102,7 +102,7 @@ export type ExportItem =
 			 * measure of the text as rendered (another font, maths typeset), so the rect grows to hold the lines.
 			 */
 			unwrapped?: boolean
-			/** A shape's label: kept to its rect. (Any other text that isn't `unwrapped` grows down to hold its lines, as the editor's does.) */
+			/** A shape's label: its rect grows evenly up and down to hold its lines, around the shape's middle. (Any other text's grows down, as the editor's does.) */
 			label?: boolean
 			/** How it's turned where it's seen, degrees counter-clockwise around its box's middle: it's written upright. */
 			seenTurned?: number
@@ -319,8 +319,8 @@ function lineEnd(kind: LineEnd, tip: UserPoint, from: UserPoint, width: number):
 	return { ops: `${polygon(diamond)} B`, points: diamond }
 }
 
-/** Splits text into lines that fit `width` at `size` in a font (`wrapLines`, which says what `cutsFirst` is). */
-export const wrapText = (text: string, font: PDFFont, size: number, width: number, cutsFirst = false): string[] => wrapLines(text, width, (line) => font.widthOfTextAtSize(line, size), cutsFirst)
+/** Splits text into lines that fit `width` at `size` in a font, words too long for one cut. */
+export const wrapText = (text: string, font: PDFFont, size: number, width: number): string[] => wrapLines(text, width, (line) => font.widthOfTextAtSize(line, size), true)
 
 /**
  * A box grown to hold `width` by `height` from its top left, never shrunk: a text's room in its own font, where its
@@ -328,6 +328,12 @@ export const wrapText = (text: string, font: PDFFont, size: number, width: numbe
  */
 export function grownTo([l, b, r, t]: UserRect, width: number, height: number): UserRect {
 	return [l, Math.min(b, t - height), Math.max(r, l + width), t]
+}
+
+/** A box made `height` tall for the lines of a text: down from its top, or for a shape's label around its middle. */
+export function tallerFor(item: ExportItem & { kind: 'text' }, [l, b, r, t]: UserRect, height: number): UserRect {
+	const top = item.label ? (b + t + height) / 2 : t
+	return [l, top - height, r, top]
 }
 
 /** How far apart the view sets a text's lines, as a share of its size (`line-height` in `styles.css`). */
@@ -475,12 +481,11 @@ export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<
 		const size = item.fontSize
 		const background = ([l, b, r, t]: UserRect) => (item.fill ? `${fillColor(item.fill)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f ` : '')
 		const written = item.unwrapped ? item.text.split(/\r?\n/) : null
-		const grows = !written && !item.label
 		if (!canShow(ctx.font, item.text)) {
 			// (The font can't measure letters it lacks: an em a letter is room enough for the picture's lines.)
 			const rect = written ? grownTo(item.rect, Math.max(...written.map((line) => [...line].length)) * size, written.length * size * 1.2) : item.rect
 			const [l, bottom, r, t] = rect
-			const maxHeight = grows ? Math.max(t - bottom, tallestPicture(item, r - l)) : undefined
+			const maxHeight = written ? undefined : Math.max(t - bottom, tallestPicture(item, r - l))
 			const picture = await ctx.picture({ ...item, rect }, maxHeight)
 			if (picture) {
 				images.Txt = picture
@@ -488,9 +493,9 @@ export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<
 				const pixel = (r - l) / picture.width
 				const height = picture.height * pixel
 				// (Pictures are whole pixels: one a part of a pixel taller holds no more lines.)
-				const held = maxHeight !== undefined && height > t - bottom + pixel ? grownTo(rect, 0, Math.min(height, maxHeight)) : rect
-				const b = held[1]
-				return { ops: `q ${state(false)}${background(held)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Txt Do Q`, bounds: held, states, fonts, images }
+				const held = maxHeight !== undefined && height > t - bottom + pixel ? tallerFor(item, rect, Math.min(height, maxHeight)) : rect
+				const [, b, , top] = held
+				return { ops: `q ${state(false)}${background(held)}${num(r - l)} 0 0 ${num(top - b)} ${num(l)} ${num(b)} cm /Txt Do Q`, bounds: held, states, fonts, images }
 			}
 			ctx.onText(item.id, 'unshowable')
 			return { ops: `q ${state(false)}${background(rect)}Q`, bounds: rect, states, fonts, images }
@@ -498,12 +503,12 @@ export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<
 		fonts.F0 = ctx.font
 		const font = ctx.font
 		const [l, b, r, t] = item.rect
-		const lines = written ?? wrapText(grows ? item.text.trimEnd() : item.text, font, size, r - l - pad * 2, grows)
+		const lines = written ?? wrapText(item.text.trimEnd(), font, size, r - l - pad * 2)
 		const height = font.heightAtSize(size) + (lines.length - 1) * size * 1.2
 		let rect = item.rect
 		if (written) rect = grownTo(rect, Math.max(...written.map((line) => font.widthOfTextAtSize(line, size))) + pad * 2, height + pad * 2)
 		// (One as tall as its lines keeps its place, however little room is left around them.)
-		else if (grows && height > t - b) rect = grownTo(rect, 0, height + pad * 2)
+		else if (height > t - b) rect = tallerFor(item, rect, height + pad * 2)
 		return { ops: `q ${state(false)}${background(rect)}${textOps(font, 'F0', lines, size, item.color, rect, item.align ?? 'left', pad)} Q`, bounds: rect, states, fonts, images }
 	}
 
@@ -968,7 +973,7 @@ const commentSize = 8
 export function commentWords(item: ExportItem & { kind: 'comment' }, font: PDFFont): { lines: string[]; box: UserRect; isWhole: boolean } {
 	const thread = [item.text, ...(item.replies ?? []).map((r) => `> ${r.text}`)].join('\n')
 	const isWhole = canShow(font, thread)
-	const lines = wrapText(isWhole ? thread : thread.replace(/[^\x20-\x7e\n]/g, '?'), font, commentSize, 170, true)
+	const lines = wrapText(isWhole ? thread : thread.replace(/[^\x20-\x7e\n]/g, '?'), font, commentSize, 170)
 	const { x, y } = item.at
 	return { lines, box: [x + 22, y - 6 - lines.length * commentSize * 1.2, x + 202, y], isWhole }
 }

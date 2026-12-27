@@ -18,7 +18,7 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream, type PDF
 import { grown } from '../core/drawn-shapes'
 import { mappedRect, pieceMatrix, placedPieces, redactedInSource } from '../core/pieces'
 import type { Annotation, PageNumber, RedactionAnnotation, UserRect } from '../core/types'
-import { appearanceOf, canShow, commentWords, drawsPart, grownTo, loadFont, tallestPicture, turned, viewLineHeight, wrapText, type DrawContext, type ExportItem } from './annotations'
+import { appearanceOf, canShow, commentWords, drawsPart, grownTo, loadFont, tallerFor, tallestPicture, turned, viewLineHeight, wrapText, type DrawContext, type ExportItem } from './annotations'
 import { boxOf, contains, identity, pageContentBytes, safeDecode, walkContent, type ContentEvent } from './content'
 import { labelId } from './drawing-items'
 import { meets } from './redact-check'
@@ -63,13 +63,12 @@ const outlineBoxes = (event: ContentEvent & { kind: 'path' }): UserRect[] => eve
 /**
  * Where a text's words may be, upright: its box, and as far past it as its lines go, in the copy or in the view, which sets
  * them in another font.
- * @param centred - a shape's label: its lines go past its box above as well as below
  */
-function textReach(item: ExportItem & { kind: 'text' }, font: PDFFont, centred: boolean): UserRect {
+function textReach(item: ExportItem & { kind: 'text' }, font: PDFFont): UserRect {
 	const { fontSize: size, rect } = item
 	const [l, b, r, t] = rect
 	// (Its first line's type is a little taller than the room it's given.)
-	const top = t + Math.max(0, size / 4 - 2)
+	const over = Math.max(0, size / 4 - 2)
 	// (Another font's letters are a little wider or narrower.)
 	const room = (r - l - 4) * 0.9
 	const known = canShow(font, item.text)
@@ -79,23 +78,20 @@ function textReach(item: ExportItem & { kind: 'text' }, font: PDFFont, centred: 
 	const heightOf = (count: number) => Math.max(count * size * viewLineHeight, font.heightAtSize(size) + (count - 1) * size * 1.2 + 4)
 	if (item.unwrapped) {
 		const [left, bottom, right] = grownTo(rect, widest(written) * 1.1 + 4, heightOf(written.length))
-		return [left, bottom, right, top]
+		return [left, bottom, right, t + over]
 	}
-	/** Its lines in the copy. (Not always the fewer: `wrapText` leaves some words of a label whole.) */
-	const lines = known ? wrapText(item.text, font, size, r - l - 4, !centred) : []
-	const height = known ? heightOf(Math.max(lines.length, wrapText(item.text, font, size, room, !centred).length)) : tallestPicture(item, room)
-	// (A letter wider than its box, or such a word, goes past it: on the right, the left or both, as it's aligned.)
-	const past = known ? Math.max(0, widest(lines) + 4 - (r - l)) : 0
-	const reach: UserRect = [l - past, Math.min(b, t - height), r + past, top]
-	const middle = (b + t) / 2
-	return centred ? [reach[0], Math.min(reach[1], middle - height / 2), reach[2], Math.max(top, middle + height / 2)] : reach
+	const height = known ? heightOf(wrapText(item.text, font, size, room).length) : tallestPicture(item, room)
+	// (A letter wider than its box goes past it: on the right, the left or both, as it's aligned.)
+	const past = known ? Math.max(0, widest(wrapText(item.text, font, size, r - l - 4)) + 4 - (r - l)) : 0
+	const [, bottom, , top] = tallerFor(item, rect, Math.max(t - b, height))
+	return [l - past, bottom, r + past, top + over]
 }
 
 /** What draws an item only to see where it's drawn: nothing of it is embedded anywhere. */
 const drawnNowhere = (font: PDFFont): DrawContext => ({ font, images: async () => ({}) as PDFImage, picture: async () => undefined, piece: () => null, onText: () => {} })
 
 /** Where an item is, in the view and in the copy: boxes with anything of it in them, and those of its lines and fills. */
-async function reachOf(item: Exclude<ExportItem, { kind: 'field' | 'bookmark' }>, font: PDFFont, flatten: boolean, isLabel: boolean): Promise<{ boxes: UserRect[]; painted: UserRect[] }> {
+async function reachOf(item: Exclude<ExportItem, { kind: 'field' | 'bookmark' }>, font: PDFFont, flatten: boolean): Promise<{ boxes: UserRect[]; painted: UserRect[] }> {
 	/**
 	 * The box, and where it is turned as the item is seen: around its own middle. The view grows a box to the right and
 	 * down as the page is shown, which is any of four ways here, where the page's own turn isn't known.
@@ -109,7 +105,7 @@ async function reachOf(item: Exclude<ExportItem, { kind: 'field' | 'bookmark' }>
 		const ways = [[dx, dy], [-dy, dx], [-dx, -dy], [dy, -dx]].map(([x, y]): UserRect => [middle.x + x - (r - l) / 2, middle.y + y - (t - b) / 2, middle.x + x + (r - l) / 2, middle.y + y + (t - b) / 2])
 		return [box, ...ways.map((way) => boxOf(turned(way, angle)))]
 	}
-	if (item.kind === 'text') return { boxes: seen(textReach(item, font, isLabel)), painted: [] }
+	if (item.kind === 'text') return { boxes: seen(textReach(item, font)), painted: [] }
 	if (item.kind === 'image') return { boxes: seen(item.rect), painted: [] }
 
 	const appearance = await appearanceOf(item, drawnNowhere(font))
@@ -153,7 +149,7 @@ export async function itemsUnder(items: readonly ExportItem[], places: readonly 
 			continue
 		}
 		const shape = shapeOf.get(item.id)
-		const { boxes, painted } = await reachOf(item, font, mode === 'flatten', shape !== undefined)
+		const { boxes, painted } = await reachOf(item, font, mode === 'flatten')
 		if (!marks.some((mark) => boxes.some((box) => meets(box, mark)) || painted.some((box) => crosses(box, mark)))) continue
 		under.add(shape ?? item.id)
 	}
