@@ -48,8 +48,8 @@ export interface CalendarEntry {
 	/** What its view's Style rules do to it (@oxidian/calendar views/style-rules.ts): icons and text before its title, a colour. */
 	style?: EntryStyle | null
 	/**
-	 * The reminders its view's reminder rules give it (@oxidian/calendar views/reminder-rules.ts), rung while Obsidian runs, and by the phone app for the calendar it shows
-	 * in addition to the note's own; absent or empty for none.
+	 * The reminders its view's reminder rules give it (@oxidian/calendar views/reminder-rules.ts), in addition to the note's own;
+	 * absent or empty for none. Obsidian rings them while it runs, the phone app those of the calendar it shows.
 	 */
 	ruleReminders?: Reminder[]
 	/** The calendar it was brought in from ("Birthdays"), when a view shows another calendar's entries (views/include.ts). */
