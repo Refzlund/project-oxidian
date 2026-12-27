@@ -545,7 +545,7 @@ export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<
 
 	if (item.kind === 'image') {
 		images.Img = await ctx.images(item.bytes)
-		// (A PDF doesn't read how a JPEG says it's turned, as the view does.)
+		// (A PDF doesn't read how a picture says it's turned, as the view does.)
 		const upright = uprightMatrix(item.bytes)
 		const [l, b, r, t] = item.rect
 		return { ops: `q ${state(false)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm ${upright ? `${upright.map(num).join(' ')} cm ` : ''}/Img Do Q`, bounds: item.rect, states, fonts, images }

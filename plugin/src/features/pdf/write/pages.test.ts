@@ -6,7 +6,7 @@ import type { UserRect } from '../core/types'
 import { walkPage } from './content'
 import { PasswordChoiceError } from './encrypt'
 import { allShownText, allStrings, imagesIn, pageObjectsIn } from './file-contents-in-tests'
-import { exifSegment, quarters, segment, withSegments } from './jpeg-in-tests'
+import { chunk, exifData, exifSegment, quarters, quartersPng, segment, withSegments } from './jpeg-in-tests'
 import { readEncryption } from './load'
 import { addPageNumbers, addWatermark, choosePages, cropPages, displayFrame, mergePdfs, organisePages, planOrganise, organiseMap, planSplit, restoreCrops, roman, splitPdf } from './pages'
 import { fieldsOf, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
@@ -476,6 +476,29 @@ describe('watermarks', () => {
 				const pictures = (await PDFDocument.load(bytes)).context.enumerateIndirectObjects().flatMap(([, object]) => (object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype')) === PDFName.of('Image') ? [new Uint8Array(object.contents)] : []))
 				expect(pictures).toEqual([quarters])
 			}
+		}
+		await renderer.close()
+	})
+
+	test('a photo that is cut short, or a PNG, is turned as it says it is too', async () => {
+		const blank = await PDFDocument.create()
+		blank.addPage([100, 100])
+		const empty = await blank.save()
+		const renderer = testRenderer()
+		const jpeg = withSegments(quarters, exifSegment(6), segment(0xeb, 'JP'), segment(0xfe, 'A comment')).slice(0, -2)
+		for (const photo of [jpeg, quartersPng(chunk('eXIf', exifData([6])))]) {
+			const { bytes } = await addWatermark(empty, { image: { bytes: photo, width: 40 }, opacity: 1 })
+			const { width, data } = await renderer.renderPage(bytes, 1, 72)
+			const at = (x: number, y: number) => [0, 1, 2].map((c) => Math.round(data[(y * width + x) * (data.length / (width * 100)) + c] / 64) * 64)
+			// (40 × 80: blue and red above, yellow and green below.)
+			expect([at(35, 15), at(64, 15), at(35, 84), at(64, 84)]).toEqual([
+				[0, 0, 256],
+				[256, 0, 0],
+				[256, 256, 0],
+				[0, 192, 0]
+			])
+			const pictures = (await PDFDocument.load(bytes)).context.enumerateIndirectObjects().flatMap(([, object]) => (object instanceof PDFRawStream && object.dict.get(PDFName.of('Filter')) === PDFName.of('DCTDecode') ? [new Uint8Array(object.contents)] : []))
+			expect(pictures).toEqual(photo === jpeg ? [quarters.slice(0, -2)] : [])
 		}
 		await renderer.close()
 	})

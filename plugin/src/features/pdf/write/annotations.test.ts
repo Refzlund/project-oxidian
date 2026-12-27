@@ -11,7 +11,7 @@ import type { UserRect } from '../core/types'
 import { companionToExport, exportAnnotations, wrapText, type ExportItem, type ExportOptions } from './annotations'
 import { drawingItems, type DrawingItemDeps, type PlacedElement } from './drawing-items'
 import { contains, identity, safeDecode, walkContent, walkPage, type ContentEvent } from './content'
-import { exifSegment, quarters, segment, withSegments } from './jpeg-in-tests'
+import { chunk, exifData, exifSegment, jfifSegment, quarters, quartersPng, segment, withSegments } from './jpeg-in-tests'
 import { readEncryption } from './load'
 import { fieldsOf, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
 
@@ -687,6 +687,7 @@ describe('photos', () => {
 			for (const [i, expected] of seen.entries()) {
 				const { seen, around } = await inCopy(withSegments(quarters, exifSegment(i + 1)), mode)
 				expect({ orientation: i + 1, seen, around }).toEqual({ orientation: i + 1, seen: expected, around: 'white white white white' })
+				expect(await inCopy(quartersPng(chunk('eXIf', exifData([i + 1]))), mode)).toMatchObject({ seen: expected, around: 'white white white white' })
 			}
 		}
 	})
@@ -695,6 +696,16 @@ describe('photos', () => {
 		for (const mode of ['editable', 'flatten'] as const) {
 			const { pictures } = await inCopy(withSegments(quarters, exifSegment(1), segment(0xfe, 'A comment')), mode)
 			expect(pictures.map((bytes) => new Uint8Array(bytes))).toEqual([quarters])
+		}
+	})
+
+	test('so is one that is cut short, has small pictures in it, or more than one 0xff before a marker', async () => {
+		const more = withSegments(quarters, [0xff, 0xff], exifSegment(6), jfifSegment(2, 2), segment(0xe0, 'JFXX\0\x10small'), segment(0xe2, 'MPF\0'), [0xff], segment(0xfe, 'A comment'), [0xff])
+		const plain = withSegments(quarters, jfifSegment(0, 0))
+		for (const cut of [0, 2]) {
+			const { seen, pictures } = await inCopy(more.slice(0, more.length - cut), 'flatten')
+			expect(seen).toBe('blue red yellow green')
+			expect(pictures.map((bytes) => new Uint8Array(bytes))).toEqual([plain.slice(0, plain.length - cut)])
 		}
 	})
 })
