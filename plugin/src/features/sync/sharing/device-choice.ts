@@ -91,9 +91,11 @@ export function resultNotice(path: string, result: DeviceModeResult): string {
 	if (result.downloaded.length) parts.push(`downloaded ${count(result.downloaded.length, 'file')}`)
 	const open = result.kept.filter((k) => k.reason === 'open')
 	const unsent = result.kept.filter((k) => k.reason === 'unsent')
+	const locked = result.kept.filter((k) => k.reason === 'locked')
 	let text = parts.length ? `${path}: ${parts.join(', ')}.` : `${path}: nothing to change on this device.`
 	if (open.length) text += ` ${count(open.length, 'file')} open in an editor (${open.map((k) => k.path).slice(0, 3).join(', ')}) ${open.length === 1 ? 'leaves' : 'leave'} this device once closed.`
 	if (unsent.length) text += ` ${count(unsent.length, 'file')} with changes not sent yet ${unsent.length === 1 ? 'leaves' : 'leave'} once they're sent.`
+	if (locked.length) text += ` ${count(locked.length, 'file')} (${locked.map((k) => k.path).slice(0, 3).join(', ')}) can't be removed yet, maybe because another program has ${locked.length === 1 ? 'it' : 'them'} open, and ${locked.length === 1 ? 'goes' : 'go'} once that's possible.`
 	return text
 }
 

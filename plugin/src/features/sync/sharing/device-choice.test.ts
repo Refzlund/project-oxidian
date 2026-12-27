@@ -59,6 +59,9 @@ describe('words', () => {
 		expect(resultNotice('Archive', { removed: ['a', 'b'], kept: [{ path: 'Archive/open.md', reason: 'open' }], downloaded: [] })).toBe(
 			'Archive: removed 2 files from this device. 1 file open in an editor (Archive/open.md) leaves this device once closed.'
 		)
+		expect(resultNotice('Archive', { removed: ['a'], kept: [{ path: 'Archive/plan.png', reason: 'locked' }], downloaded: [] })).toBe(
+			"Archive: removed 1 file from this device. 1 file (Archive/plan.png) can't be removed yet, maybe because another program has it open, and goes once that's possible."
+		)
 		expect(resultNotice('Archive', { removed: [], kept: [], downloaded: ['x'] })).toBe('Archive: downloaded 1 file.')
 		expect(resultNotice('Notes', { removed: [], kept: [], downloaded: [] })).toBe('Notes: nothing to change on this device.')
 	})

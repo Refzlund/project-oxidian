@@ -36,7 +36,7 @@ import { forgetSettled } from './sent-before';
 import { Transfers } from './transfers';
 import { importSetupSeed } from './setup-seed';
 import { putEmpty, replaceNote, settleSwap, standInOf, swapped, type StandsFor, type Swap } from './swap';
-import { GIVES_WAY, recordKeys, trackedPaths, TreeStore, unchanged, type DeletedHere, type TreeRecord } from './tree';
+import { asItWent, GIVES_WAY, recordKeys, trackedPaths, TreeStore, unchanged, type DeletedHere, type TreeRecord } from './tree';
 import { HARDLY_MS, JustWritten, PLUGIN_MS, type MergeRecords } from './just-written';
 import { LatelyGone, type Explained } from './lately-gone';
 import { MarkedAgain } from './marked-again';
@@ -67,10 +67,19 @@ const DEVICE_MODES = 'device-modes';
  * Forgotten before the next scan, and fetched.
  */
 const TAKE_BACK = 'device-take-back';
-/** Store keys: files still to leave this device (ids), parts still to download again, removals under way (paths). */
+/**
+ * Store key: files still to leave this device (ids), as their folder was chosen "Not on this device".
+ * → KEY: one of them that is missing went as was chosen, whoever took it away, and is only forgotten here (`notChosen`). So the list is kept
+ *   before the choice itself is, and one that was deleted before the choice isn't on it. And a file's record goes after the file: whatever ends that
+ *   on the way, or fails in it, the file is still known, and still on this list.
+ */
 const TO_REMOVE = 'device-to-remove';
+/** Store key: parts still to download again. */
 const TO_FETCH = 'device-to-fetch';
+/** Store key: the files (paths) that a version before this one was removing by choice as it ended. It took their records out first. */
 const REMOVING = 'device-removing';
+/** A file that the disk doesn't let go of is tried again at the next pass, then after a minute, two, four and so on, and at last once in so long. */
+const LOCKED_LONGEST_MS = 60 * 60_000;
 /** Store keys: when each file was last used here (file id → ms), placeholders to download, notes whose frontmatter changed. */
 const USED = 'device-used';
 const TO_DOWNLOAD = 'device-to-download';
@@ -143,6 +152,9 @@ const KEPT_GONE = 20;
 const NAMES_LEFT = 'names-left';
 /** Store key: the files (ids) that came here while a wave of missing ones went on that wasn't over as Obsidian ended (`SyncEngine.cameSince`). */
 const CAME_SINCE = 'came-since-gone';
+/** Why a file chosen "Not on this device" is still here: open in an editor, something in it isn't sent yet, or the disk doesn't let go of it (`locked`). */
+type StaysFor = 'open' | 'unsent' | 'locked';
+
 /** The first server with notes' frontmatter for placeholders. Older ones: notes are kept whole, only other files go on demand. */
 const NOTE_HEADS_SERVER = '0.1.29';
 /**
@@ -301,7 +313,7 @@ interface WaitingGone {
 	by: DeletedBy | null;
 	/** When it was found missing. */
 	since: number;
-	/** What it waits for by itself, as it only passed here (`SyncEngine.isPassing`). Else that is the wave of all that went the same way. */
+	/** What it waits for by itself, as it only passed here (`SyncEngine.isPassing`) or was to leave this device. Else that is the wave of all that went the same way. */
 	passing?: Wave;
 }
 
@@ -427,8 +439,8 @@ const SAVED_ANEW_MS = 2_000;
 export interface DeviceModeResult {
 	/** Files removed from this device (they stay on the server and on other devices). */
 	removed: string[];
-	/** Files left here, and why: open in an editor, or changes not yet sent. */
-	kept: { path: string; reason: 'open' | 'unsent' }[];
+	/** Files left here, and why. */
+	kept: { path: string; reason: StaysFor }[];
 	/** Files downloaded because this device keeps them again. */
 	downloaded: string[];
 }
@@ -999,6 +1011,8 @@ export class SyncEngine {
 			await this.madeHere.load();
 			this.owedNow = await this.folderMoves();
 			this.leftWithGit.clear();
+			this.halfForgotten.clear();
+			this.locked.clear();
 			for (const key of await this.ports.store.keys(LEFT_WITH_GIT)) {
 				const left = (await this.ports.store.get<StoredLeft>(key))!;
 				this.leftWithGit.set(key.slice(LEFT_WITH_GIT.length), { size: -1, mtime: 0, standIn: false, repo: '', ...left });
@@ -1023,6 +1037,8 @@ export class SyncEngine {
 			this.heldDeletes = new Set((await this.ports.store.get<string[]>(HELD_DELETES)) ?? []);
 			for (const fileId of await this.listed(TAKE_BACK)) this.takingBack.add(fileId);
 			for (const fileId of (await this.ports.store.get<string[]>(MOVED_OUT)) ?? []) this.movedOut.add(fileId);
+			this.modes = (await this.ports.store.get<DeviceModeSetting[]>(DEVICE_MODES)) ?? [];
+			this.toLeave = new Set(await this.listed(TO_REMOVE));
 			const gone = (await this.ports.store.get<KeptGone[]>(TOLD_GONE)) ?? [];
 			this.goneKept = JSON.stringify(gone);
 			const names = (await this.ports.store.get<string[]>(NAMES_LEFT)) ?? [];
@@ -1040,7 +1056,6 @@ export class SyncEngine {
 				await this.ports.fs.list();
 				this.ctx.gitRepos = this.ports.fs.gitRepos();
 			}
-			this.modes = (await this.ports.store.get<DeviceModeSetting[]>(DEVICE_MODES)) ?? [];
 			this.standInsFrom = new Map((await this.placeholderMoves()).map((m) => [m.fileId, m.from]));
 			await this.movesUnheard();
 			this.quietDays = (await this.ports.store.get<number>(DEMAND_DAYS)) ?? LIMITS.demandDays;
@@ -2269,6 +2284,7 @@ export class SyncEngine {
 		if (rec) {
 			this.judged.delete(rec.fileId);
 			this.goneLately.delete(rec.fileId);
+			this.locked.delete(rec.fileId);
 			this.byAnother.cameBack(rec.fileId);
 			this.ctx.mayBe.writes(rec);
 			// (What is typed in a note that is open live goes its own way, and `mayTakeIn` asks about anything else.)
@@ -2836,8 +2852,12 @@ export class SyncEngine {
 		// (Met again by a scan, it waits for no longer. Told of again, it was there meanwhile.)
 		const met = this.toldGone.get(rec.fileId);
 		const isMet = !!met && since !== undefined;
-		const ownWave = () => new Wave(() => this.clock(), () => ANOTHER_QUIET_MS, () => this.enqueue(() => this.judgeGone()));
-		const passing = by === 'another' ? (met?.passing ?? (this.isPassing(rec) ? ownWave() : undefined)) : undefined;
+		// (Nobody hears of one that was to leave this device, whoever deleted it: it's counted with no others, and it can wait. Those that went one after
+		// another are seen to at once, though: the whole disk is listed for that.)
+		const isLeaving = this.isToLeave(rec);
+		const ownWave = () => new Wave(() => this.clock(), () => ANOTHER_QUIET_MS, () => (isLeaving ? this.countSoon() : this.enqueue(() => this.judgeGone())));
+		const isAlone = isLeaving || (by === 'another' && (!!met?.passing || this.isPassing(rec)));
+		const passing = isAlone ? (met?.passing ?? ownWave()) : undefined;
 		const [wave, other] = by === 'another' ? [this.byAnother, this.byHere] : [this.byHere, this.byAnother];
 		if (!passing) met?.passing?.halt();
 		this.toldGone.set(rec.fileId, { at, by, since: isMet ? met.since : now, passing });
@@ -2846,7 +2866,12 @@ export class SyncEngine {
 		if (!isMet || !(passing ?? wave).files.has(rec.fileId)) (passing ?? wave).went(rec.fileId, since);
 		if (this.keptGone < KEPT_GONE) void this.keepTold();
 		this.waitsNoLonger();
+		this.countSoon();
+	}
 
+	/** Has the missing files counted once a moment has passed in which nothing more is found missing. */
+	private countSoon(): void {
+		const now = this.clock().now();
 		if (!this.goneTimer) this.goneSince = now;
 		this.goneTimer?.();
 		this.goneTimer = this.clock().after(Math.max(0, Math.min(GONE_QUIET_MS, this.goneSince + GONE_LONGEST_MS - now)), () => {
@@ -3078,15 +3103,16 @@ export class SyncEngine {
 
 		const movedAnew = await this.movedAnew(told);
 		const mayGo = (fileId: string, file: WaitingGone) => {
-			const { by } = file;
+			const { by, passing } = file;
 			if (displaced?.has(fileId) || (!this.goneTimer && movedAnew.has(fileId))) return true;
-			if (last) return by === null ? this.byHere.files.size < MANY_GO : by !== 'another';
+			if (last) return !passing && (by === null ? this.byHere.files.size < MANY_GO : by !== 'another');
 			// → KEY: what counts is how long this one is gone, not how old its wave is, nor that others were met just now: with a program that never rests,
 			//   those would be there each time.
 			return !this.waveOf(file).waitsFor(fileId) || this.hasWaitedLongest(file);
 		};
 		const go: string[] = [];
 		const few: TreeRecord[] = [];
+		const toLeave: TreeRecord[] = [];
 		const back: Pick<Entry, 'path' | 'size'>[] = [];
 		const nameOfOther = new Map([...this.nameWaits].map(([path, fileId]) => [fileId, path]));
 		for (const [fileId, waiting] of [...this.toldGone].filter(([id]) => told.has(id))) {
@@ -3107,13 +3133,14 @@ export class SyncEngine {
 					continue;
 				}
 				// (Changed elsewhere meanwhile, it comes back with that.)
-				if (by === 'another' && !last && this.retryRemote.has(fileId)) {
+				if (by === 'another' && !last && this.retryRemote.has(fileId) && !this.isToLeave(rec)) {
 					this.waveOf(waiting).isSettled(fileId);
 					this.waitsNoMore(fileId);
 					continue;
 				}
 				this.judged.set(fileId, by);
 				if (!passing) few.push(rec);
+				if (this.isToLeave(rec)) toLeave.push(rec);
 			}
 			// (There again, and gone once more while the disk was asked: that is counted by itself.)
 			if (this.toldGone.get(fileId) !== waiting) continue;
@@ -3131,6 +3158,8 @@ export class SyncEngine {
 			const had = new Set(go);
 			for (const path of this.nameWaits.keys()) if (!had.has(path)) go.push(path);
 		}
+		// (Together: for each by itself, the whole disk would be listed.)
+		await this.notChosen(toLeave);
 		this.countLately(few.filter((rec) => !moved.has(rec.fileId)));
 		for (const wave of [this.byHere, this.byAnother]) {
 			// (Not one that ended just now, whose files were still waiting above. Those that went again since wait on: the next one begins with them.)
@@ -4319,6 +4348,7 @@ export class SyncEngine {
 	 *   about it, or it's there again. Else the file as the vault keeps it, as it changed elsewhere or (`refused`) isn't theirs to delete.
 	 */
 	private async deleteLeft(rec: TreeRecord, isTaken: boolean, written?: () => Promise<ReadonlySet<string>>): Promise<'gone' | 'waits' | { file: FileMeta; refused: boolean }> {
+		if (!this.deletesGoing.has(rec.path) && !(await this.notChosen([rec])).length) return this.recordOf(rec.fileId) ? 'waits' : 'gone';
 		if (!(this.deletesGoing.has(rec.path) || this.isCounted(rec)) || !mayDelete(this.ctx, rec.path)) return 'waits';
 		let base = rec.placeholder?.version ?? rec.version;
 		const { place } = rec.deletedHere!;
@@ -5433,9 +5463,9 @@ export class SyncEngine {
 		return !!rec && !this.ports.deleteBrake && this.takingBack.has(rec.fileId) && this.keepApart([rec]);
 	}
 
-	/** The files that say whether the vault, or a folder of it, was emptied: all that aren't there anyway, or all there are. */
+	/** The files that say whether the vault, or a folder of it, was emptied: all that aren't there anyway, or all there are. (Not one that was to leave.) */
 	private filesHad(): TreeRecord[] {
-		const kept = this.keptRecords();
+		const kept = this.keptRecords().filter((r) => !this.isToLeave(r));
 		const own = kept.filter((r) => !staysBehind(r.path));
 		return own.length ? own : kept;
 	}
@@ -6449,23 +6479,61 @@ export class SyncEngine {
 		return downloaded;
 	}
 
-	/** Does all of a choice but fetching what has to come down for it, which is written down. */
+	/**
+	 * Does all of a choice but fetching what has to come down for it, which is written down.
+	 * → KEY: what has to come or go is listed before the choice itself is kept. Obsidian ended in between, it's as if it was never made; ended after
+	 *   that, the next start carries it out. (Stand-ins that were to be kept whole may have come down by then: that is all there is of it.)
+	 */
 	private async chooseMode(path: string, mode: DeviceMode | null, without: readonly string[] = []): Promise<ChosenMode> {
 		// '' is the whole vault (see `DeviceModeSetting`). Only an agent's machine chooses for it: Obsidian's root folder is `/`, and a
 		// person choosing "Not on this device" there would empty their vault.
 		const folder = path.replace(/\/+$/, '');
 		if (!folder && !this.api.forAgent) throw new Error('Choose a file or folder, not the whole vault.');
 		const before = this.modes;
-		this.modes = without.reduce((modes, inside) => withMode(modes, inside, 'skip'), withMode(this.modes, folder, mode));
-		await this.ports.store.set(DEVICE_MODES, this.modes);
-		// (A person chose: what the disk refused before is tried at once.)
-		this.standInsKept.clear();
+		const after = without.reduce((modes, inside) => withMode(modes, inside, 'skip'), withMode(before, folder, mode));
 		const result: DeviceModeResult = { removed: [], kept: [], downloaded: [] };
 
+		// To stay after all: what was taken away of it by now went by the choice before this one, and comes again.
+		const stays = this.tree.all().filter((r) => this.toLeave.has(r.fileId) && within(r.path, folder) && modeFor(r.path, after) !== 'skip');
+		const others = new Set(stays.length ? await this.notChosen(stays, await this.listDisk()) : []);
+		// (Known still: something typed in it isn't sent yet, which it's put back with. Or it's missing since a moment ago.)
+		const typed = stays.filter((r) => !others.has(r) && this.recordOf(r.fileId));
+		if (typed.length) await this.listToComeAgain(typed.map((r) => r.fileId));
+
 		// Newly skipped: this device's copies there go. Any left (open, unsent, locked) are retried on each pass.
-		const leaving = this.tree.all().filter((r) => within(r.path, folder) && modeFor(r.path, this.modes) === 'skip' && modeFor(r.path, before) !== 'skip');
+		const leaving = this.tree.all().filter((r) => within(r.path, folder) && modeFor(r.path, after) === 'skip' && modeFor(r.path, before) !== 'skip');
+		// Now on demand: files kept here start their quiet period now, rather than going at once.
+		const starting = this.tree.all().filter((r) => within(r.path, folder) && !r.placeholder && modeFor(r.path, after) === 'demand' && modeFor(r.path, before) !== 'demand');
+		// Placeholders now kept: downloaded, now or on a later pass.
+		const wanted = this.tree.all().filter((r) => r.placeholder && within(r.path, folder) && modeFor(r.path, after) === 'keep');
+		// Newly kept: what's there on the server comes down, now or on a later pass. (Where nothing is kept now either, nothing comes: no
+		// list is asked for.)
+		const keeps = modeFor(folder, after) !== 'skip' || after.some((m) => m.mode !== 'skip' && within(m.path, folder));
+		const kept = keeps && before.some((m) => m.mode === 'skip' && (within(m.path, folder) || within(folder, m.path)));
+
+		// (Not one that she deleted before this: that was for everyone, and goes on as it was.)
+		const go: string[] = [];
+		for (const r of leaving) if (!this.tree.leftFile(r.fileId) && !(this.isTold(r) && (await this.isGone(this.placeOf(r))))) go.push(r.fileId);
+		if (go.length) await this.setToLeave([...this.toLeave, ...go], true);
+		if (starting.length)
+			await this.usingUsed(async () => {
+				const used = await this.usedTimes();
+				for (const r of starting) used[r.fileId] = this.clock().now();
+				await this.ports.store.set(USED, used);
+			});
+		if (wanted.length) await this.ports.store.set(TO_DOWNLOAD, [...new Set([...(await this.listed(TO_DOWNLOAD)), ...wanted.map((r) => r.fileId)])], true);
+		if (kept) await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), folder])], true);
+		await this.ports.store.set(DEVICE_MODES, after, true);
+		this.modes = after;
+		// (Only now, as until here they were to leave. Deleted from here on, one of them is deleted for everyone.)
+		if (stays.length) await this.setToLeave([...this.toLeave].filter((fileId) => !stays.some((r) => r.fileId === fileId)));
+		// What another program had open is tried at once by a new choice.
+		this.locked.clear();
+		this.standInsKept.clear();
+		// Kept anew: its files may have gone from here since only those in repositories were missing.
+		if (kept) this.onlyGits = null;
+
 		if (leaving.length) {
-			await this.ports.store.set(TO_REMOVE, [...new Set([...(await this.toRemove()), ...leaving.map((r) => r.fileId)])]);
 			const done = await this.removePending();
 			for (const r of leaving) {
 				const why = done.get(r.fileId);
@@ -6474,43 +6542,30 @@ export class SyncEngine {
 			}
 			if (result.removed.length) await this.ports.fs.removeEmptyFolders?.(folder);
 		}
+		if (wanted.length) result.downloaded.push(...(await this.downloadPending()));
 
-		// Now on demand: files kept here start their quiet period now, rather than going at once.
-		const starting = this.tree.all().filter((r) => within(r.path, folder) && !r.placeholder && modeFor(r.path, this.modes) === 'demand' && modeFor(r.path, before) !== 'demand');
-		if (starting.length)
-			await this.usingUsed(async () => {
-				const used = await this.usedTimes();
-				for (const r of starting) used[r.fileId] = this.clock().now();
-				await this.ports.store.set(USED, used);
-			});
-
-		// Placeholders now kept: downloaded, now or on a later pass.
-		const wanted = this.tree.all().filter((r) => r.placeholder && within(r.path, folder) && modeFor(r.path, this.modes) === 'keep');
-		if (wanted.length) {
-			await this.ports.store.set(TO_DOWNLOAD, [...new Set([...(await this.listed(TO_DOWNLOAD)), ...wanted.map((r) => r.fileId)])]);
-			result.downloaded.push(...(await this.downloadPending()));
-		}
-
-		// Newly kept: what's there on the server comes down, now or on a later pass. On an agent's machine, kept already, so does
-		// what it deleted here and now asks for again.
+		// On an agent's machine, what it deleted in a folder that is kept already comes down again too, as it asks for it.
 		const back = mode === 'keep' && this.ports.deleteBrake ? await this.missingIn(folder) : [];
 		if (back.length) await this.addListed(TAKE_BACK, back.map((r) => r.fileId));
 		// Asked for from here on, also when a later path of the same step fails and only the next pass has it back (`takeBack`).
 		for (const r of back) this.takingBack.add(r.fileId);
-		// (Where nothing is kept now either, nothing comes: no list is asked for.)
-		const keeps = modeFor(folder, this.modes) !== 'skip' || this.modes.some((m) => m.mode !== 'skip' && within(m.path, folder));
-		const kept = keeps && before.some((m) => m.mode === 'skip' && (within(m.path, folder) || within(folder, m.path)));
-		if (kept) {
-			await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), folder])]);
-			// Kept anew: its files may have gone from here since only those in repositories were missing.
-			this.onlyGits = null;
-		}
 		const listed = !!this.ports.deleteBrake && (await this.toFetch()).length > 0;
 		return { folder, mode, result, comes: kept || back.length > 0 || listed };
 	}
 
-	private async toRemove(): Promise<string[]> {
-		return (await this.ports.store.get<string[]>(TO_REMOVE)) ?? [];
+	/** What `TO_REMOVE` holds: it's asked of each file that is found missing. */
+	private toLeave: ReadonlySet<string> = new Set();
+
+	/** Keeps the list of them (ids) from here on. @param sure - only once it's through to the disk */
+	private async setToLeave(fileIds: readonly string[], sure = false): Promise<void> {
+		const next = new Set(fileIds);
+		await this.ports.store.set(TO_REMOVE, [...next], sure);
+		this.toLeave = next;
+	}
+
+	/** Whether a file, be it missing by now, was to leave this device by the choice that its folder still has. */
+	private isToLeave(rec: TreeRecord): boolean {
+		return this.toLeave.has(rec.fileId) && modeFor(asItWent(rec).path, this.modes) === 'skip';
 	}
 
 	private async toFetch(): Promise<string[]> {
@@ -6521,28 +6576,84 @@ export class SyncEngine {
 	 * Removes the files waiting to leave this device (chosen "Not on this device" but still here), as far as it
 	 * can. Returns each file id tried: null when removed or no longer here, else why it stays for now.
 	 * A file kept by choice since (its part set back to keep) is dropped from the list instead.
+	 * → KEY: one that is missing stays on it until the disk was looked at as a whole: it may have been moved, which goes to everyone.
 	 */
-	private async removePending(): Promise<Map<string, 'open' | 'unsent' | null>> {
-		const done = new Map<string, 'open' | 'unsent' | null>();
+	private async removePending(): Promise<Map<string, StaysFor | null>> {
+		const done = new Map<string, StaysFor | null>();
 		const left: string[] = [];
-		for (const fileId of await this.toRemove()) {
-			const rec = this.tree.byFile(fileId);
-			if (!rec || modeFor(rec.path, this.modes) !== 'skip') {
+		const listed = [...this.toLeave];
+		for (const fileId of listed) {
+			const rec = this.recordOf(fileId);
+			if (!rec || modeFor(asItWent(rec).path, this.modes) !== 'skip') {
 				done.set(fileId, null);
+				if (!rec && this.halfForgotten.has(fileId)) left.push(fileId);
 				continue;
 			}
-			let why: 'open' | 'unsent' | null;
-			try {
-				why = await this.removeByChoice(rec.path);
-			} catch {
-				// A file that can't be removed right now (locked by another program): tried again on the next pass.
-				why = 'unsent';
+			let why: StaysFor | 'missing' | null;
+			if (this.isTriedLater(fileId)) why = 'locked';
+			else {
+				try {
+					why = this.tree.leftFile(fileId) ? 'missing' : await this.removeByChoice(rec.path);
+				} catch {
+					// RECOVER: one that can't be sent or read right now is tried again on the next pass.
+					why = 'unsent';
+				}
+				const tried = this.locked.get(fileId);
+				const waits = tried ? Math.min(Math.max(60_000, 2 * tried.waits), LOCKED_LONGEST_MS) : 0;
+				if (why === 'locked') this.locked.set(fileId, { at: this.clock().now(), waits });
+				else this.locked.delete(fileId);
 			}
-			done.set(fileId, why);
+			done.set(fileId, why === 'missing' ? null : why);
 			if (why) left.push(fileId);
+			if (why === 'missing' && !this.passing) this.queuePass();
 		}
-		await this.ports.store.set(TO_REMOVE, left);
+		if (left.length < listed.length) await this.setToLeave(left);
 		return done;
+	}
+
+	/** Files to leave this device (ids) that the disk didn't let go of: when each was tried last, and how long it waits from then on (`LOCKED_LONGEST_MS`). */
+	private readonly locked = new Map<string, { at: number; waits: number }>();
+
+	/** Whether one of them isn't to be tried yet. (By how far the clock is from then either way: it may be set back.) */
+	private isTriedLater(fileId: string): boolean {
+		const tried = this.locked.get(fileId);
+		return !!tried && Math.abs(this.clock().now() - tried.at) < tried.waits;
+	}
+
+	/**
+	 * @description Of missing files, forgets those that were to leave this device (`TO_REMOVE`): that they are gone is what was chosen, be it that a
+	 *   program had one open then and it was deleted by hand since. Nobody else's go, and nobody is asked about them.
+	 * → KEY: not one that is somewhere else in the vault now: moved by hand, it goes on there for everyone, as any other does.
+	 * → KEY: only once it had the time that any missing file has (`isCounted`). The program that has it open may save it by deleting it and writing it
+	 *   anew: forgotten in between, that is a new file, which goes to everyone as a copy beside the old one, and stays here for good.
+	 * → NOTE: a note with something typed in it that isn't sent yet stays known until it is, and isn't deleted either.
+	 * @param entries - the whole disk, just listed; none: it's listed here, if there is any such file
+	 * @returns the others. Of those that aren't among them there is nothing to tell, now or later
+	 */
+	private async notChosen(missing: readonly TreeRecord[], entries?: readonly Entry[]): Promise<TreeRecord[]> {
+		const isLeft = (rec: TreeRecord) => !!this.tree.leftFile(rec.fileId);
+		const chosen = new Set<TreeRecord>();
+		for (const rec of missing.filter((r) => this.isToLeave(r))) if (isLeft(rec) ? !(await this.isItself(rec, asItWent(rec).path)) : await this.isGone(this.placeOf(rec))) chosen.add(rec);
+		// (For those that have their time still, the disk needn't be listed.)
+		const gone = [...chosen].filter((rec) => entries || this.isCounted(rec));
+		if (gone.length) {
+			const disk = this.api.forAgent ? [] : (entries ?? (await this.listDisk()));
+			const at = this.places();
+			const placeOf = (rec: TreeRecord) => (isLeft(rec) ? asItWent(rec).path : at(rec));
+			// (On an agent's machine a move was found, and sent, before anything counts as missing.)
+			const moved = this.api.forAgent ? new Set<string>() : (await this.elsewhereFor(gone, disk, placeOf)).sure;
+			for (const rec of gone) if (moved.has(placeOf(rec))) chosen.delete(rec);
+		}
+		const forgotten = new Set<string>();
+		for (const rec of chosen) {
+			if (!this.isCounted(rec) || (rec.kind === 'note' && this.notes.unsent(rec.fileId))) continue;
+			// (Whose it was still counts for a new file that may be made from it.)
+			if (!this.api.forAgent) await this.ctx.mayBe.more([rec]);
+			await this.forget(rec);
+			forgotten.add(rec.fileId);
+		}
+		if (forgotten.size) await this.setToLeave([...this.toLeave].filter((fileId) => !forgotten.has(fileId)));
+		return missing.filter((rec) => !chosen.has(rec));
 	}
 
 	/**
@@ -6746,6 +6857,18 @@ export class SyncEngine {
 	/** Forgets a synced file here, without a word to anyone: the vault keeps it. */
 	private async forget(rec: TreeRecord, why: 'hidden' | 'deleted' = 'hidden'): Promise<void> {
 		if (this.gone && (await this.isGone(rec.path))) await this.gone.comesBack([rec]);
+		await this.dropRecord(rec, why);
+	}
+
+	/**
+	 * Files (ids) that the store refused to forget, or that are being forgotten now. At the next start it may know them again: until then one that was
+	 * to leave this device stays on the list that says so (`TO_REMOVE`), or it would be a file that is missing, and be deleted for everyone.
+	 */
+	private readonly halfForgotten = new Set<string>();
+
+	/** Takes out all that is known of a synced file here. */
+	private async dropRecord(rec: TreeRecord, why: 'hidden' | 'deleted' = 'hidden'): Promise<void> {
+		this.halfForgotten.add(rec.fileId);
 		const left = this.tree.leftFile(rec.fileId);
 		if (left) {
 			await this.tree.forgetLeft(rec.fileId);
@@ -6757,15 +6880,17 @@ export class SyncEngine {
 		await this.notes.drop(rec.fileId, why);
 		await this.ports.store.delete(`text:${rec.fileId}`);
 		await this.ports.store.delete(`base:${rec.fileId}`);
+		this.halfForgotten.delete(rec.fileId);
 	}
 
 	/**
 	 * Removes this device's copy of a synced file by the person's choice. Any change waiting goes up first; the
-	 * file only goes when the disk then matches what the server has. Returns why it stayed, or null when removed.
-	 * → The record goes before the file (with a note in the store while it happens): killed in between, the file
-	 *   is found again as an untracked file and removed on the next start, never read as a deletion.
+	 * file only goes when the disk then matches what the server has. Returns why it stayed, or null when removed. 'missing': there is
+	 * nothing to remove, and why that is so is still to be seen (`notChosen`).
+	 * → KEY: the file goes before its record. Ended in between, it's a missing one of those that were to leave (`TO_REMOVE`), and is only
+	 *   forgotten. The other way round, it would be found as a file nobody knows.
 	 */
-	private async removeByChoice(path: string): Promise<'open' | 'unsent' | null> {
+	private async removeByChoice(path: string): Promise<StaysFor | 'missing' | null> {
 		let rec = this.tree.get(path);
 		if (!rec) return null;
 		if (await this.staysWithGit(path)) {
@@ -6777,6 +6902,7 @@ export class SyncEngine {
 		// → KEY: a file that's gone from an agent's folder is only forgotten here: `rm -rf` and then "not on this machine"
 		//   must never delete it in the vault, past the brake that counts deletes.
 		const forgotten = !before && !!this.ports.deleteBrake;
+		if (!before && !forgotten) return this.ctx.held.has(rec.fileId) ? 'open' : this.movedAway(path) ? 'unsent' : 'missing';
 		if (!forgotten && (!before || !unchanged(rec, before) || this.progressOf.failed.has(path))) await this.look(path);
 		// A note's edits travel through the live-note layer, a moment after `look`: wait for them to be sent, or a
 		// change made just before the switch would be dropped with the note.
@@ -6788,30 +6914,31 @@ export class SyncEngine {
 		if (rec.kind === 'note' && (this.notes.unsent(rec.fileId) || this.refusing.has(rec.fileId))) return 'unsent';
 		if (this.progressOf.failed.has(path)) return 'unsent';
 		const stat = await this.ports.fs.stat(path);
+		if (!stat && !forgotten) return 'missing';
 		if (stat && this.owed.has(rec.fileId)) return 'unsent';
 		if (stat && !unchanged(rec, stat)) {
 			const same = rec.kind === 'note' ? (await textHash(await this.ports.fs.readText(path))) === rec.hash : await this.diskHashIs(path, rec.hash);
 			if (!same) return 'unsent';
 		}
-		await this.ports.store.set(REMOVING, [...((await this.ports.store.get<string[]>(REMOVING)) ?? []), path]);
-		// (Moved out of there before it was dropped, it's still that file.)
-		if (forgotten && this.gone) await this.gone.comesBack([rec]);
-		await this.tree.delete(path);
-		if (stat) await this.ports.fs.remove(path, false);
-		if (forgotten) {
-			this.ctx.refused.delete(path);
-			this.leaving.release(path);
+		try {
+			if (stat) await this.ports.fs.remove(path, false);
+			else {
+				// (Moved out of there before it was dropped, it's still that file.)
+				if (this.gone) await this.gone.comesBack([rec]);
+				this.ctx.refused.delete(path);
+				this.leaving.release(path);
+			}
+		} catch {
+			// RECOVER: another program has it open. It stays as it is, for a later pass.
+			return 'locked';
 		}
-		await this.notes.drop(rec.fileId, 'hidden');
-		await this.ports.store.delete(`text:${rec.fileId}`);
-		await this.ports.store.delete(`base:${rec.fileId}`);
-		await this.ports.store.set(REMOVING, ((await this.ports.store.get<string[]>(REMOVING)) ?? []).filter((p) => p !== path));
+		await this.dropRecord(rec);
 		return null;
 	}
 
 	/**
-	 * Finishes removals a kill interrupted: their records are gone, so the files left are this device's to drop. One that can't be
-	 * looked at now waits for the next start, and doesn't keep sync from starting.
+	 * Finishes the removals that a version before this one left behind (`REMOVING`): their records are gone, so the files left are this device's
+	 * to drop. One that can't be looked at now waits for the next start, and doesn't keep sync from starting.
 	 */
 	private async finishRemoving(): Promise<void> {
 		const paths = (await this.ports.store.get<string[]>(REMOVING)) ?? [];
@@ -6828,7 +6955,7 @@ export class SyncEngine {
 
 	/** What a pass does for this device's choices: removals and downloads still waiting. */
 	private async catchUpDeviceModes(): Promise<void> {
-		if ((await this.toRemove()).length) await this.removePending();
+		if (this.toLeave.size) await this.removePending();
 		if ((await this.toFetch()).length || (await this.listed(TAKE_BACK)).length) await this.fetchPending();
 		if ((await this.listed(TO_DOWNLOAD)).length) await this.downloadPending();
 		if ((await this.listed(STALE_HEADS)).length) await this.refreshHeads();
@@ -7859,7 +7986,7 @@ export class SyncEngine {
 				if (at !== undefined && (await this.staysWithGit(at))) this.ctx.letGo.delete(fileId);
 				else if (this.ctx.letGo.has(fileId)) await writeNote(this.ctx, fileId);
 				// Chosen "Not on this device" while it was open: it leaves now that it's closed.
-				if ((await this.toRemove()).includes(fileId)) await this.removePending();
+				if (this.toLeave.has(fileId)) await this.removePending();
 			});
 		};
 		live.close = (saved, own) => leave(true, saved, own);
@@ -9330,6 +9457,7 @@ export class SyncEngine {
 		if (left && !stand && !(await this.isAnothers(path, left))) return;
 		stand = this.tree.get(path);
 		if (this.waitsForMove(path, path, () => this.look(path))) return;
+		if (stand && !this.deletesGoing.has(path) && !(await this.notChosen([stand])).length) return;
 		if (!stand && !(await this.settleLeft(path))) return;
 		if (stand?.swap) stand = await this.settled(stand);
 		if (stand && this.unsettled(stand)) return;
@@ -9563,6 +9691,8 @@ export class SyncEngine {
 				if (rec && news.has(sizeAndTime(rec)) && !sameStat(e, rec)) this.ctx.mayBe.leaves(rec);
 			}
 		}
+		// (What was to leave this device, and has: that is no delete, and nobody is asked about it.)
+		gone = await this.notChosen(gone, entries);
 		// Whatever was waiting for a check of its own: this scan has just done it.
 		const told = new Map(this.placeholdersGone);
 		this.placeholdersGone.clear();
