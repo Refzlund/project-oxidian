@@ -5,6 +5,7 @@ import { Entry, Evaluation, evaluateBases } from './bases/evaluate';
 import { BasesError } from './bases/values';
 import { plain, PLAIN_MAX, type Plain } from './bases/plain';
 import { metered, WorkBudget } from './bases/work';
+import { nestedTooDeep } from './nesting';
 
 export type { Expr } from './expr';
 export type { BasesExpr } from './bases/parse';
@@ -52,9 +53,11 @@ const METHODS = new Set([
  * @param source - an expression string, or an and/or/not object
  * @param use - 'rule' (sharing) or 'subscription'
  * @param options - `lenient`: skip instead of refusing, as above; ignored for rules, which stay strict
- * @returns the parsed filter, or why it can't be used (a lenient parse fails only on input too deep to walk)
+ * @returns the parsed filter, or why it can't be used (a lenient parse fails only on groups nested too deep: nesting.ts)
  */
 export function parseFilter(source: unknown, use: Use, options: { lenient?: boolean } = {}): Result<FilterAst, FilterError> {
+	// Said before anything goes down it: what reads, lists and matches the parsed filter goes as deep as it does.
+	if (nestedTooDeep(source)) return { ok: false, error: { error: 'a filter nested too deep' } };
 	try {
 		return { ok: true, value: build(source, use, use === 'subscription' && options.lenient === true) };
 	} catch (e) {
@@ -141,8 +144,8 @@ function lenientLeaf(source: string): FilterAst {
 	try {
 		return { bases: parseBases(source), source };
 	} catch (e) {
-		// Only the parser's own refusals mean "skip this leaf"; anything else (a stack overflow on absurd
-		// nesting) refuses the whole filter in parseFilter.
+		// Only the parser's own refusals mean "skip this leaf"; anything else is a fault of ours, and refuses the
+		// whole filter in parseFilter.
 		if (e instanceof FilterSyntaxError) return { skip: source };
 		throw e;
 	}

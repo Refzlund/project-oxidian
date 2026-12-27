@@ -1,3 +1,5 @@
+import { DEEPEST, nestedTooDeep } from './nesting';
+
 /**
  * The expression language of Bases filters, the subset Oxidian understands:
  * literals ("text", 'text', 12, true, false, null, [lists]), names (`status`, `note.status`, `note["Start Date"]`,
@@ -68,11 +70,20 @@ function lex(src: string): Token[] {
 	return out;
 }
 
+/** What is said of an expression nested too deep, in either grammar. */
+export const TOO_DEEP = 'an expression nested too deep';
+
 const PRECEDENCE: Record<string, number> = { '||': 1, '&&': 2, '==': 3, '!=': 3, '>': 4, '<': 4, '>=': 4, '<=': 4, '+': 5, '-': 5 };
 
+/**
+ * Parses an expression.
+ * @throws FilterSyntaxError for text this language doesn't read, or an expression nested too deep (nesting.ts)
+ */
 export function parseExpr(src: string): Expr {
 	const tokens = lex(src);
 	let pos = 0;
+	// The operands being read, one inside the other: every bracket and every `!` or `-` holds one.
+	let depth = 0;
 	const peek = () => tokens[pos];
 	const isOp = (v: string) => peek()?.t === 'op' && peek()!.v === v;
 	const expect = (v: string) => {
@@ -109,9 +120,9 @@ export function parseExpr(src: string): Expr {
 			expect(']');
 			return { k: 'list', items };
 		}
-		if (tok.t === 'op' && tok.v === '!') return { k: 'not', e: postfix(primary()) };
+		if (tok.t === 'op' && tok.v === '!') return { k: 'not', e: operand() };
 		if (tok.t === 'op' && tok.v === '-') {
-			const e = postfix(primary());
+			const e = operand();
 			return { k: 'bin', op: '-', a: { k: 'lit', v: 0 }, b: e };
 		}
 		if (tok.t === 'id') {
@@ -130,20 +141,27 @@ export function parseExpr(src: string): Expr {
 				const id = tokens[pos++];
 				if (id?.t !== 'id') throw new FilterSyntaxError('expected a name after "."');
 				if (isOp('(')) e = { k: 'method', target: e, name: id.v, args: args() };
-				else if (e.k === 'name') e = { k: 'name', path: [...e.path, id.v] };
+				else if (e.k === 'name') e.path.push(id.v);
 				else e = { k: 'method', target: e, name: id.v, args: [] };
 			} else if (isOp('[') && e.k === 'name') {
 				pos++;
 				const key = tokens[pos++];
 				if (key?.t !== 'str') throw new FilterSyntaxError('expected a quoted name in [ ]');
 				expect(']');
-				e = { k: 'name', path: [...e.path, key.v] };
+				e.path.push(key.v);
 			} else return e;
 		}
 	};
 
+	const operand = (): Expr => {
+		if (++depth > DEEPEST) throw new FilterSyntaxError(TOO_DEEP);
+		const e = postfix(primary());
+		depth--;
+		return e;
+	};
+
 	const binary = (min: number): Expr => {
-		let left = postfix(primary());
+		let left = operand();
 		for (;;) {
 			const tok = peek();
 			if (tok?.t !== 'op' || !(tok.v in PRECEDENCE) || PRECEDENCE[tok.v] < min) return left;
@@ -155,6 +173,8 @@ export function parseExpr(src: string): Expr {
 
 	const e = binary(0);
 	if (pos !== tokens.length) throw new FilterSyntaxError('unexpected text after the expression');
+	// A row of operators or methods (`a || b || c`) is read without going down, but makes a tree as deep as it's long.
+	if (nestedTooDeep(e)) throw new FilterSyntaxError(TOO_DEEP);
 	return e;
 }
 

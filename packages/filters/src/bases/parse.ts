@@ -1,4 +1,5 @@
-import { FilterSyntaxError } from '../expr';
+import { FilterSyntaxError, TOO_DEEP } from '../expr';
+import { DEEPEST, nestedTooDeep } from '../nesting';
 import { readPattern } from './regex';
 
 /*
@@ -203,12 +204,14 @@ const LEVEL: Record<string, number> = {
  * @param src - the expression's text
  * @returns its tree
  * @throws FilterSyntaxError for text this grammar doesn't read, including calls on anything but a name or a
- *   `.name` (`f(1)(2)`, which Obsidian refuses too)
+ *   `.name` (`f(1)(2)`, which Obsidian refuses too), and for an expression nested too deep (nesting.ts)
  * @example parseBases('For != link("Malte Arthur Refslund", "Arthur")')
  */
 export function parseBases(src: string): BasesExpr {
 	const tokens = lex(src);
 	let pos = 0;
+	// The operands being read, one inside the other: every bracket and every `!` or `-` holds one.
+	let depth = 0;
 	const peek = () => tokens[pos];
 	const isOp = (v: string) => peek()?.t === 'op' && (peek() as { v: string }).v === v;
 	const expect = (v: string) => {
@@ -268,7 +271,7 @@ export function parseBases(src: string): BasesExpr {
 		}
 	};
 
-	const unary = (): BasesExpr => {
+	const prefixed = (): BasesExpr => {
 		if (isOp('!')) {
 			pos++;
 			return { k: 'not', e: unary() };
@@ -278,6 +281,13 @@ export function parseBases(src: string): BasesExpr {
 			return { k: 'neg', e: unary() };
 		}
 		return postfix(primary());
+	};
+
+	const unary = (): BasesExpr => {
+		if (++depth > DEEPEST) throw new FilterSyntaxError(TOO_DEEP);
+		const e = prefixed();
+		depth--;
+		return e;
 	};
 
 	const binary = (min: number): BasesExpr => {
@@ -293,6 +303,8 @@ export function parseBases(src: string): BasesExpr {
 
 	const e = binary(0);
 	if (pos !== tokens.length) throw new FilterSyntaxError('unexpected text after the expression');
+	// A row of operators or methods (`a || b || c`) is read without going down, but makes a tree as deep as it's long.
+	if (nestedTooDeep(e)) throw new FilterSyntaxError(TOO_DEEP);
 	return e;
 }
 
