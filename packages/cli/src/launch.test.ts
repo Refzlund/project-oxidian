@@ -16,7 +16,8 @@ test('a process started apart is known to run, and to have ended', async () => {
 }, 20_000);
 
 test.skipIf(process.platform !== 'linux')('one that ended counts as ended though its parent never asks after it, as in a container whose first process reaps nothing', async () => {
-	const parent = spawn('sh', ['-c', 'true & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
+	// (It ends after the shell has become the other program: a shell collects those that ended before.)
+	const parent = spawn('sh', ['-c', 'sleep 0.2 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] });
 	try {
 		const pid = Number.parseInt(await new Promise<string>((resolve) => parent.stdout.once('data', (d) => resolve(String(d)))), 10);
 		for (let i = 0; i < 100 && processExists(pid); i++) await Bun.sleep(20);
