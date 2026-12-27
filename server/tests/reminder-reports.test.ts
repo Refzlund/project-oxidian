@@ -46,12 +46,25 @@ test('a note that changes while the phone still fetches and plans is newer than 
 	expect(report().at).toBeInteger();
 });
 
-test("a report that doesn't say how old it is counts for what a phone always rings, and names no calendars", () => {
+test("a report of an app that doesn't say how old it is counts as five minutes old", () => {
+	const { core, phone, after, save, changed, report } = vault();
+	save('People/Ada.md');
+	after(60);
+	save('People/Bo.md');
+	const now = after(299);
+	core.reportReminders(phone, true, 5, birthdays);
+	expect(report()).toMatchObject({ on: true, plannedUntil: 5, at: now - 300_000, ruleViews: birthdays });
+	// So Obsidian keeps quiet for what is older, as before, and rings what may have changed while the phone fetched.
+	expect(changed('People/Ada.md')).toBeLessThan(report().at);
+	expect(changed('People/Bo.md')).toBeGreaterThan(report().at);
+});
+
+test('a report whose age makes no sense counts for what a phone always rings, and names no calendars', () => {
 	const { core, phone, after, report } = vault();
 	core.reportReminders(phone, true, 5, birthdays, 0);
 	expect(report()).toMatchObject({ ruleViews: birthdays });
 	const now = after(60);
-	core.reportReminders(phone, true, 5, birthdays);
+	core.reportReminders(phone, true, 5, birthdays, null);
 	expect(report()).toMatchObject({ on: true, plannedUntil: 5, at: now });
 	expect(report()).not.toHaveProperty('ruleViews');
 });

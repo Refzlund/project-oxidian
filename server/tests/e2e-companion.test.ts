@@ -404,12 +404,16 @@ test("a phone's report names the calendars whose reminder rules it rings, until 
 	expect(await said({})).not.toHaveProperty('ruleViews');
 	await said({ ruleViews });
 	expect(await said({ ruleViews: [{ base: 'People/Family.base' }] })).not.toHaveProperty('ruleViews');
-	// How long ago it began to fetch, taken off the server's time. Not said, or not to be believed: Obsidian can't go by the calendars it names.
+	// How long ago it began to fetch, taken off the server's time. Not said, it counts as five minutes. Not to be believed: Obsidian can't go by the calendars it names.
 	const { at } = await said({ ruleViews, fetchedAgo: 0 });
 	const hourAgo = (await said({ ruleViews, fetchedAgo: 3_600_000 })).at;
 	expect(hourAgo).toBeGreaterThanOrEqual(at - 3_600_000);
 	expect(hourAgo).toBeLessThan(at - 3_500_000);
-	for (const fetchedAgo of [undefined, null, -1, 3_600_001, '5', {}]) {
+	const unsaid = await said({ ruleViews, fetchedAgo: undefined });
+	expect(unsaid.ruleViews).toEqual(ruleViews);
+	expect(unsaid.at).toBeGreaterThanOrEqual(at - 300_000);
+	expect(unsaid.at).toBeLessThan(at - 200_000);
+	for (const fetchedAgo of [null, -1, 3_600_001, '5', {}]) {
 		const status = await said({ ruleViews, fetchedAgo });
 		expect([fetchedAgo, status.ruleViews, status.at >= at]).toEqual([fetchedAgo, undefined, true]);
 	}

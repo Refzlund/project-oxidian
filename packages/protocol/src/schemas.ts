@@ -397,17 +397,20 @@ export type RuleViews = NonNullable<v.InferOutput<typeof RuleViewsSchema>>;
 
 /** The longest `fetchedAgo` that is believed. */
 const FETCHED_AGO_MAX = 60 * 60_000;
+/** What the report of an app that doesn't say it (0.5.3) is taken for: longer than a fetch and planning normally take. */
+export const FETCHED_AGO_UNSAID = 5 * 60_000;
 
 /**
  * The phone app's reminders: on or off, the moment (ms) up to which they're planned (null: none planned), and whose rules' they include.
- * `fetchedAgo`: how long ago (ms) the fetch they were planned from began, by a clock that nobody sets. Not said, or senseless:
- * unknown, and `ruleViews` then counts as not said.
+ * `fetchedAgo`: how long ago (ms) the fetch they were planned from began, by a clock that nobody sets. Senseless (null here):
+ * unknown, and `ruleViews` then counts as not said. Absent: an app from before it, which doesn't know (`FETCHED_AGO_UNSAID`).
  */
 export const ReminderStatusRequest = v.object({
 	on: v.boolean(),
 	plannedUntil: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
 	ruleViews: RuleViewsSchema,
-	fetchedAgo: v.fallback(v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(FETCHED_AGO_MAX))), undefined)
+	// (`optional` outside: a fallback stands in for a missing key, too.)
+	fetchedAgo: v.optional(v.fallback(v.nullable(v.pipe(v.number(), v.minValue(0), v.maxValue(FETCHED_AGO_MAX))), null))
 });
 
 /** Messages a device sends over its socket, as JSON. */

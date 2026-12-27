@@ -4,6 +4,7 @@ import {
 	decodeFrame,
 	decodeUpdates,
 	encodeFrame,
+	FETCHED_AGO_UNSAID,
 	IN_HAND_FIELDS,
 	withoutFields,
 	withUser,
@@ -1732,10 +1733,11 @@ export class VaultCore {
 	/**
 	 * The phone app's report on its reminders: on or off, how far ahead they're planned (ms, or null), and the calendar
 	 * views whose reminder rules it rings (undefined: it didn't say). It counts from when the phone began to fetch what it
-	 * planned from (`fetchedAgo`, ms), as it knows of nothing that changed after. Without that, the views it names aren't
-	 * kept: Obsidian would take a note's last change for one the phone has.
+	 * planned from (`fetchedAgo`, ms), as it knows of nothing that changed after. An app that doesn't say it yet is taken to
+	 * have begun `FETCHED_AGO_UNSAID` ago: not counted at all, everything would ring twice until it's updated. When it said
+	 * something senseless (null), the views it names aren't kept: Obsidian would take a note's last change for one the phone has.
 	 */
-	reportReminders(p: Principal, on: boolean, plannedUntil: number | null, ruleViews?: RuleViews, fetchedAgo?: number): void {
+	reportReminders(p: Principal, on: boolean, plannedUntil: number | null, ruleViews?: RuleViews, fetchedAgo: number | null = FETCHED_AGO_UNSAID): void {
 		this.people.authorize(p);
 		this.sql.run(
 			'INSERT OR REPLACE INTO reminder_status (device_id, person_id, on_, planned_until, at, rule_views) VALUES (?, ?, ?, ?, ?, ?)',
@@ -1744,7 +1746,7 @@ export class VaultCore {
 			on ? 1 : 0,
 			plannedUntil,
 			Math.floor(this.now() - (fetchedAgo ?? 0)),
-			ruleViews && fetchedAgo !== undefined ? JSON.stringify(ruleViews) : null
+			ruleViews && fetchedAgo !== null ? JSON.stringify(ruleViews) : null
 		);
 	}
 

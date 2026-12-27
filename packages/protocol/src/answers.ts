@@ -148,7 +148,7 @@ export type NoteTextsAnswer = v.InferOutput<typeof NoteTextsAnswerSchema>;
 
 /**
  * `GET reminder-status`: each of the person's phones' latest report, newest first; `ruleViews` only when the phone said. `at`: what the
- * phone knew is from then or later (the start of the fetch it planned from; from an app that doesn't say, when the report came).
+ * phone knew is from then or later (the start of the fetch it planned from; from an app that doesn't say, five minutes before the report came).
  */
 export const ReminderStatusAnswerSchema = v.object({
 	phones: v.array(v.object({ deviceId: v.string(), name: v.string(), on: v.boolean(), plannedUntil: v.nullable(v.number()), at: v.number(), ruleViews: RuleViewsSchema }))

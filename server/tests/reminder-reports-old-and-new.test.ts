@@ -62,7 +62,7 @@ async function vault(root: string) {
 	return {
 		/** Reports as the router does, and answers what Obsidian then hears. */
 		say: (report: unknown) => {
-			const said = v.parse(ReminderStatusRequest, report) as { on: boolean; plannedUntil: number | null; ruleViews?: unknown; fetchedAgo?: number };
+			const said = v.parse(ReminderStatusRequest, report) as { on: boolean; plannedUntil: number | null; ruleViews?: unknown; fetchedAgo?: number | null };
 			core.reportReminders(phone, said.on, said.plannedUntil, said.ruleViews, said.fetchedAgo);
 			return core.reminderStatus(anna);
 		}
@@ -92,8 +92,11 @@ describe.skipIf(!there)('a report between versions', () => {
 		expect([rings(ordinary), rings({ at: now + 25 * HOUR }), rings({ ...ordinary, fromRule: true })]).toEqual([false, true, true]);
 	});
 
-	test('an older phone at a new server: as before', async () => {
-		const { fetchedAgo: _, ruleViews: __, ...older } = report;
-		expect((await vault(ROOT)).say(older).phones[0]).toEqual({ deviceId: expect.any(String), name: "Anna's phone", on: true, plannedUntil: report.plannedUntil, at: now });
+	test("an older phone at a new server: its calendars count, for what changed five minutes before or earlier", async () => {
+		const { fetchedAgo: _, ...older } = report;
+		const { ruleViews, ...oldest } = older;
+		const said = { deviceId: expect.any(String), name: "Anna's phone", on: true, plannedUntil: report.plannedUntil, at: now - 300_000 };
+		expect((await vault(ROOT)).say(older).phones[0]).toEqual({ ...said, ruleViews });
+		expect((await vault(ROOT)).say(oldest).phones[0]).toEqual(said);
 	});
 });
