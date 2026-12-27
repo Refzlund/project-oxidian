@@ -126,6 +126,12 @@ describe('elements as items', () => {
 		expect(shape.items.find((i) => i.kind === 'text')).not.toHaveProperty('unwrapped')
 	})
 
+	test('what is written upright says how it is turned where it is seen: counter-clockwise, the other way round than an element', async () => {
+		const box = { x: 5, y: 6, w: 50, h: 20, text: 'Words', angle: 30 }
+		for (const more of [{ type: 'text' }, { type: 'image', src: 'a.png' }]) expect((await drawingItems(at({ ...box, id: 'a', ...more }), deps)).items[0]).toHaveProperty('seenTurned', -30)
+		expect((await drawingItems(at({ ...box, id: 'a', type: 'ellipse' }), deps)).items[1]).toMatchObject({ label: true, seenTurned: -30 })
+	})
+
 	test('something the copy can’t draw goes through the caller’s picture, or is left out with a note', async () => {
 		const chart = at({ id: 'c', type: 'chart', x: 0, y: 0, w: 10, h: 10 })
 		expect(await drawingItems(chart, deps)).toEqual({ items: [], notes: ["Page 2: a chart is left out: the copy can't draw it"] })

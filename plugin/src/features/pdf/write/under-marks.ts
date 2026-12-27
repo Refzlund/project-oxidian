@@ -96,12 +96,18 @@ const drawnNowhere = (font: PDFFont): DrawContext => ({ font, images: async () =
 
 /** Where an item is, in the view and in the copy: boxes with anything of it in them, and those of its lines and fills. */
 async function reachOf(item: Exclude<ExportItem, { kind: 'field' | 'bookmark' }>, font: PDFFont, flatten: boolean, isLabel: boolean): Promise<{ boxes: UserRect[]; painted: UserRect[] }> {
-	/** The box, and where it is turned as the item is seen. */
+	/**
+	 * The box, and where it is turned as the item is seen: around its own middle. The view grows a box to the right and
+	 * down as the page is shown, which is any of four ways here, where the page's own turn isn't known.
+	 */
 	const seen = (box: UserRect): UserRect[] => {
 		const angle = 'seenTurned' in item ? item.seenTurned : undefined
 		if (!angle || !('rect' in item)) return [box]
 		const [l, b, r, t] = box
-		return [box, boxOf(turned(item.rect, angle, [{ x: l, y: b }, { x: r, y: b }, { x: r, y: t }, { x: l, y: t }]))]
+		const middle = { x: (item.rect[0] + item.rect[2]) / 2, y: (item.rect[1] + item.rect[3]) / 2 }
+		const [dx, dy] = [(l + r) / 2 - middle.x, (b + t) / 2 - middle.y]
+		const ways = [[dx, dy], [-dy, dx], [-dx, -dy], [dy, -dx]].map(([x, y]): UserRect => [middle.x + x - (r - l) / 2, middle.y + y - (t - b) / 2, middle.x + x + (r - l) / 2, middle.y + y + (t - b) / 2])
+		return [box, ...ways.map((way) => boxOf(turned(way, angle)))]
 	}
 	if (item.kind === 'text') return { boxes: seen(textReach(item, font, isLabel)), painted: [] }
 	if (item.kind === 'image') return { boxes: seen(item.rect), painted: [] }

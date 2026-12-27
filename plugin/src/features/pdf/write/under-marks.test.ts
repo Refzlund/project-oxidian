@@ -1,14 +1,17 @@
 import { afterAll, describe, expect, test } from 'bun:test'
+import type { DrawingElement } from '@oxidian/drawing/model'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mappedRect, pieceMatrix, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, UserRect } from '../core/types'
+import { displayMatrix, elementToCanvas, elementToUser } from '../core/coords'
 import { corpusFile } from '../testing/corpus'
 import { exportAnnotations, type ExportComment, type ExportItem } from './annotations'
 import { buildCopy, planCopy, type CopyDeps, type CopyOptions } from './copy'
+import { placer } from './drawing-items'
 import { allShownText, allStrings, imagesIn } from './file-contents-in-tests'
-import { testRenderer } from './pdfjs-in-tests'
+import { pageText, testRenderer } from './pdfjs-in-tests'
 import { addedUnder, itemsUnder, markedPlaces } from './under-marks'
 
 /*
@@ -21,6 +24,9 @@ afterAll(() => renderer.close())
 
 const liberationSans = new Uint8Array(await Bun.file(join(dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))), 'standard_fonts', 'LiberationSans-Regular.ttf')).arrayBuffer())
 const png = (size: number) => new Uint8Array(encodePng([new Uint8Array(size * size * 4).fill(200).buffer], size, size, 0))
+
+/** Taller than any box: a picture of text that takes all the room it may. */
+const tallPng = new Uint8Array(encodePng([new Uint8Array(400 * 4).fill(200).buffer], 1, 400, 0))
 
 const deps: CopyDeps = {
 	colour: (stored) => (stored.startsWith('#') ? stored : '#1e1e1e'),
@@ -110,6 +116,23 @@ describe('redacted copies, by place', () => {
 		expect(await left([outside], [[570, 290, 612, 330]])).toEqual(['t'])
 	})
 
+	for (const rotate of [0, 90, 180, 270]) {
+		test(`text turned by 30° and longer than its box, on a page turned by ${rotate}°`, async () => {
+			const matrix = displayMatrix({ mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate })
+			const origin = { x: 0, y: 0 }
+			const el = on('t', 'text', 260, 400, 80, 16.8, { text: 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj', fontSize: 12 }) as unknown as DrawingElement
+			// (Turned as it is seen, and as tall as the view makes it: ten lines, its top left staying.)
+			const shown = { ...elementToCanvas(el, origin, matrix), angle: 30 }
+			const seen = elementToUser({ ...shown, h: 168 }, origin, matrix)
+			const place = placer(seen)
+			for (const [x, y] of [[0, 0], [seen.w, 0], [seen.w, seen.h], [0, seen.h], [seen.w / 2, seen.h / 2]]) {
+				const { x: cx, y: cy } = place(x, y)
+				expect(await left([elementToUser(shown, origin, matrix) as unknown as Annotation], [[cx - 3, cy - 3, cx + 3, cy + 3]])).toEqual(['t'])
+			}
+			expect(await left([elementToUser(shown, origin, matrix) as unknown as Annotation], [[20, 400, 100, 420]])).toEqual([])
+		})
+	}
+
 	test('shapes with labels, and bookmarks', async () => {
 		const shape = on('s', 'rectangle', 200, 300, 200, 100, { text: 'Label' })
 		expect(await left([shape], [[190, 390, 210, 410]])).toEqual(['s', 's-label'])
@@ -133,6 +156,10 @@ describe('redacted copies, by place', () => {
 	test('lines above and below', async () => {
 		const line = (id: string, bottom: number) => ({ id, type: 'highlight', page: 1, map: 0, color: 'yellow', style: 'underline', quads: [[72, bottom, 300, bottom + 15]], quote: { exact: '', prefix: '', suffix: '' } }) as Annotation
 		expect(await left([line('above', 314), line('on', 300), line('below', 286)], [[72, 300, 300, 315]])).toEqual(['on'])
+		// (The next line's highlight reaches three points into a line at most.)
+		const highlight = (bottom: number) => ({ ...line('next', bottom), style: 'highlight' }) as Annotation
+		expect(await left([highlight(312.2)], [[72, 300, 300, 315]])).toEqual([])
+		expect(await left([highlight(311.6)], [[72, 300, 300, 315]])).toEqual(['next'])
 	})
 
 	test('a copy without redactions', async () => {
@@ -181,6 +208,36 @@ describe('redacted copies, by words', () => {
 	}, 60_000)
 })
 
+describe('redacted copies, beside what goes past its box', () => {
+	const address = 'https://example.org/a-long-address/of-one-word/that-goes-on/and-on/without-any-space'
+	const beside: UserRect = [264, 290, 300, 350]
+	/** What is beside a mark, the mark, and what its note calls it. */
+	const cases: [name: string, { annotations?: Annotation[]; comments?: ExportComment[] }, UserRect][] = [
+		['shape', { annotations: [on('own', 'rectangle', 200, 300, 60, 40, { text: 'Confidential', fontSize: 16 })] }, beside],
+		['text box', { annotations: [on('own', 'text', 200, 300, 60, 20, { text: 'Confidential', fontSize: 16 })] }, beside],
+		['shape', { annotations: [on('own', 'ellipse', 200, 300, 50, 50, { text: 'Approved', fontSize: 16 })] }, [256, 310, 300, 340]],
+		['text box', { annotations: [on('own', 'text', 120, 380, 200, 16, { text: address, fontSize: 12 })] }, [340, 380, 420, 395]],
+		['comment', { comments: [comment('own', 120, 396, address)] }, [340, 380, 420, 395]],
+		// (A letter wider than its box, and one that goes past it on the left.)
+		['text box', { annotations: [on('own', 'text', 200, 300, 10, 30, { text: 'WW', fontSize: 24 })] }, [213, 290, 230, 350]],
+		['text box', { annotations: [on('own', 'text', 200, 300, 10, 30, { text: 'WW', fontSize: 24, align: 'right' })] }, [180, 290, 197, 350]],
+		['shape', { annotations: [on('own', 'rectangle', 200, 300, 40, 40, { text: 'Confidential', fontSize: 16, align: 'right' })] }, [160, 290, 190, 350]]
+	]
+	for (const mode of ['editable', 'flatten'] as const) {
+		cases.forEach(([name, { annotations = [], comments }, rect], i) => {
+			test(`${i + 1}: ${name}, ${mode}`, async () => {
+				const { bytes, notes } = await buildCopy(base, companion([...annotations, mark(rect)]), options({ mode, comments }), deps)
+				expect(bytes).toBeDefined()
+				const isLeftOut = notes.length > 0
+				if (isLeftOut) expect(notes).toEqual([`Page 1: a ${name} is left out: it’s under a mark for redaction, or partly`])
+				const words = annotations.length ? (annotations[0] as { text?: string }).text! : address
+				// (Its start: it may go on in the next line.)
+				expect(((await pageText(bytes!, 1)) + (await allStrings(bytes!))).includes(words.slice(0, 5))).toBe(!isLeftOut)
+			}, 60_000)
+		})
+	}
+})
+
 describe('the check of the finished copy', () => {
 	const place = [{ page: 1, rect: [190, 290, 330, 350] as UserRect }]
 
@@ -202,6 +259,21 @@ describe('the check of the finished copy', () => {
 			const { bytes } = await exportAnnotations(base, [text], { mode, font: liberationSans })
 			expect(await addedUnder(base, bytes, [{ page: 1, rect: [200, 270, 280, 280] }], [])).toEqual(['Page 1: something of yours is still in a marked place'])
 			expect(await addedUnder(base, bytes, [{ page: 1, rect: [200, 200, 280, 210] }], [])).toEqual([])
+		}
+	})
+
+	test('a picture of words the font lacks, in a box they need more room than', async () => {
+		// (As tall as it may be: thirty letters without a space.)
+		const text: ExportItem = { kind: 'text', id: 't', page: 1, rect: [200, 300, 260, 316], text: '漢字'.repeat(15), fontSize: 12, color: '#000000' }
+		for (const mode of ['editable', 'flatten'] as const) {
+			const { bytes } = await exportAnnotations(base, [text], { mode, font: liberationSans, pictureText: async () => tallPng })
+			// Above it, in its own box, in what it grew by, at its foot, and below it.
+			const places: [UserRect, boolean][] = [[[200, 320, 260, 330], false], [[200, 302, 260, 312], true], [[200, 230, 260, 240], true], [[200, 212, 260, 222], true], [[200, 60, 260, 70], false]]
+			for (const [rect, isIn] of places) {
+				const place = [{ page: 1, rect }]
+				expect({ rect, under: (await itemsUnder([text], place, { font: liberationSans, mode })).size > 0 }).toEqual({ rect, under: isIn })
+				expect({ rect, found: (await addedUnder(base, bytes, place, [])).length > 0 }).toEqual({ rect, found: isIn })
+			}
 		}
 	})
 
@@ -264,7 +336,7 @@ test('many layouts', async () => {
 		const items = plan.items.filter(({ id }) => !under.has(id))
 		leftOut += under.size
 		stayed += items.length
-		const { bytes } = await exportAnnotations(base, items, { mode, outside: 'grow', font: liberationSans, pictureText: async () => png(2) })
+		const { bytes } = await exportAnnotations(base, items, { mode, outside: 'grow', font: liberationSans, pictureText: async () => tallPng })
 		expect({ seed, mode, problems: await addedUnder(base, bytes, plan.places, []) }).toEqual({ seed, mode, problems: [] })
 	}
 	// (Both happen often, or this says nothing.)
