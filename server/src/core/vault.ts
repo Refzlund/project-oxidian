@@ -2622,6 +2622,11 @@ export class VaultCore {
 		let split: { layout: number; keys: string[] } | null = null;
 		let logged = true;
 		const changed: [string, Uint8Array][] = [];
+		// The segment that was split.
+		let splitKey = '';
+		// What was drawn on a PDF with no connection comes in one piece, in a catch-up, and may be as much as a first save. Refused, all of it
+		// would go from the PDF, and a mark that was deleted with it would be back.
+		const max = !from && pdfOfNote(row.path) !== null ? LIMITS.noteLiveMax : LIMITS.segmentHardCap;
 		let result: true | null;
 		try {
 			result = this.sql.tx(() => {
@@ -2634,7 +2639,7 @@ export class VaultCore {
 					// Over the socket, an edit whose own beginning was refused or lost is refused too: the device then catches up,
 					// with all of it. In a catch-up there is nothing more to ask for: a piece that can't be used even then is
 					// one the device can't use either.
-					const applied = this.segments.apply(key, update, row.path, false, from !== null);
+					const applied = this.segments.apply(key, update, row.path, false, from !== null, max);
 					if (!applied) continue;
 					changed.push([key, applied.update]);
 					if (!pre.has(key)) pre.set(key, applied.before);
@@ -2681,6 +2686,7 @@ export class VaultCore {
 					if (near) {
 						this.noteFactsChanged(editorOf(reader), getFile(this.sql, fileId)!, near.facts);
 						split = near.layout;
+						splitKey = key;
 						break;
 					}
 				}
@@ -2695,8 +2701,9 @@ export class VaultCore {
 		}
 		if (!result) return;
 		const updated = getFile(this.sql, fileId)!;
-		// Passed on one segment at a time: every device reads those, and each part is whole on its own.
-		const outs = changed.map(([key, update]) => encodeFrame({ type: FRAME.update, file: key, payload: update }));
+		// Passed on one segment at a time: every device reads those, and each part is whole on its own. (One too large for a message comes with
+		// the segments that its own was split into.)
+		const outs = changed.filter(([key, update]) => key !== splitKey || update.length <= LIMITS.messageMax).map(([key, update]) => encodeFrame({ type: FRAME.update, file: key, payload: update }));
 		for (const other of this.fullConns()) {
 			if (!other.open.has(fileId) || other === from) continue;
 			if (this.levelOf(other, updated) === 'hidden') {

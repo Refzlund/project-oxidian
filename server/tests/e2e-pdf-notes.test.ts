@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { toBase64, type CommitResult } from '@oxidian/protocol';
-import { freshDocument } from '@oxidian/notes';
+import { LIMITS, toBase64, type CommitResult } from '@oxidian/protocol';
+import { freshDocument, joinTexts } from '@oxidian/notes';
 import { idsIn } from '@oxidian/notes/pdf-notes';
 import { textHash } from '../src/core/text-hash';
 import { offline, online, until, World, type TestDevice } from './harness';
@@ -434,6 +434,24 @@ describe('large notes', () => {
 		await world.settle();
 		expect(idsIn(carl.fs.text(note)!).size).toBe(1050);
 		expect(carl.fs.text(note)).toBe(arthur.fs.text(note));
+	});
+
+	test('one that takes more at once than a segment holds has it in several, also for who has it open', async () => {
+		await withNote('a1', 'gone');
+		const open = (await arthur.engine.openNote(note))!;
+		await offline(basia);
+		basia.fs.put(note, noteWith(...many('b', 2500), stroke('a1')));
+		await online(basia);
+		await world.settle(6);
+		const { fileId } = (await arthur.engine.api.snapshot()).files.find(({ path }) => path === note)!;
+		const core = world.server.core(world.vault);
+		for (const key of core['segments'].layout(fileId).keys) expect(core['notes'].text(key).length).toBeLessThanOrEqual(LIMITS.segmentHardCap);
+		const text = joinTexts(open.segments());
+		expect([idsIn(text).size, idsIn(text).has('gone')]).toEqual([2501, false]);
+		open.close();
+		await world.settle();
+		for (const d of [arthur, basia, carl]) expect(d.fs.text(note) === text).toBe(true);
+		expect(basia.events.filter(({ type }) => type === 'unsaved' || type === 'refused')).toEqual([]);
 	});
 });
 

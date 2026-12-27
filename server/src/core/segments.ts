@@ -4,6 +4,8 @@ import { LIMITS, SyncError, type FileFacts } from '@oxidian/protocol';
 import { factsOf, type NoteFacts, type NoteHost } from './notes';
 import type { Sql } from './sql';
 
+const SIZES = { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap };
+
 interface SegFacts {
 	key: string;
 	start: ParserState;
@@ -116,29 +118,29 @@ export class NoteSegments {
 
 	/**
 	 * One live edit to one segment. Refused when the segment isn't in the note's current layout (the device then
-	 * fetches the new one), or when it would push the segment past the hard cap. Returns the note's facts when its
+	 * fetches the new one), or when it would push the segment past `max`. Returns the note's facts when its
 	 * text changed (null: unchanged), or null when the update changed nothing at all.
 	 */
 	/**
 	 * `before` and `after`: the segment's text before and after this update. `update`: what it changed, to be passed on.
-	 * `whole`: refused when it builds on what the server doesn't have (`NoteHost.apply`).
+	 * `whole`: refused when it builds on what the server doesn't have (`NoteHost.apply`). `max`: with more than the hard cap, the
+	 * segment may be over that now, and has to be split at once (`splitIfNear`), in the same transaction.
 	 */
-	apply(key: string, update: Uint8Array, path: string, wasPrivate: boolean, whole: boolean): { facts: NoteFacts | null; before: string; after: string; update: Uint8Array } | null {
+	apply(key: string, update: Uint8Array, path: string, wasPrivate: boolean, whole: boolean, max: number): { facts: NoteFacts | null; before: string; after: string; update: Uint8Array } | null {
 		const fileId = fileOfKey(key);
 		const layout = this.layout(fileId);
 		const at = layout.keys.indexOf(key);
 		if (at < 0) throw new SyncError('old-epoch');
+		const check = (text: string) => {
+			if (text.length > max) throw new SyncError('too-large');
+		};
 		if (layout.keys.length === 1 && key === fileId) {
-			const r = this.notes.apply(key, update, path, wasPrivate, { whole, check: (t) => this.cap(t) });
+			const r = this.notes.apply(key, update, path, wasPrivate, { whole, check });
 			return r && { facts: r.facts, before: r.before, after: r.after, update: r.update };
 		}
-		const r = this.notes.apply(key, update, path, wasPrivate, { facts: false, whole, check: (t) => this.cap(t) });
+		const r = this.notes.apply(key, update, path, wasPrivate, { facts: false, whole, check });
 		if (!r) return null;
 		return { facts: r.textChanged ? this.readFrom(fileId, path, at, wasPrivate) : null, before: r.before, after: r.after, update: r.update };
-	}
-
-	private cap(text: string): void {
-		if (text.length > LIMITS.segmentHardCap) throw new SyncError('too-large');
 	}
 
 	/**
@@ -171,7 +173,8 @@ export class NoteSegments {
 
 	/**
 	 * The server's own split, near the cap: from its own current text, which can't be out of date, so people
-	 * typing nonstop in one growing segment never hit the cap.
+	 * typing nonstop in one growing segment never hit the cap. One that is over it (`apply`) becomes as many as a new
+	 * note of that text would be made of.
 	 */
 	splitIfNear(key: string, path: string, wasPrivate: boolean): { layout: Layout; facts: NoteFacts } | null {
 		const text = this.notes.text(key);
@@ -179,6 +182,11 @@ export class NoteSegments {
 		const fileId = fileOfKey(key);
 		const current = this.layout(fileId);
 		const at = current.keys.indexOf(key);
+		if (text.length > LIMITS.segmentHardCap) {
+			const pieces = layoutText(text, SIZES, at === 0);
+			if (!pieces) throw new SyncError('too-large');
+			return this.replaceSegments(fileId, current, at, 1, pieces.map(freshUpdate), path, wasPrivate);
+		}
 		const cut = splitPoint(text, at === 0);
 		if (cut <= 0 || cut >= text.length) return null;
 		return this.replaceSegments(fileId, current, at, 1, [freshUpdate(text.slice(0, cut)), freshUpdate(text.slice(cut))], path, wasPrivate);
@@ -186,8 +194,7 @@ export class NoteSegments {
 
 	/** The whole note's text replaced by new segments (laid out at the usual sizes), a new layout. */
 	rewrite(fileId: string, text: string, path: string, wasPrivate: boolean): { layout: Layout; facts: NoteFacts } {
-		const sizes = { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap };
-		const pieces = text.length > sizes.splitAt ? layoutText(text, sizes) : [text];
+		const pieces = text.length > SIZES.splitAt ? layoutText(text, SIZES) : [text];
 		if (!pieces) throw new SyncError('too-large');
 		const current = this.layout(fileId);
 		return this.replaceSegments(fileId, current, 0, current.keys.length, pieces.map(freshUpdate), path, wasPrivate);
