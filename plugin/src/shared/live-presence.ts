@@ -18,7 +18,12 @@
 	  fields one by one would be one message each whenever the sync engine's 50 ms throttle lets them through.
 	→ KEY: a draft is never written into the note. It's shown to the others until it's committed (the note then
 	  changes as it always has) or given up. A device that goes away mid-gesture leaves no ghost: a held draft is
-	  sent again at least every `heartbeatMs`, and receivers drop one not heard of for `draftTimeoutMs`.
+	  sent again at least every `heartbeatMs`, and receivers drop one not heard of for `draftTimeoutMs`. One left as it
+	  is for `restAfterMs`, of a view that lets it (`PresenceSource.away`), says so (`Draft.rests`) and is sent again
+	  only every `restBeatMs`, so receivers drop that one after `restTimeoutMs` without a word. (Not left to the
+	  awareness, which says every 15 s that its person is there: somebody whose line broke for a moment, and who missed
+	  that it changed or went, would have it wrong that long.)
+	→ KEY: nothing in hand goes while nobody else is there: who comes is sent it then.
 	→ GOTCHA: the note's change and the awareness travel separately (the edit batch and the awareness throttle,
 	  and the server stores the one before passing it on but passes the other at once), so a draft's end can
 	  arrive before or after the change it ended in. A dropped draft is kept (`lingering`) until the view says
@@ -27,7 +32,7 @@
 */
 
 import type { Awareness } from 'y-protocols/awareness'
-import { DRAFT_FIELD, draftSteps, encodeSteps, maxSamples, MOTION_FIELD, peerOf, peersOf, PLACE_FIELD, type Draft, type DraftMark, type Motion, type Peer } from './live-view'
+import { DRAFT_FIELD, draftSteps, encodeSteps, maxSamples, MOTION_FIELD, peerOf, peersOf, PLACE_FIELD, type Draft, type DraftMark, type Motion, type Peer, type PropertiesWait } from './live-view'
 
 /** Least time between two pointer samples, in ms (about 60 a second). */
 export const sampleMs = 16
@@ -41,6 +46,12 @@ export const packetMs = 100
 export const heartbeatMs = 500
 /** A receiver drops a held draft whose sender it hasn't heard from in this long (it went away mid-gesture). */
 export const draftTimeoutMs = 1500
+/** A held draft that hasn't changed for this long (or at once, in a window that was left) rests: it is sent again only every `restBeatMs`. */
+export const restAfterMs = 5000
+/** While a draft rests, it's sent again this often: who missed what came before has it right by then. */
+export const restBeatMs = 5000
+/** A receiver drops a resting draft whose sender it hasn't heard from in this long: two of `restBeatMs`, and some time for a slow line. */
+export const restTimeoutMs = 12_000
 /** A receiver keeps a dropped draft at most this long while waiting for the change it ended in. */
 export const dropLingerMs = 2000
 /** A sender takes a dropped draft out of its state this long after dropping it (receivers have it by then). */
@@ -168,6 +179,19 @@ export interface PresenceSource {
 	place(): unknown
 	/** What's in hand now (a draft's body), or null when nothing is. */
 	draft(): unknown
+	/**
+	 * Whether what is in hand must wait for the note's own properties (`LiveLink.propertiesWait`). `unread`: nothing new of
+	 * it goes; `unsent`: what they were sent of it is taken away, too. It is asked again with every packet. Optional:
+	 * without it, everything goes.
+	 */
+	waitsFor?(): PropertiesWait
+	/**
+	 * Whether the view's window is left: what is in hand there then rests at once. Only for a view whose drafts may rest
+	 * at all (`Draft.rests`).
+	 * → GOTCHA: a version that knows no `Draft.rests` hides whatever it hasn't heard of for `draftTimeoutMs`: what it draws, a
+	 *   drawing's or a PDF's draft, would blink there. So those say nothing here, and are sent on as before.
+	 */
+	away?(): boolean
 }
 
 /** A draft as this side has it: its number, content and state. */
@@ -185,8 +209,8 @@ interface OpenDraft {
 	last?: Draft['last']
 	/** States it went through since the last send that the others should each see (`stepped`), oldest first. */
 	steps?: { t: number; json: string }[]
-	/** The `t` of the state last sent: one not sent yet is kept as a step when the next replaces it. */
-	sentT?: number
+	/** The state last sent: one not sent yet is kept as a step when the next replaces it. */
+	sent?: Pick<OpenDraft, 't' | 'body' | 'json'>
 }
 
 /**
@@ -234,6 +258,10 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let unseen: readonly number[] | null = null
 
 	let open: OpenDraft | null = null
+	/** Something is in hand that isn't sent for now (`PresenceSource.waitsFor`). */
+	let isWithheld = false
+	/** What is in hand must wait for. */
+	const waitsFor = (): PropertiesWait => source.waitsFor?.() ?? null
 
 	/** How the draft before ended, while the others may not have heard of it: what a draft beginning now says of it. */
 	const before = (now: number): Pick<OpenDraft, 'last'> => (room.ended && now - room.ended.at < dropLingerMs ? { last: room.ended.how } : {})
@@ -268,7 +296,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	 * Not a state a packet already carried as the body.
 	 */
 	const keptSteps = (draft: OpenDraft): { t: number; json: string }[] | undefined => {
-		if (draft.t === draft.sentT) return draft.steps
+		if (draft.t === draft.sent?.t) return draft.steps
 		return [...(draft.steps ?? []), { t: draft.t, json: draft.json }].slice(-maxSamples)
 	}
 
@@ -280,6 +308,21 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	 * @param step - a change replaces the state before it as a step of its own (`stepped`), not over it
 	 */
 	const readDraft = (now: number, step = false) => {
+		// (Nobody there: nothing is kept for who comes, for whom it is read again.)
+		if (alone()) {
+			endHeld()
+			open = null
+			return
+		}
+		const wait = waitsFor()
+		isWithheld = !!wait && (source.draft() ?? null) !== null
+		if (wait === 'unsent') {
+			endHeld()
+			open = null
+		}
+		// (What they have stays with them, and what they hadn't been sent of it yet isn't.)
+		else if (wait && open && open.t !== open.sent?.t) open = open.state === 'held' && open.sent ? { ...open, ...open.sent, steps: undefined } : null
+		if (wait) return
 		if (open?.state === 'dropped') {
 			// (A new gesture straight after the last: its own draft at once. The dropped one is the receivers' to keep.)
 			const body = source.draft()
@@ -319,22 +362,26 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		}
 		const place = source.place()
 		const placeJson = JSON.stringify(place) ?? 'null'
-		const draftJson = draftKey(open)
-		const beat = !!open && now - sentAt >= heartbeatMs
+		// (What they were sent of it before they all went is taken out, so nobody who comes later sees it before what it is by then.)
+		const shown = alone() ? null : open
+		const rests = shown?.state === 'held' && !!source.away && (now - shown.t >= restAfterMs || source.away())
+		const draftJson = draftKey(shown) + (rests ? '|rests' : '')
+		const beat = !!shown && now - sentAt >= (rests ? restBeatMs : heartbeatMs)
 		const isPlaceNew = placeJson !== sentPlace && !(inRhythm && alone())
 		if (!samples.length && !isPlaceNew && draftJson === sentDraft && !beat) return
 		const motion: Motion | null = samples.length ? { seq: motionSeq, at: Math.round(now), samples: [...tail, ...samples].slice(-maxSamples) } : null
-		const draft: Draft | null = open ? { kind: source.kind, seq: open.seq, t: open.t, at: Math.round(now), state: open.state, body: open.json.length > maxDraftChars ? null : open.body } : null
-		if (draft && open?.mark) draft.mark = open.mark
-		if (draft && open?.last) draft.last = open.last
-		if (draft && draft.body !== null && open?.steps?.length) {
-			const steps = encodeSteps(open.steps, open.json)
+		const draft: Draft | null = shown ? { kind: source.kind, seq: shown.seq, t: shown.t, at: Math.round(now), state: shown.state, body: shown.json.length > maxDraftChars ? null : shown.body } : null
+		if (draft && shown?.mark) draft.mark = shown.mark
+		if (draft && shown?.last) draft.last = shown.last
+		if (draft && rests) draft.rests = true
+		if (draft && draft.body !== null && shown?.steps?.length) {
+			const steps = encodeSteps(shown.steps, shown.json)
 			// (Steps that would take the draft past its size go: the others then see this packet's latest only.)
-			if (steps.reduce((size, step) => size + step[3].length + 24, open.json.length) <= maxDraftChars) draft.steps = steps
+			if (steps.reduce((size, step) => size + step[3].length + 24, shown.json.length) <= maxDraftChars) draft.steps = steps
 		}
 		if (open) {
 			open.steps = undefined
-			open.sentT = open.t
+			open.sent = { t: open.t, body: open.body, json: open.json }
 		}
 		tail = [...tail, ...samples].slice(-overlap)
 		samples = []
@@ -344,8 +391,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		awareness.setLocalState({ ...state, [PLACE_FIELD]: place, [MOTION_FIELD]: motion, [DRAFT_FIELD]: draft })
 	}
 
-	/** Whether there's anything to look at again in a packet's time. */
-	const busy = () => samples.length > 0 || latest !== null || open !== null
+	/** Whether there's anything to look at again in a packet's time (what is in hand, only while somebody is there). */
+	const busy = () => samples.length > 0 || latest !== null || ((open !== null || isWithheld) && !alone())
 
 	const tick = () => {
 		stopTimer = null
@@ -412,12 +459,31 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		else schedule()
 	}
 
-	/**
-	 * Somebody else came. One who comes back (a broken line, a device woken) is `updated`, not `added`: their clock is still
-	 * known. As `unseen` is kept only while nobody else is there, any news of somebody else means they are now.
-	 */
-	const onCame = ({ added, updated }: { added: number[]; updated: number[] }) => {
-		if (unseen && room.active === me && [...added, ...updated].some((id) => id !== awareness.clientID)) point(unseen)
+	const cancel = () => {
+		if (left || !open) return
+		// (One dropped has ended already: given up now, it is only let go of.)
+		endHeld()
+		open = null
+		sendNow(false)
+	}
+
+	/** Whether nobody was there when anyone last came or went. */
+	let wasAlone = alone()
+	/** Those who went: for them this one may have gone as well. */
+	const gone = new Set<number>()
+	// → GOTCHA: not by who is `added`: somebody who went and came back is among the `updated` (y-protocols still knows them).
+	const onCame = ({ added, updated, removed }: Record<'added' | 'updated' | 'removed', number[]>) => {
+		const before = wasAlone
+		wasAlone = alone()
+		for (const id of removed) gone.add(id)
+		// (Of who went before this view opened, that they are back is told by nobody having been there.)
+		const isBack = updated.filter((id) => gone.delete(id)).length > 0 || (before && !wasAlone && !added.length)
+		if (room.active !== me || (before === wasAlone && !isBack)) return
+		// (Nothing else answers who is back: all of it is said again, though nothing of it is new.)
+		if (isBack) sentPlace = ''
+		// (What is in hand goes to the first who comes, as it is by then; the last one gone, it is taken out.)
+		if (unseen) point(unseen)
+		else sendNow()
 	}
 	awareness.on('change', onCame)
 
@@ -435,6 +501,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 			if (left) return
 			// (Another view writes: the others were shown nothing of this, and it is in the note.)
 			if (room.active !== me) return void (open = null)
+			// (Not even as it ended: it goes with the note.)
+			if (alone() || waitsFor()) return cancel()
 			const now = clock.now()
 			const json = JSON.stringify(final) ?? 'null'
 			// (The last keys typed before the commit, if no packet carried them yet, go with it as steps.)
@@ -445,13 +513,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 			room.ended = { how: mark ? { seq: open.seq, mark } : { seq: open.seq }, at: now }
 			sendNow(false)
 		},
-		cancel() {
-			if (left || !open) return
-			// (One dropped has ended already: given up now, it is only let go of.)
-			endHeld()
-			open = null
-			sendNow(false)
-		},
+		cancel,
 		leave() {
 			if (left) return
 			endHeld()
@@ -546,7 +608,7 @@ export class PeerTimeline {
 	/** @description What arrived from them at `now` (this side's clock). */
 	take(now: number, peer: Pick<Peer, 'motion' | 'draft'>): void {
 		// (Not heard from in a while: what was held was hidden, and isn't kept as dropped if something else follows.)
-		const quiet = now - this.#heard > draftTimeoutMs
+		const quiet = now - this.#heard > this.#timeout
 		this.#heard = now
 		const at = Math.max(peer.motion?.at ?? -Infinity, peer.draft?.at ?? -Infinity)
 		if (Number.isFinite(at)) {
@@ -620,6 +682,11 @@ export class PeerTimeline {
 		if (this.#held.length > maxSnapshots) this.#held = this.#held.slice(-maxSnapshots)
 	}
 
+	/** How long the draft in hand is shown without a word from them. */
+	get #timeout(): number {
+		return this.#held.at(-1)?.rests ? restTimeoutMs : draftTimeoutMs
+	}
+
 	/** The moment of theirs shown at `now` (their clock). */
 	#shownAt(now: number): number {
 		return now - this.#gap - playoutMs
@@ -660,7 +727,7 @@ export class PeerTimeline {
 		if (held.length) {
 			// Not heard of in a while: they went away mid-gesture, or the network stalled. Hidden, not finished with: if
 			// they're heard from again with it still in hand, it shows again.
-			if (now - this.#heard <= draftTimeoutMs) {
+			if (now - this.#heard <= this.#timeout) {
 				let behind = 0
 				while (behind < held.length - 1 && held[behind + 1].t < at - keepBehindMs) behind++
 				if (behind) held.splice(0, behind)
@@ -693,7 +760,7 @@ export class PeerTimeline {
 	 *   one already timed out at `now` (hidden until they're heard from again).
 	 */
 	quietUntil(now: number): number | null {
-		const until = this.#heard + draftTimeoutMs
+		const until = this.#heard + this.#timeout
 		return this.#held.length && until >= now ? until : null
 	}
 }

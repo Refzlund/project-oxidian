@@ -57,6 +57,7 @@ import { renderProperties } from '../../shared/properties'
 import { frameEmbedLink } from '../drawings/host-helpers'
 import { syncOf, watchSync } from '../../shared/sync-notice'
 import { refreshLiveViews, type LiveArrival, type LiveHost, type LiveLink } from '../../shared/live-view'
+import { frontmatterBlock, isPrivate, readFacts } from '@oxidian/metadata'
 import { kindAndPlace } from '@oxidian/protocol'
 import { copyOffer, NotSaved } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
@@ -228,6 +229,31 @@ interface Waiting {
 	timer: ReturnType<typeof setTimeout> | null
 }
 
+/** What a properties block says of `private`, as the server reads it. */
+function saysPrivate(block: string): boolean {
+	const read = readFacts('note.md', block)
+	return read.ok && isPrivate(read.value.properties)
+}
+
+/** A line of a properties block that sets `private`. */
+const isPrivateLine = (line: string) => /^(["']?)private\1\s*:/i.test(line)
+/** A text's lines, each with its line break. */
+const wholeLines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? []
+
+/**
+ * `agreed` with what `own` says of `private`, that line alone: the other properties are merged once the change is there.
+ */
+function withOwnPrivate(own: string, agreed: string): string {
+	const [ours, theirs] = [frontmatterBlock(own), frontmatterBlock(agreed)]
+	if (ours === theirs || saysPrivate(ours) === saysPrivate(theirs)) return agreed
+
+	const [opening = '', ...rest] = wholeLines(theirs).filter((line) => !isPrivateLine(line))
+	// (First of them all: anywhere else it could come to stand in the middle of a list.)
+	const block = [opening, ...wholeLines(ours).filter(isPrivateLine), ...rest].join('')
+	// (Written in a way that is more than a line, or no block there yet: the whole one.)
+	return (saysPrivate(block) === saysPrivate(ours) ? block : ours) + agreed.slice(theirs.length)
+}
+
 /** A spreadsheet note, shown as its sheet. */
 export class SheetView extends TextFileView implements LiveHost {
 	#session: SheetSession
@@ -257,6 +283,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	#pendingSubpath: { path: string | null; subpath: string } | null = null
 	/** The file changed elsewhere and that isn't taken in yet (it failed): no save writes over it (`#fileChanged`). */
 	#unread = false
+	/** How many changes of the file it was told of are still to be looked at (`onModify`). */
+	#toRead = 0
 	/** Tells the person of a sheet that can't be saved for a while. */
 	readonly #notSaved = new NotSaved(() => this.file?.basename ?? 'This spreadsheet', 'typed', () => {
 		this.#live?.changed()
@@ -821,8 +849,9 @@ export class SheetView extends TextFileView implements LiveHost {
 	}
 
 	liveText(): string {
-		// (Holding its sends for a change it answered: the document keeps what it has until that change arrives.)
-		if (this.#barrier?.holding) return this.#agreed
+		// (Holding its sends for a change it answered: the document keeps what it has until that change arrives, but for one
+		// line of its properties, `withOwnPrivate`. What was typed and the other properties wait, to be merged.)
+		if (this.#barrier?.holding) return withOwnPrivate(this.data, this.#agreed)
 		this.#writeData()
 		return this.data
 	}
@@ -925,6 +954,10 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	liveWithholds(): boolean {
 		return !!this.#barrier?.holding
+	}
+
+	liveUnread(): boolean {
+		return this.#toRead > 0 || this.#unread
 	}
 
 	/**
@@ -1321,10 +1354,13 @@ export class SheetView extends TextFileView implements LiveHost {
 		if (!this.file || file.path !== this.file.path) return
 		// Also our own save's write, and a change landing while we save: looked at once the save is done
 		// (our own then matches `#onDisk`), where skipping them during a save lost the other device's change.
-		this.#serial(() => this.#fileChanged(file)).catch((error: unknown) => {
-			this.#notSaved.tell('file', true)
-			console.error(`[Oxidian] Spreadsheet: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
-		})
+		this.#toRead++
+		this.#serial(() => this.#fileChanged(file))
+			.catch((error: unknown) => {
+				this.#notSaved.tell('file', true)
+				console.error(`[Oxidian] Spreadsheet: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
+			})
+			.finally(() => this.#toRead--)
 	}
 
 	/**

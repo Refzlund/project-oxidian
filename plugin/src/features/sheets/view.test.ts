@@ -4487,6 +4487,65 @@ describe('two people in one spreadsheet, live', () => {
 			both.a.view.liveAttach(null)
 		})
 
+		test('holding for a change of rows, the note’s properties and what was typed wait for it', async () => {
+			const { insertLines } = await import('./structure')
+			const told = notices.length
+			const both = await steppedPair(records(true), [2, 7], true)
+			both.a.session.apply((s) => insertLines(s, 's1', 'row', 0, 1))
+			await settle()
+			both.deliver('a', true)
+			await settle()
+			both.b.session.type('C2', 'typed while holding')
+			await settle()
+			expect(both.b.view.liveWithholds()).toBe(true)
+			for (const property of ['tag: one\n', 'tag: other\n']) {
+				both.b.vault.outside('Budget', both.b.vault.disk('Budget').replace(/---\n[^]*?oxidian-sheet: true/, `---\n${property}oxidian-sheet: true`))
+				await Bun.sleep(5)
+				await settle()
+				expect(both.b.ytext.toString()).toStartWith('---\noxidian-sheet: true\n---\n')
+				expect(both.b.ytext.toString()).not.toContain('typed while holding')
+				expect(both.b.view.liveWithholds()).toBe(true)
+			}
+			await drain(both)
+			for (const one of [both.a, both.b]) {
+				expect(one.ytext.toString()).toStartWith('---\noxidian-sheet: true\ntag: other\n---\n')
+				expect(byRecord(one).name2).toEqual({ B: 'v2', C: 'typed while holding' })
+				expect(byRecord(one).name1).toEqual({ B: 'v1' })
+			}
+			expect(both.a.ytext.toString()).toBe(both.b.ytext.toString())
+			expect(notices.slice(told)).toEqual([])
+			both.a.view.liveAttach(null)
+			both.b.view.liveAttach(null)
+		})
+
+		test('it says that the file changed until it has read it', async () => {
+			const both = await steppedPair(records(true), [2, 7], true)
+			const { view, vault } = both.a
+			expect(view.liveUnread()).toBe(false)
+			vault.holdReads()
+			vault.outside('Budget', vault.disk('Budget').replace('oxidian-sheet: true', 'tag: one\noxidian-sheet: true'))
+			expect(view.liveUnread()).toBe(true)
+			await vault.releaseReads()
+			await settle()
+			expect(view.liveUnread()).toBe(false)
+
+			// (Where reading it fails, until it was read after all.)
+			const said = spyOn(console, 'error').mockImplementation(() => {})
+			const files = (view as unknown as { app: { vault: { read: unknown } } }).app.vault
+			const read = files.read
+			files.read = async () => Promise.reject(new Error('put in by a test'))
+			vault.outside('Budget', vault.disk('Budget').replace('tag: one', 'tag: two'))
+			await settle()
+			expect(view.liveUnread()).toBe(true)
+			files.read = read
+			vault.outside('Budget', vault.disk('Budget').replace('tag: two', 'tag: three'))
+			await settle()
+			expect(view.liveUnread()).toBe(false)
+			said.mockRestore()
+			both.a.view.liveAttach(null)
+			both.b.view.liveAttach(null)
+		})
+
 		/** Whether `closing` settled within a second (a pane that waits on never does). */
 		const letGoSoon = (closing: Promise<void>) => Promise.race([closing.then(() => 'let go'), Bun.sleep(1000).then(() => 'still waiting')])
 

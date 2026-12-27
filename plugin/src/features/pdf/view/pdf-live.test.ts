@@ -323,6 +323,8 @@ describe('a dropped drag, on the other device', () => {
 		}
 		const [laptop, other] = devices
 		net.a.awareness.setLocalState({ user: { name: 'Laptop', color: '#3366ff' } })
+		// (Somebody else is there: nobody is sent what is in hand otherwise.)
+		net.b.awareness.setLocalState({ user: { name: 'Other', color: '#00897b' } })
 
 		// The other device plays the laptop back; each frame, is the drag's preview still shown there?
 		let frames: PeerFrame[] = []

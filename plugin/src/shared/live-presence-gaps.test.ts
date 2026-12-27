@@ -25,6 +25,10 @@ afterEach(() => {
 function publishing() {
 	const own = awareness()
 	own.setLocalStateField('user', { name: 'Arthur', color: '#3949ab' })
+	// (Somebody else is there: nobody is sent what is in hand otherwise.)
+	const theirs = awareness()
+	theirs.setLocalStateField('user', { name: 'Basia', color: '#00897b' })
+	applyAwarenessUpdate(own, encodeAwarenessUpdate(theirs, [theirs.clientID]), 'remote')
 	const drafts: (Draft | null)[] = []
 	own.on('update', () => drafts.push((own.getLocalState()?.[DRAFT_FIELD] ?? null) as Draft | null))
 	const clock = handClock()

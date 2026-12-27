@@ -53,6 +53,8 @@ describe('a device of 0.8.0 in the note', () => {
 	test('what this version says of its place is what 0.8.0 reads, field for field, with the text beside it', async () => {
 		net = new SheetDevices()
 		const arthur = await net.join(now, 'Arthur', text)
+		// (Nobody is sent what is typed while nobody else is there.)
+		await net.join(now, 'Basia', text)
 		arthur.start('C4', 'hel')
 		await net.run(300)
 		const { place, sheetLive, draft, ...rest } = arthur.awareness.getLocalState()!
