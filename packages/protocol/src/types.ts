@@ -492,7 +492,8 @@ export interface JoinNestedFolder extends JoinFolder {
 /**
  * What `/join/<vault>/<code>/folders` adds with `&files=1` (to either answer), for a setup program that offers a mode
  * per file: the files themselves, filtered exactly as the folders are (what both the joiner and the code's maker may
- * see). Without `files=1` neither field is sent; a server that doesn't know `files=1` sends neither either.
+ * see). Without `files=1` neither field is sent, nor to a setup program older than `SETUP_OLDEST`; a server that
+ * doesn't know `files=1` sends neither either.
  */
 export interface JoinFilesListing {
 	/**

@@ -17,6 +17,7 @@ import {
 	INSTALLER_ASSET,
 	JOIN_CHOICES_PLUGIN,
 	olderVersion,
+	outdatedSetup,
 	SERVER_REPO,
 	installerFileName,
 	joinTarget,
@@ -703,8 +704,9 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 		// them `Notes/Deep` as a top-level `Deep`.
 		const params = new URL(request.url).searchParams;
 		const nested = params.get('nested') === '1';
-		// Opt-in too (`JoinFilesListing`): only a setup program that offers a mode per file asks for the files.
-		const withFiles = params.get('files') === '1';
+		// Opt-in too (`JoinFilesListing`): only a setup program that offers a mode per file asks for the files, and one
+		// that asks but closes while it shows them (`SETUP_OLDEST`) gets the folders only.
+		const withFiles = params.get('files') === '1' && !outdatedSetup(request.headers.get('user-agent'));
 		const reply = await vault!.call('joinFolders', [code, nested, withFiles]);
 		if (!reply.ok) return fail(reply.code === 'forbidden' ? 'forbidden' : 'server-error');
 		const folders = reply.value as ((JoinFolders | JoinNestedFolders) & JoinFilesListing) | null;

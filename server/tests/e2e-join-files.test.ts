@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { JOIN_CHOICES_PLUGIN, LIMITS, type JoinFilesListing, type JoinNestedFolders } from '@oxidian/protocol';
+import { JOIN_CHOICES_PLUGIN, LIMITS, SETUP_OLDEST, type JoinFilesListing, type JoinNestedFolders } from '@oxidian/protocol';
 import { online, randomBytes, World, type TestDevice } from './harness';
 
 /**
@@ -13,9 +13,9 @@ let basia: TestDevice;
 
 const PLUGIN = '.obsidian/plugins/project-oxidian';
 
-/** The listing for a code, as its status and body. */
-async function listing(code: string, query: string): Promise<{ status: number; body: JoinNestedFolders & JoinFilesListing & { error?: string } }> {
-	const res = await fetch(`${world.server.url}/join/${world.vault}/${code}/folders${query}`);
+/** The listing for a code, as its status and body; `userAgent` is who asks. */
+async function listing(code: string, query: string, userAgent = 'a test'): Promise<{ status: number; body: JoinNestedFolders & JoinFilesListing & { error?: string } }> {
+	const res = await fetch(`${world.server.url}/join/${world.vault}/${code}/folders${query}`, { headers: { 'user-agent': userAgent } });
 	return { status: res.status, body: await res.json() };
 }
 /** The listed files' paths for a code (`?nested=1&files=1`). */
@@ -88,4 +88,14 @@ test('without files=1 the answer is unchanged; with it, the top-level answer car
 	expect(top.body.folders.map((f) => f.name)).toEqual(['Notes', 'Pics', 'Work']);
 	expect(top.body.files?.map((f) => f.path)).toEqual(['Notes/a.md', 'Notes/Deep/b.md', 'Pics/free.png', 'Top note.md', 'Work/x.md']);
 	expect(Object.keys((await listing(code, '')).body)).toEqual(['folders']);
+});
+
+test("a setup program too old to show files gets an older server's answer; every other asker gets the files", async () => {
+	const code = await arthur.engine.api.invite('person');
+	const plain = await listing(code, '?nested=1');
+	for (const old of ['oxidian-setup/0.1.0', 'oxidian-setup/0.2.0']) expect(await listing(code, '?nested=1&files=1', old)).toEqual(plain);
+	const all = await listing(code, '?nested=1&files=1');
+	expect(all.body.files).toHaveLength(5);
+	const others = [`oxidian-setup/${SETUP_OLDEST}`, 'oxidian-setup/1000.0.0', 'oxidian-setup', 'oxidian-setup/new', 'Mozilla/5.0', ''];
+	for (const other of others) expect(await listing(code, '?nested=1&files=1', other)).toEqual(all);
 });

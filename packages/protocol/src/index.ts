@@ -58,6 +58,12 @@ export const SETUP_SYNC_SERVER = '0.1.33';
  */
 export const SETUP_SYNC_PLUGIN = '0.2.1';
 
+/**
+ * The oldest release of the Windows setup program that is fit for use: 0.2.0 can close while a list of files is
+ * scrolled. A server lists no files for an older one, which then offers the folders only (`outdatedSetup`).
+ */
+export const SETUP_OLDEST = '0.2.1';
+
 /** Whether release `a` is older than `b` (both "major.minor.patch"). */
 export function olderVersion(a: string, b: string): boolean {
 	const x = a.split('.').map(Number);
@@ -84,6 +90,17 @@ export function buildAtLeast(build: string | null | undefined, min: string): boo
 
 /** Whether a text is a build `buildAtLeast` can compare (for a request naming the oldest build it asks about). */
 export const isBuild = (text: string): boolean => BUILD.test(text);
+
+/**
+ * @description Whether a request comes from a setup program older than `SETUP_OLDEST`, which names itself and its
+ *   release in every request. Any other asker, and a release that can't be read, is not.
+ * @param userAgent - the request's `user-agent`, or null when it has none
+ * @example outdatedSetup('oxidian-setup/0.2.0') // true
+ */
+export function outdatedSetup(userAgent: string | null): boolean {
+	const release = /^oxidian-setup\/(\d{1,9}\.\d{1,9}\.\d{1,9})$/.exec(userAgent ?? '')?.[1];
+	return !!release && olderVersion(release, SETUP_OLDEST);
+}
 
 /** The public repository Cloudflare's "Deploy to Cloudflare" button copies the server from. */
 export const SERVER_REPO = 'Refzlund/project-oxidian-server';
