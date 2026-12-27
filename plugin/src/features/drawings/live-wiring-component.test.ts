@@ -4,7 +4,8 @@ import { Awareness } from 'y-protocols/awareness'
 import { editorPage } from '../../testing/editor-page'
 import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { useTestDom, window } from '../maths-editor/test-dom'
-import { DRAFT_FIELD, type Draft } from '../../shared/live-view'
+import { packetMs } from '../../shared/live-presence'
+import { DRAFT_FIELD, PLACE_FIELD, type Draft } from '../../shared/live-view'
 import type { ParsedDrawing } from './format'
 import { quantized } from './live-drafts'
 import { mapDefaults } from './mindmap'
@@ -40,7 +41,7 @@ beforeAll(async () => {
 afterAll(() => component?.remove())
 
 /** The editor mounted live in edit mode, every draft it sent (in order), what it saved, and its canvas. */
-function mounted(elements: DrawingElement[] = []) {
+function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> = {}) {
 	const doc = window.document as unknown as Document
 	const target = doc.createElement('div')
 	doc.body.appendChild(target)
@@ -50,7 +51,7 @@ function mounted(elements: DrawingElement[] = []) {
 	awareness.on('update', () => sent.push((awareness.getLocalState()?.[DRAFT_FIELD] as Draft | null | undefined) ?? null))
 	const saved: ParsedDrawing[] = []
 	const session = {
-		host: { renderText: () => () => {}, openLink: () => {} },
+		host: { renderText: () => () => {}, openLink: () => {}, ...host },
 		onChange: (drawing: ParsedDrawing) => saved.push(drawing),
 		drawing: { version: 1, elements },
 		file: 'Drawing.md',
@@ -76,6 +77,11 @@ function mounted(elements: DrawingElement[] = []) {
 		sent,
 		saved,
 		canvas,
+		/** Where the others see this person's pointer (null: nowhere). */
+		shownAt: () => {
+			const place = awareness.getLocalState()?.[PLACE_FIELD] as { x: number | null; y: number | null } | undefined
+			return typeof place?.x === 'number' ? [place.x, place.y] : null
+		},
 		done: () => {
 			unmount()
 			target.remove()
@@ -127,6 +133,61 @@ describe('a press with the Line tool, live', () => {
 		expect(last?.state).toBe('dropped')
 		// The line as saved, where it was let go (a draft carries it rounded to hundredths).
 		expect((last!.body as { put: DrawingElement[] }).put).toEqual(saved[0].elements.map(quantized))
+		done()
+	})
+})
+
+describe('the pointer over a host’s layer under the canvas (a PDF’s words), live', () => {
+	const layered = () => {
+		let words!: HTMLElement
+		const editor = mounted([], {
+			background: {
+				mount: (el: HTMLElement) => {
+					words = el.ownerDocument.createElement('span')
+					el.appendChild(words)
+				},
+				view: () => {},
+				unmount: () => {}
+			}
+		})
+		/** The mouse goes from one element to another, as the browser says it. */
+		const moves = async (from: Element, to: Element | null, x: number, y: number) => {
+			const PointerEvent = (window as unknown as { PointerEvent: typeof globalThis.PointerEvent }).PointerEvent
+			const layer = from === editor.canvas ? from : from.parentElement!
+			layer.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: to, clientX: x, clientY: y }))
+			if (to) await over(to, x, y)
+			else await Bun.sleep(packetMs + 20)
+		}
+		const over = async (on: Element, x: number, y: number) => {
+			on.dispatchEvent(pointer('pointermove', x, y))
+			await Bun.sleep(packetMs + 20)
+		}
+		return { ...editor, words, moves, over }
+	}
+
+	test('stays where it is on the page for the others, and follows it there', async () => {
+		const { canvas, words, moves, over, shownAt, done } = layered()
+		await over(canvas, 100, 100)
+		expect(shownAt()).toEqual([100, 100])
+		await moves(canvas, words, 110, 100)
+		expect(shownAt()).toEqual([110, 100])
+		await over(words, 140, 105)
+		expect(shownAt()).toEqual([140, 105])
+		await moves(words, canvas, 150, 110)
+		expect(shownAt()).toEqual([150, 110])
+		done()
+	})
+
+	test('is gone for them once it leaves either for somewhere else', async () => {
+		const { target, canvas, words, moves, over, shownAt, done } = layered()
+		await over(words, 100, 100)
+		await moves(words, target.ownerDocument.body, 0, 0)
+		// (The body takes no part in it: nothing puts the pointer back.)
+		expect(shownAt()).toBeNull()
+		await over(canvas, 120, 100)
+		expect(shownAt()).toEqual([120, 100])
+		await moves(canvas, null, 0, 0)
+		expect(shownAt()).toBeNull()
 		done()
 	})
 })

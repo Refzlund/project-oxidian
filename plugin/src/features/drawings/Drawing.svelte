@@ -1443,9 +1443,25 @@
 	/** The pointer moving over the canvas: sampled for the others, with the offset of a move in hand. */
 	function pointerMoved(e: PointerEvent) {
 		onPointerMove(e)
+		sharePointer(e)
+	}
+
+	/** Shows the others where the pointer is, over the canvas or over the host's layer under it (`backgroundEl`). */
+	function sharePointer(e: PointerEvent) {
 		if (!presence || mode !== 'edit') return
 		pointerClient = { x: e.clientX, y: e.clientY }
 		presence.point(toWorld(e.clientX, e.clientY), shiftInHand())
+	}
+
+	/**
+	 * The pointer left the canvas, or the host's layer: gone for the others, unless it went from one to the other. Over a
+	 * PDF's words the canvas lets it through to them, and it's on the page still.
+	 */
+	function pointerLeft(e: PointerEvent) {
+		const to = e.relatedTarget as Node | null
+		if (svg?.contains(to) || backgroundEl?.contains(to)) return
+		pointerClient = null
+		presence?.point(null)
 	}
 
 	/**
@@ -7348,7 +7364,7 @@
 			<!-- The host's layer (a PDF's pages), under the canvas in its stacking context, so the elements' blends
 			     mix with it. Presses reach it only while a host's tool passes them through; the wheel still pans
 			     and zooms then. -->
-			<div class="oxidian-drawing-background" role="presentation" bind:this={backgroundEl} style:cursor={hostTool?.passThrough ? hostTool.cursor : undefined} onwheel={onWheel}></div>
+			<div class="oxidian-drawing-background" role="presentation" bind:this={backgroundEl} style:cursor={hostTool?.passThrough ? hostTool.cursor : undefined} onwheel={onWheel} onpointermove={sharePointer} onpointerleave={pointerLeft}></div>
 		{/if}
 		<svg
 			bind:this={svg}
@@ -7360,11 +7376,10 @@
 			onpointermove={pointerMoved}
 			onpointerup={released}
 			onpointercancel={onPointerCancel}
-			onpointerleave={() => {
+			onpointerleave={(e) => {
 				iconHover = null
 				eraserAt = null
-				pointerClient = null
-				presence?.point(null)
+				pointerLeft(e)
 			}}
 			onwheel={onWheel}
 			ondblclick={onDoubleClick}
