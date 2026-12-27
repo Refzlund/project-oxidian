@@ -12,7 +12,7 @@
 	→ GOTCHA: PDF.js takes over the buffer it is given, so it always gets a copy of the bytes.
 */
 
-import type { Annotation } from '../core/types'
+import type { Annotation, PageNumber } from '../core/types'
 import { loadPdfLib, openPdf } from '../render/pdfjs'
 import type { PdfDocument, PdfPage, PageViewport } from '../render/pdfjs-types'
 import type { ShownText } from '../save/save-context'
@@ -58,8 +58,14 @@ export interface AnnotationPainter {
 	 *   page of, and `marks` its annotations (read now when missing, their texts with the values there are)
 	 */
 	paint(context: CanvasRenderingContext2D, page: { path: string; page: number; viewport: PageViewport; doc: PdfDocument; marks?: ReadMarks }): Promise<void>
-	/** What the texts among a PDF's annotations say in pictures that are kept: values that aren't ready are waited for, a few seconds at most. */
-	keptTexts(doc: PdfDocument, path: string, annotations: readonly Annotation[]): Promise<(element: TextElement) => ShownText>
+	/**
+	 * What the texts among a PDF's annotations say in pictures that are kept: values that aren't ready are waited for, a
+	 * few seconds at most.
+	 *
+	 * @param annotations - all of the PDF's: a text on one page reads what is given on another
+	 * @param pages - those pictures are made of: only what their texts say is waited for
+	 */
+	keptTexts(doc: PdfDocument, path: string, annotations: readonly Annotation[], pages: readonly PageNumber[]): Promise<(element: TextElement) => ShownText>
 }
 
 let painter: AnnotationPainter | null = null

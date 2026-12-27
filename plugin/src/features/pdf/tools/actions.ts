@@ -393,7 +393,7 @@ export async function imagesAction(app: App, input: InputPdf, options: ImagesOpt
 	const files: TFile[] = []
 	const texts: WrittenTexts = { notReady: new Set(), fromOtherNotes: false }
 	try {
-		const shown = await keptTexts(preview.doc, input.file.path, annotations)
+		const shown = await keptTexts(preview.doc, input.file.path, annotations, options.pages)
 		/** What a text says in the picture of a page, noted for what is said of the pictures. */
 		const written = (page: PageNumber) => (element: TextElement) => {
 			const { text, ready, fromOtherNotes } = shown!(element)

@@ -191,6 +191,22 @@ describe('what *PDF to images* says of the values in its pictures', () => {
 		expect(listening()).toBe(0)
 	})
 
+	test('nor is a text on a page it isn’t to write waited for, but what one it writes reads there is', async () => {
+		const { pictures, cell } = reading('Sum {{Budget:A1}}', { error: sheetLoading })
+		const start = performance.now()
+		expect(await pictures(1, 3)).toEqual([['By Ada'], ['']])
+		expect(performance.now() - start).toBeLessThan(1000)
+		expect(notices.join()).not.toContain('Look at')
+
+		const given = vault([box('set', '$x = Budget:A1 * 2'), box('read', 'Sum {{$x}}, $x + 1 =', 500, 2)])
+		given.service.cellReader = () => cell.answer
+		setTimeout(() => {
+			cell.answer = { value: 7 }
+			given.arrive()
+		}, 150)
+		expect(await given.pictures(2)).toEqual([['Sum 14, $x + 1 = 15']])
+	})
+
 	test('the page of one that takes too long, which isn’t waited for longer, however many pages there are', async () => {
 		const { pictures, listening } = reading('{{Budget:A1}} kr', { error: sheetLoading })
 		// (A second passes each time the clock is looked at.)
