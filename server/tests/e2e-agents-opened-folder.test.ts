@@ -378,7 +378,7 @@ test('what an access made in a marked folder before the server wrote that down w
 	await write(agent, { 'Team/new.md': 'new\n', 'Open/none.md': '' });
 	const db = sql();
 	db.run('DROP TABLE made_closed');
-	db.run('DELETE FROM _migrations WHERE n = (SELECT MAX(n) FROM _migrations)');
+	db.run('DELETE FROM _migrations WHERE n = 48');
 	db.run("UPDATE meta SET value = '1' WHERE key = ?", `closed-given:${agentId}`);
 	migrate(db);
 	expect(db.all<{ path: string }>('SELECT f.path FROM made_closed m JOIN files f ON f.file_id = m.file_id').map((f) => f.path)).toEqual(['Team/new.md']);
