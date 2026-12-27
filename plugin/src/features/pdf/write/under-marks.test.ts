@@ -221,7 +221,10 @@ describe('redacted copies, beside what goes past its box', () => {
 		// (A letter wider than its box, and one that goes past it on the left.)
 		['text box', { annotations: [on('own', 'text', 200, 300, 10, 30, { text: 'WW', fontSize: 24 })] }, [213, 290, 230, 350]],
 		['text box', { annotations: [on('own', 'text', 200, 300, 10, 30, { text: 'WW', fontSize: 24, align: 'right' })] }, [180, 290, 197, 350]],
-		['shape', { annotations: [on('own', 'rectangle', 200, 300, 40, 40, { text: 'Confidential', fontSize: 16, align: 'right' })] }, [160, 290, 190, 350]]
+		['shape', { annotations: [on('own', 'rectangle', 200, 300, 40, 40, { text: 'Confidential', fontSize: 16, align: 'right' })] }, [160, 290, 190, 350]],
+		// (Large type, a little over its box's top; and a label with more lines in its shape than in a narrower one.)
+		['text box', { annotations: [on('own', 'text', 200, 300, 200, 60, { text: 'Words', fontSize: 40 })] }, [200, 362, 300, 380]],
+		['shape', { annotations: [on('own', 'rectangle', 120, 640, 52.44, 40, { text: 'word longer-than-that', fontSize: 20.743 })] }, [120, 555, 172, 575]]
 	]
 	for (const mode of ['editable', 'flatten'] as const) {
 		cases.forEach(([name, { annotations = [], comments }, rect], i) => {
