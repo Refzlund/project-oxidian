@@ -90,6 +90,8 @@ interface ClaimRow {
 
 /** A claim's `heard` is written at most this often. */
 const HEARD_WRITE_MS = 60_000;
+/** `exact_folders.at` of one that has its name from somebody else than who made it exact: that is told as any folder's is. */
+const RENAMED = 0;
 /** Folders remembered in `asked` before it starts over. */
 const ASKED_MAX = 1000;
 
@@ -113,10 +115,10 @@ export class FolderState {
 	state(p: Principal): FoldersState {
 		const reader = this.host.people.authorize(p);
 		this.dropLeft();
-		const set = this.host.sql.all<{ folder_key: string; path: string; by_person: string }>('SELECT folder_key, path, by_person FROM exact_folders ORDER BY folder_key');
+		const set = this.host.sql.all<{ folder_key: string; path: string; by_person: string; at: number }>('SELECT folder_key, path, by_person, at FROM exact_folders ORDER BY folder_key');
 		const exact = set.flatMap((row) => {
 			// (A hidden one is marked for what an agent of theirs was given, not by its name.)
-			const named = !reader.agent && row.by_person === reader.person && !row.path.includes('/.');
+			const named = !reader.agent && row.by_person === reader.person && row.at !== RENAMED && !row.path.includes('/.');
 			if (named || knowsFolder(this.host, reader, row.path)) return [row.path];
 			const asked = this.asked.get(askedKey(reader, row.folder_key));
 			return asked === undefined ? [] : [asked];
@@ -351,14 +353,15 @@ export class FolderState {
 		const moved = (path: string) => [to, relativeTo(path, from)].filter(Boolean).join('/');
 		let changed = false;
 		sql.tx(() => {
-			for (const row of sql.all<{ folder_key: string; path: string; by_person: string }>('SELECT * FROM exact_folders')) {
+			for (const row of sql.all<{ folder_key: string; path: string; by_person: string; at: number }>('SELECT * FROM exact_folders')) {
 				if (!inFolder(row.path, from)) continue;
 				changed = true;
 				if (filesIn(sql, row.path, 1).length) this.leaving.add(row.folder_key);
 				else sql.run('DELETE FROM exact_folders WHERE folder_key = ?', row.folder_key);
 				const target = moved(row.path);
 				if (!isVaultFolder(target, configDir)) continue;
-				this.markExact(target, row.by_person);
+				// (One they rename themselves has its name from them again.)
+				this.markExact(target, row.by_person, person === row.by_person && (row.at !== RENAMED || row.folder_key === foldPath(from)));
 				this.leaving.delete(foldPath(target));
 			}
 			if (person === undefined) return;
@@ -402,8 +405,15 @@ export class FolderState {
 	}
 
 	/** Already so: whose it is to turn off stays as it was. */
-	private markExact(path: string, person: string): void {
-		this.host.sql.run('INSERT INTO exact_folders (folder_key, path, by_person, at) VALUES (?, ?, ?, ?) ON CONFLICT (folder_key) DO UPDATE SET path = excluded.path', foldPath(path), path, person, this.host.now());
+	private markExact(path: string, person: string, isNamed = true): void {
+		this.host.sql.run(
+			`INSERT INTO exact_folders (folder_key, path, by_person, at) VALUES (?, ?, ?, ?)
+			 ON CONFLICT (folder_key) DO UPDATE SET path = excluded.path, at = CASE WHEN by_person = excluded.by_person AND excluded.at != ${RENAMED} THEN excluded.at ELSE at END`,
+			foldPath(path),
+			path,
+			person,
+			isNamed ? this.host.now() : RENAMED
+		);
 	}
 
 	/** Drops the old places of renamed exact folders that hold nothing any more. */
