@@ -527,6 +527,8 @@ export class SyncEngine {
 	}
 	/** The last scan looked at every path (it wasn't stopped, braked or cut short by the request limit). */
 	private scanFinished = false;
+	/** A scan since the start got to every file here: one not recorded by now stays so for a reason (`onDevice`). */
+	private wentThroughAll = false;
 	/** On an agent's machine: whether a scan since the start has looked for what went missing while the program was off. */
 	private missingKnown = false;
 	private readonly progressOf = new Progress();
@@ -941,6 +943,7 @@ export class SyncEngine {
 		this.folderId = null;
 		this.folderLeft = false;
 		this.missingKnown = false;
+		this.wentThroughAll = false;
 		this.noticed = !!this.ports.deleteBrake;
 		this.audienceKnown = false;
 		this.lookedFor.clear();
@@ -6278,11 +6281,16 @@ export class SyncEngine {
 		return modeFor(path, this.modes);
 	}
 
-	/** The synced files this device has that choosing "Not on this device" for a path would remove, and their size. */
-	onDevice(path: string): { files: number; bytes: number } {
+	/**
+	 * @description The synced files this device has that choosing "Not on this device" for a path would remove, and their size.
+	 * → GOTCHA: `isCounted` false: it may be more by the time that choice has its turn, also where nothing is told of here. A file here that sync
+	 *   hasn't recorded yet is among them once it has: before the first look at all of them since the start, and with work ahead in the queue.
+	 *   (A file that is recorded is just that one.)
+	 */
+	onDevice(path: string): { files: number; bytes: number; isCounted: boolean } {
 		const after = withMode(this.modes, path, 'skip');
 		const recs = this.tree.all().filter((r) => within(r.path, path) && modeFor(r.path, after) === 'skip');
-		return { files: recs.length, bytes: recs.reduce((n, r) => n + r.size, 0) };
+		return { files: recs.length, bytes: recs.reduce((n, r) => n + r.size, 0), isCounted: !!this.tree.get(path) || (this.wentThroughAll && !this.queued && !this.burst.size) };
 	}
 
 	/**
@@ -9559,6 +9567,7 @@ export class SyncEngine {
 			);
 			if (!finished) return;
 			this.scanFinished = !heldNow.size;
+			this.wentThroughAll = true;
 			this.lookedFor.clear();
 		} finally {
 			this.progressOf.scan = null;

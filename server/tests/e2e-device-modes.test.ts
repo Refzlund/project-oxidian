@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { online, World, type TestDevice } from './harness';
+import { SyncError } from '@oxidian/protocol';
+import { online, until, World, type TestDevice } from './harness';
 
 /**
  * Choosing what a device keeps ("Not on this device", selective sync wave 1). The phone stops keeping a folder;
@@ -211,5 +212,44 @@ describe('not on this device', () => {
 		await world.settle();
 		expect(has(phone, 'Videos/big.mp4')).toBe(false);
 		expect(laptop.fs.text('Videos/big.mp4')).toBe('MP4 big-video-bytes');
+	});
+
+	test('what choosing would remove is counted only once every file here was looked at since the start', async () => {
+		laptop.fs.put('Counted/a.md', 'a\n');
+		await world.settle();
+		expect(phone.engine.onDevice('Counted')).toEqual({ files: 1, bytes: 2, isCounted: true });
+		// (Made just now, it is recorded before a choice that is made now has its turn.)
+		phone.fs.put('Counted/b.md', 'b\n');
+		phone.engine.fileChanged('Counted/b.md');
+		expect(phone.engine.onDevice('Counted').isCounted).toBe(false);
+		await world.settle();
+		expect(phone.engine.onDevice('Counted')).toEqual({ files: 2, bytes: 4, isCounted: true });
+		// (Told of right after another, it waits a moment for more of them, while nothing is at work.)
+		phone.fs.put('Counted/c.png', 'c\n');
+		for (const path of ['Counted/a.md', 'Counted/c.png']) phone.engine.fileChanged(path);
+		for (; phone.engine.onDevice('Counted').files < 3; await Bun.sleep(1)) expect(phone.engine.onDevice('Counted').isCounted).toBe(false);
+		await world.settle();
+
+		// Started again out of the server's reach: it never gets to look at the files, so something added meanwhile isn't known of.
+		await phone.engine.stop();
+		const { changes } = phone.engine.api;
+		phone.engine.api.changes = () => Promise.reject(new SyncError('network'));
+		await phone.engine.start();
+		await until(() => phone.engine.progress.state !== 'syncing');
+		await phone.engine.idle();
+		expect(phone.engine.onDevice('Counted')).toEqual({ files: 3, bytes: 6, isCounted: false });
+		// (One file it knows of is just that one.)
+		expect(phone.engine.onDevice('Counted/a.md')).toEqual({ files: 1, bytes: 2, isCounted: true });
+		phone.engine.api.changes = changes;
+		// The server's limit cuts the look short: there may be more that it hasn't got to.
+		const { commit } = phone.engine.api;
+		phone.engine.api.commit = () => Promise.reject(new SyncError('rate-limited'));
+		phone.fs.put('Counted/c.png', 'another picture');
+		await phone.engine.syncNow().catch(() => {});
+		expect(phone.engine.onDevice('Counted').isCounted).toBe(false);
+		phone.engine.api.commit = commit;
+		await phone.engine.syncNow();
+		await world.settle();
+		expect(phone.engine.onDevice('Counted').isCounted).toBe(true);
 	});
 });

@@ -23,7 +23,7 @@ import { madePrivateText, OpenCopies, openCopiesBody, type CopiesAsked, type Ope
 import { buildTree } from './tree'
 import { deviceChoice, menuChoices, resultNotice, skipConfirm } from './device-choice'
 import { confirmChoice } from '../../../shared/confirm-choice'
-import type { DeviceMode } from '@oxidian/sync-client'
+import type { DeviceMode, SyncEngine } from '@oxidian/sync-client'
 
 /** File ids already announced (v2: ids; v1 held paths, which re-announced a file after every move). */
 const SEEN_KEY = 'oxidian-sharing-seen-v2'
@@ -33,6 +33,8 @@ const LOOKED_BACK_KEY = 'oxidian-sharing-looked-back'
 const COPIES_KEY = 'oxidian-sharing-open-copies'
 /** How long after the last vault change the marks are looked at again. */
 const REFRESH_DELAY_MS = 4000
+/** How long sync may still load before a person who chose something is told that it waits for that. */
+const SAY_LOADING_MS = 1000
 /** How long the events of one folder rename take to arrive (the folder's and each file's). */
 const MOVE_SETTLE_MS = 400
 
@@ -54,6 +56,11 @@ export class SharingFeature {
 	private moveTimer: number | null = null
 	private readonly lookBack: LookBack
 	private readonly openCopies: OpenCopies
+	/** The choices that wait for sync to have loaded (`loadedEngine`), one for each path: ends it, unasked. */
+	private readonly waits = new Map<string, () => void>()
+	/** Tells of all of them, once they have waited for a while. */
+	private waitNotice: Notice | null = null
+	private waitTimer = 0
 	/** The question about Private folders with nothing in them stands on the screen. */
 	private isAskingOfFolders = false
 
@@ -85,6 +92,7 @@ export class SharingFeature {
 			})
 		)
 		this.registerNavigatorMenus()
+		plugin.register(() => this.waits.forEach((giveUp) => giveUp()))
 
 		this.styleEl = document.head.createEl('style', { attr: { id: 'oxidian-sharing-owners' } })
 		plugin.register(() => this.styleEl?.remove())
@@ -148,15 +156,21 @@ export class SharingFeature {
 	 * Chooses what this device keeps of a file or folder. Removing files here asks first, saying how much goes;
 	 * afterwards a notice says what happened, including anything left because it's open or not sent yet.
 	 * Returns whether it went ahead.
+	 * → KEY: until sync has loaded it knows of no file here, and there would seem to be nothing to ask about: that is waited for first. Until it
+	 *   has gone through them all it may know of too few, and asks without waiting, as that may take long (`skipConfirm`).
 	 */
 	async chooseDeviceMode(path: string, mode: DeviceMode | null): Promise<boolean> {
-		const engine = this.sync.engine
+		const isLate = this.sync.starting
+		const engine = await this.loadedEngine(path)
 		if (!engine) return false
 		const next = mode ?? 'keep'
 		if (next === 'skip') {
-			const { files, bytes } = engine.onDevice(path)
-			const text = skipConfirm(path, files, bytes)
-			if (text && !(await confirmChoice(this.plugin.app, { title: "Don't keep on this device?", message: text, confirm: 'Remove from this device' }))) return false
+			const text = skipConfirm(path, engine.onDevice(path))
+			if (text && !(await confirmChoice(this.plugin.app, { title: "Don't keep on this device?", message: text, confirm: 'Remove from this device', isLate }))) return false
+			if (this.sync.engine !== engine) {
+				new Notice('Sync was stopped or started again before you answered, so nothing was changed.')
+				return false
+			}
 		}
 		try {
 			const result = await engine.setDeviceMode(path, mode)
@@ -166,6 +180,41 @@ export class SharingFeature {
 			new Notice(`Sync: ${e instanceof Error ? e.message : String(e)}`)
 			return false
 		}
+	}
+
+	/**
+	 * The engine once it has loaded what this device has, for a choice for a path. Null, and then the choice isn't made: sync isn't running, or
+	 * it was stopped, couldn't start or began anew before it had loaded (which is told), or something else was chosen for the path since.
+	 */
+	private loadedEngine(path: string): Promise<SyncEngine | null> {
+		const { sync, waits } = this
+		const { engine } = sync
+		if (!engine || !sync.starting) return Promise.resolve(engine)
+		return new Promise((resolve) => {
+			const end = (loaded: SyncEngine | null) => {
+				off()
+				if (waits.get(path) === giveUp) waits.delete(path)
+				if (!waits.size) this.endWaitNotice()
+				resolve(loaded)
+			}
+			const giveUp = () => end(null)
+			const off = sync.onChange(() => {
+				if (sync.engine !== engine) {
+					giveUp()
+					new Notice(`${path}: sync was stopped or started again before it had loaded, so nothing was changed.`)
+				} else if (!sync.starting) end(engine)
+			})
+			if (!waits.size) this.waitTimer = window.setTimeout(() => (this.waitNotice = new Notice('Sync is still loading on this device. What you chose goes on once it has.', 0)), SAY_LOADING_MS)
+			const before = waits.get(path)
+			waits.set(path, giveUp)
+			before?.()
+		})
+	}
+
+	private endWaitNotice(): void {
+		window.clearTimeout(this.waitTimer)
+		this.waitNotice?.hide()
+		this.waitNotice = null
 	}
 
 	private registerNavigatorMenus(): void {

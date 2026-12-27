@@ -40,10 +40,19 @@ describe('words', () => {
 	})
 
 	test('the confirm says how much goes and that it stays elsewhere; nothing here, no confirm', () => {
-		expect(skipConfirm('Archive', 31, 5 * 1024 * 1024)).toBe(
+		expect(skipConfirm('Archive', { files: 31, bytes: 5 * 1024 * 1024, isCounted: true })).toBe(
 			"This removes 31 files in Archive from this device (5.0 MB). They stay on the server and on your other devices, and changes not sent yet go up first. New files from elsewhere won't come here until you choose to keep it again."
 		)
-		expect(skipConfirm('Archive', 0, 0)).toBeNull()
+		expect(skipConfirm('Archive', { files: 0, bytes: 0, isCounted: true })).toBeNull()
+	})
+
+	test('as long as the files here may be more than are known, it asks in any case, and says why', () => {
+		expect(skipConfirm('Archive', { files: 1, bytes: 900, isCounted: false })).toBe(
+			"This removes at least 1 file in Archive from this device (900 B). Sync may not know of everything there yet, so it may be more. They stay on the server and on your other devices, and changes not sent yet go up first. New files from elsewhere won't come here until you choose to keep it again."
+		)
+		expect(skipConfirm('Archive', { files: 0, bytes: 0, isCounted: false })).toBe(
+			"This removes whatever of Archive is on this device. Sync may not know of everything there yet, so it can't say how much that is. It stays on the server and on your other devices, and changes not sent yet go up first. New files from elsewhere won't come here until you choose to keep it again."
+		)
 	})
 
 	test('the notice after a switch', () => {

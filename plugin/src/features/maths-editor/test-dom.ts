@@ -15,8 +15,11 @@ import type { MathLiveModule } from './mathlive-runtime'
 
 export const window = new Window({ url: 'https://oxidian.test/' })
 
-/** Makes this file's DOM the global one (test files share one process, and each sets its own). */
-export function useTestDom() {
+/**
+ * Makes this file's DOM the global one (test files share one process, and each sets its own).
+ * @returns puts back what was there, for a file that runs before others that need the real `Event`
+ */
+export function useTestDom(): () => void {
 	const doc = window.document as unknown as Document
 	// happy-dom has no FontFaceSet; MathLive waits on `document.fonts.ready` and lists `document.fonts`.
 	if (!('fonts' in doc)) {
@@ -26,7 +29,7 @@ export function useTestDom() {
 	}
 	// happy-dom's window never has the system's focus; the editor treats that as the user switching apps.
 	doc.hasFocus = () => true
-	Object.assign(globalThis, {
+	const ours = {
 		window,
 		document: doc,
 		navigator: window.navigator,
@@ -52,7 +55,15 @@ export function useTestDom() {
 		matchMedia: window.matchMedia.bind(window),
 		requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
 		cancelAnimationFrame: clearTimeout
-	})
+	}
+	const before = Object.keys(ours).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
+	Object.assign(globalThis, ours)
+	return () => {
+		for (const [name, was] of before) {
+			if (was) Object.defineProperty(globalThis, name, was)
+			else Reflect.deleteProperty(globalThis, name)
+		}
+	}
 }
 
 /** Where MathLive's browser build is. */
