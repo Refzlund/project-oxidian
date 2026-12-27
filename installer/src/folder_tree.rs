@@ -124,11 +124,13 @@ impl FolderTree {
         // been; files after every folder, since none is a parent.
         let mut by_depth: Vec<(usize, &Entry)> = entries.iter().enumerate().filter(|(_, e)| usable_path(e.path)).collect();
         by_depth.sort_by_key(|(_, e)| (e.file, e.path.matches('/').count()));
-        let mut taken = std::collections::HashSet::new();
+        // Every path taken so far, and whether it is a folder: a file can't hold anything.
+        let mut taken: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
         let mut kept: Vec<(usize, &Entry)> = Vec::new();
         for (order, entry) in by_depth {
-            let parent_known = parent_of(entry.path).is_none_or(|parent| taken.contains(&key(&parent)));
-            if parent_known && taken.insert(key(entry.path)) {
+            let parent_known = parent_of(entry.path).is_none_or(|parent| taken.get(&key(&parent)) == Some(&true));
+            if parent_known && !taken.contains_key(&key(entry.path)) {
+                taken.insert(key(entry.path), !entry.file);
                 kept.push((order, entry));
             }
         }
@@ -350,6 +352,14 @@ mod tests {
 
     fn paths(tree: &FolderTree, rows: &[usize]) -> Vec<String> {
         rows.iter().map(|&r| tree.node(r).path.clone()).collect()
+    }
+
+    /// A list that contradicts itself (a file inside what it says is a file) loses that entry, and setup goes on.
+    #[test]
+    fn a_file_said_to_be_in_a_file_is_left_out() {
+        let file = |path: &str| VaultFile { path: path.into(), size: 0 };
+        let tree = FolderTree::with_files(&[folder("Notes")], &[file("plan"), file("Plan/x.md"), file("Notes/a.md")]);
+        assert_eq!(paths(&tree, &(0..tree.len()).collect::<Vec<_>>()), ["Notes", "Notes/a.md", "plan"]);
     }
 
     #[test]
