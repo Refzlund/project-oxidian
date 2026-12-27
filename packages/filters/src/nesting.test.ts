@@ -91,6 +91,39 @@ describe('an expression nested too deep', () => {
 	});
 });
 
+describe("a base's formulas that read one another", () => {
+	/** So many formulas, each reading the next one in other letter case; `looked` counts how often all of them are gone through. */
+	const row = (count: number) => {
+		const texts = Object.fromEntries(Array.from({ length: count + 1 }, (_, i) => [`Step ${i}`, i === count ? '1' : `formula["step ${i + 1}"] + 1`]));
+		const looked = { times: 0 };
+		const formulas = new Proxy(texts, {
+			ownKeys(all) {
+				looked.times++;
+				return Reflect.ownKeys(all);
+			}
+		});
+		return { formulas, looked };
+	};
+
+	test('all of them are looked through once, however many read another and for however many files', () => {
+		const { formulas, looked } = row(100);
+		for (let i = 0; i < 5; i++) expect(formulaValues(['step 0'], NOTE, { formulas })).toEqual({ values: { 'step 0': 101 }, unsure: [] });
+		expect(looked.times).toBe(1);
+	});
+
+	test('a row of them longer than can be followed has no value the server can be sure of, and fails nothing else', () => {
+		const longer = 20_000;
+		const { formulas } = row(longer);
+		const last = `step ${longer}`;
+		expect(formulaValues(['step 0', last], NOTE, { formulas })).toEqual({ values: { 'step 0': null, [last]: 1 }, unsure: ['step 0'] });
+	});
+
+	test('of two names that differ in letter case only, the one written so is read, and else the first', () => {
+		const formulas = { Cost: '1', cost: '2' };
+		expect(formulaValues(['Cost', 'cost', 'COST'], NOTE, { formulas }).values).toEqual({ Cost: 1, cost: 2, COST: 1 });
+	});
+});
+
 describe('a filter of groups nested too deep', () => {
 	for (const kind of ['and', 'or', 'not']) {
 		test(`${kind}: as deep as may be is worked out, deeper is refused with a word why`, () => {

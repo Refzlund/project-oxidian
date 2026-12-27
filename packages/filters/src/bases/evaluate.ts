@@ -102,7 +102,7 @@ export class Entry implements Scope {
 	 */
 	formula(name: string): BValue | null {
 		const formulas = this.ctx.context.formulas ?? unsure(`formula.${name} without its base`);
-		const key = Object.hasOwn(formulas, name) ? name : (Object.keys(formulas).find((k) => k.toLowerCase() === name.toLowerCase()) ?? name);
+		const key = Object.hasOwn(formulas, name) ? name : (readOnce(formulas).named.get(name.toLowerCase()) ?? name);
 		const known = this.formulaValues.get(key);
 		if (known === RUNNING) obsidianThrows(`the formula "${key}" refers to itself`);
 		if (known) return known;
@@ -156,8 +156,33 @@ class ThisFileValue extends FileValue {
 	}
 }
 
-/** Parsed formulas, per formulas object: a server batch passes the same one for every file. */
-const PARSED = new WeakMap<object, Map<string, BasesExpr | 'empty' | FilterSyntaxError>>();
+/** What is worked out once of a base's formulas, however many files and formulas read them. */
+interface FormulasRead {
+	/** Whether every formula's text is a string. */
+	allText: boolean;
+	/** Each formula's name by its lower case; the first where two differ in letter case only. */
+	named: Map<string, string>;
+	/** The parsed text of those read so far. */
+	parsed: Map<string, BasesExpr | 'empty' | FilterSyntaxError>;
+}
+
+/** By formulas object: a server batch passes the same one for every file. */
+const READ = new WeakMap<object, FormulasRead>();
+
+/** What a base's formulas are, looked through the first time one of them is read. */
+function readOnce(formulas: Readonly<Record<string, unknown>>): FormulasRead {
+	let read = READ.get(formulas);
+	if (read) return read;
+	const named = new Map<string, string>();
+	let allText = true;
+	for (const [name, text] of Object.entries(formulas)) {
+		const lower = name.toLowerCase();
+		if (!named.has(lower)) named.set(lower, name);
+		if (typeof text !== 'string') allText = false;
+	}
+	READ.set(formulas, (read = { allText, named, parsed: new Map() }));
+	return read;
+}
 
 /** One evaluation: the context, the `this` entry, and parsed formulas. */
 export class Evaluation {
@@ -181,10 +206,9 @@ export class Evaluation {
 	 */
 	formula(key: string): BasesExpr | 'empty' {
 		const formulas = this.context.formulas!;
-		if (!Object.values(formulas).every((t) => typeof t === 'string')) return unsure('a base whose formulas are not all text');
-		let cache = PARSED.get(formulas);
-		if (!cache) PARSED.set(formulas, (cache = new Map()));
-		let parsed = cache.get(key);
+		const read = readOnce(formulas);
+		if (!read.allText) return unsure('a base whose formulas are not all text');
+		let parsed = read.parsed.get(key);
 		if (!parsed) {
 			const text = formulas[key] as string;
 			try {
@@ -193,7 +217,7 @@ export class Evaluation {
 				if (!(e instanceof FilterSyntaxError)) throw e;
 				parsed = e;
 			}
-			cache.set(key, parsed);
+			read.parsed.set(key, parsed);
 		}
 		if (parsed instanceof FilterSyntaxError) return unsure(`the formula "${key}", which the server can't parse`);
 		return parsed;
