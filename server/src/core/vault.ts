@@ -800,14 +800,21 @@ export class VaultCore {
 			}
 			const row = this.files.seenAt(reader, path);
 			if (!row) answer.none.push(path);
-			else if (row.kind !== 'note') answer.files[path] = { kind: row.kind, hash: row.hash };
+			else if (row.kind !== 'note') answer.files[path] = { kind: row.kind, hash: row.hash, ...this.changedAt(reader, row.file_id) };
 			else {
 				const text = this.segments.textUpTo(row.file_id, LIMITS.noteTextsNoteMax);
 				read += text?.length ?? LIMITS.noteTextsNoteMax;
-				answer.files[path] = { kind: 'note', hash: text === null ? null : textHash(text) };
+				answer.files[path] = { kind: 'note', hash: text === null ? null : textHash(text), ...this.changedAt(reader, row.file_id) };
 			}
 		}
 		return answer;
+	}
+
+	/** When a file last changed for a reader (`FilesAtAnswer`), as the log has it; a note with a change that isn't in the log yet (`logNote`): now. */
+	private changedAt(reader: Reader, fileId: string): { changed?: number } {
+		if (this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d != null) return { changed: this.now() };
+		const at = this.sql.all<{ at: number | null }>('SELECT MAX(at) AS at FROM log WHERE file_id = ? AND (person IS NULL OR person = ?)', fileId, reader.person)[0]?.at;
+		return at == null ? {} : { changed: at };
 	}
 
 	/**

@@ -393,7 +393,7 @@ test('files/at: as the caller sees them, in any letter case, and long notes in s
 	world.server.advance(31_000);
 	const paths = ['Journal/a.md', 'Work/a.md', 'work/A.md', '.scratch/a.json', 'Nothing.md'];
 	expect((await laptop.engine.api.filesAt(paths)).none).toEqual(['Nothing.md']);
-	expect(await basia.engine.api.filesAt(paths)).toEqual({ files: { 'Work/a.md': { kind: 'note', hash: sha256('mine') }, 'work/A.md': { kind: 'note', hash: sha256('mine') } }, none: ['Journal/a.md', '.scratch/a.json', 'Nothing.md'], later: [] });
+	expect(await basia.engine.api.filesAt(paths)).toEqual({ files: { 'Work/a.md': { kind: 'note', hash: sha256('mine'), changed: expect.any(Number) }, 'work/A.md': { kind: 'note', hash: sha256('mine'), changed: expect.any(Number) } }, none: ['Journal/a.md', '.scratch/a.json', 'Nothing.md'], later: [] });
 
 	const longs = [1, 2, 3, 4].map((n) => `Long ${n}.md`);
 	const first = await laptop.engine.api.filesAt(longs);

@@ -226,8 +226,10 @@ export interface FilesAtAnswer {
 	/**
 	 * By path as it was asked, spelled in the same letter case. `hash`: a note's is the SHA-256 of its text as UTF-8, null when the
 	 * text is over `LIMITS.noteTextsNoteMax`; any other file's is its content hash (over its chunks' hashes).
+	 * `changed`: when the server got its last change (saved, moved, or only now to be seen by the caller), ms since epoch by the
+	 * server's clock: at times a little late, never early. Missing from a server before it, and when it isn't known.
 	 */
-	files: Record<string, { kind: FileKind; hash: string | null }>;
+	files: Record<string, { kind: FileKind; hash: string | null; changed?: number }>;
 	/** Paths where the caller sees no file. */
 	none: string[];
 	/** Paths not looked at, as the notes read came to `LIMITS.noteTextsBytes`: to be asked for again. */
