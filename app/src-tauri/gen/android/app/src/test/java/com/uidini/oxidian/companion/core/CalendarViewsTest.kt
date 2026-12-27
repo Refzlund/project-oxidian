@@ -230,13 +230,13 @@ class CalendarViewsTest {
     // ── Whose reminder rules the phone may say it rings ──
 
     /** A base of birthdays with a reminder rule, its options changed or added to, and the one view's source and plan. */
-    private fun birthdays(vararg options: Pair<String, Any>, conditions: List<JSONObject> = emptyList(), filters: String? = null): Pair<ViewPlan, ViewSource> {
+    private fun birthdays(vararg options: Pair<String, Any>, conditions: List<JSONObject> = emptyList(), filters: String? = null, baseFilters: Any? = null): Pair<ViewPlan, ViewSource> {
         val view = JSONObject().put("type", "oxidian-calendar").put("name", "Birthdays").put("properties:start", JSONArray(listOf("Date of Birth")))
             .put("repeatAll", "Every year")
             .put("entryReminders", JSONArray(listOf(JSONObject().put("conditions", JSONArray(conditions)).put("reminders", JSONArray(listOf("1 day before at 09:00"))))))
         filters?.let { view.put("filters", JSONObject().put("and", JSONArray(listOf(it)))) }
         for ((key, value) in options) view.put(key, value)
-        val plan = CalendarViews.plan(CalendarPref.View("Family.base", "Birthdays"), listOf(base("Family.base", JSONObject().put("views", JSONArray(listOf(view))))), settings)
+        val plan = CalendarViews.plan(CalendarPref.View("Family.base", "Birthdays"), listOf(base("Family.base", JSONObject().put("views", JSONArray(listOf(view))).putOpt("filters", baseFilters))), settings)
         return plan to plan.shown!!.sources.single()
     }
 
@@ -318,14 +318,26 @@ class CalendarViewsTest {
     }
 
     @Test
-    fun aFilterThatReadsAnotherNoteIsNotCertain() {
-        // That one may change while this phone has no signal, and the birthday's own note tells nothing of it.
-        for (filter in listOf("Group.asFile().properties.Kind == \"family\"", "file(\"Family\").tags.contains(\"on\")", "link(Group).asFile ().hasTag(\"family\")")) {
+    fun aFilterThatGoesByOtherNotesIsNotCertain() {
+        // Another note may change, and the birthday's own tells nothing of it.
+        val reading = listOf("Group.asFile().properties.Kind == \"family\"", "file(\"Family\").tags.contains(\"on\")", "link(Group).asFile ().hasTag(\"family\")", "(Group.asFile)().hasTag(\"family\")")
+        // Nor of a note that is made or moved, so that a link leads there from then on.
+        val linking = listOf(
+            "Group == link(\"Family\")", "Group != \"[[Family]]\"", "[Group].contains(Link (\"Groups/Family\"))", "Group.linksTo(this)",
+            "file.hasLink(\"Family\")", "file.links.contains(Group)", "file . embeds.contains(Group)", "file[\"links\"].contains(Group)",
+        )
+        for (filter in reading + linking) {
             val (plan, source) = birthdays(filters = filter)
             assertFalse(filter, certain(plan, source, answered(source, bo)))
         }
-        // The note's own file, and a link that is only compared.
-        for (filter in listOf("file.hasTag(\"family\")", "Group == link(\"Family\")", "Profile == 1")) {
+        // For the whole base, and deep inside.
+        val deep = JSONObject().put("or", JSONArray(listOf("Family == true", JSONObject().put("not", JSONArray(listOf("file.hasLink(\"Family\")"))))))
+        for (filter in listOf(linking.first(), deep)) {
+            val (plan, source) = birthdays(baseFilters = filter)
+            assertFalse(filter.toString(), certain(plan, source, answered(source, bo)))
+        }
+        // The note's own file, and names that only look like it.
+        for (filter in listOf("file.hasTag(\"family\")", "file.hasProperty(\"links\")", "Profile == 1", "link == true", "file.inFolder(\"My links\")")) {
             val (plan, source) = birthdays(filters = filter)
             assertTrue(filter, certain(plan, source, answered(source, bo)))
         }

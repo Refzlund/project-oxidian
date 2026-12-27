@@ -126,8 +126,13 @@ object CalendarViews {
     /** Why a base can be out of the phone's sight: the phone sees what its person may, so it's hidden or gone. */
     private const val SHARED = "(is it shared with you?)"
 
-    /** In a filter's text: what makes its answer for a note another one, or may, though that note doesn't change: the time, or another note. */
-    private val CHANGES_BY_ITSELF = Regex("""\b(now|today|asFile|file)\s*\(|\bformula\b""", RegexOption.IGNORE_CASE)
+    /**
+     * In a filter's text: what makes its answer for a note another one, or may, though that note doesn't change. The time;
+     * another note's properties; and links, also ones that are only compared: which note a link leads to, if any, goes by which
+     * notes there are.
+     * → GOTCHA: two properties that hold links (`Group == Owner`) and months counted from today (`> "1M"`) don't show in the text.
+     */
+    private val CHANGES_BY_ITSELF = Regex("""\b(now|today|asFile|file|link|hasLink|linksTo)\s*\)*\s*\(|\bformula\b|\[\[|\bfile\s*(\.\s*|\[\s*.)(links|embeds)\b""", RegexOption.IGNORE_CASE)
 
     /** The zone a spec is made with where only its other parts are compared. */
     private const val ZONE_ASIDE = "UTC"
@@ -280,8 +285,8 @@ object CalendarViews {
      *   - a property was left out for the server's limit, or a rule compares one the phone can't read;
      *   - the filter or a rule goes by the time of day or the date, or by a formula, which may (the phone doesn't get its
      *     text): the notes are those of the last fetch, and Obsidian goes by a report for a day;
-     *   - the filter reads another note (`link.asFile()`, `file(…)`): Obsidian looks only at whether the note itself, the
-     *     view's base or the Calendars note changed since the report;
+     *   - the filter reads another note (`link.asFile()`, `file(…)`) or compares links: Obsidian looks only at whether the
+     *     note itself, the view's base or the Calendars note changed since the report;
      *   - the view's Limit leaves notes out: which of those its Sort finds equal stay isn't the same everywhere.
      * @param stored - the source's stored record
      * @param notes - its notes
