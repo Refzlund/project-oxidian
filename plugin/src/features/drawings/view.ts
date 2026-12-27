@@ -3,7 +3,7 @@ import { debounce, Notice, Scope, TextFileView, type Menu, type TFile, type Work
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
 import { drawingProperty, findDrawingBlocks, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
-import { LostWords, type HiddenWords } from './lost-words'
+import { hiddenIn, LostWords, nameOf, type HiddenWords } from './lost-words'
 import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { recordOf } from '@oxidian/notes'
 import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
@@ -44,18 +44,23 @@ export interface ViewModes {
 	openAsMarkdown(leaf: WorkspaceLeaf): void
 }
 
-/** The hidden words told of, by the drawing's path: opened again before they go, it says them no second time. */
-const toldBefore = new Set<string>()
-const toldName = (path: string | null, { id, hidden }: HiddenWords) => JSON.stringify([path, id, hidden])
+/** The hidden words told of, by the drawing's path, while its note has them: opened again meanwhile, it says them no second time. */
+const toldBefore = new Map<string | null, Set<string>>()
 
-/** Those of `words` that weren't told of in the drawing at `path` before. */
+/** Those of `words` that weren't told of in the drawing at `path` before; they count as told of from now on. */
 function notToldYet(path: string | null, words: readonly HiddenWords[]): HiddenWords[] {
-	return words.filter((one) => {
-		const name = toldName(path, one)
-		if (toldBefore.has(name)) return false
-		toldBefore.add(name)
-		return true
-	})
+	const told = toldBefore.get(path) ?? new Set()
+	const news = words.filter((one) => !told.has(nameOf(one)))
+	toldBefore.set(path, new Set([...told, ...news.map(nameOf)]))
+	return news
+}
+
+/** Forgets those told of that the drawing at `path` hides no more: lost once more, they are told of once more. */
+function forgetTold(path: string | null, drawing: () => ParsedDrawing) {
+	const told = toldBefore.get(path)
+	if (!told?.size) return
+	const there = new Set(hiddenIn(drawing()).map(nameOf))
+	for (const name of told) if (!there.has(name)) told.delete(name)
 }
 
 /**
@@ -239,6 +244,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#session.file = this.file?.path ?? null
 		this.#session.path = this.#session.file
 		this.#session.drawing = readDrawingNote(data).drawing
+		forgetTold(this.#session.file, () => this.#session.drawing)
 		this.#tellOfWords(notToldYet(this.#session.file, this.#lostWords.opened(this.#session.drawing)))
 		// (Once the note is known: its comments follow the path, `comment-host.ts`.)
 		this.#textChanged()
@@ -469,7 +475,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.data = writeDrawingNote(this.data, drawing)
 		this.#unwritten = null
 		this.#lostWords.changed(drawing)
-		this.#tellOfWords(this.#lostWords.wrote(() => readDrawingNote(this.data).drawing))
+		const written = () => readDrawingNote(this.data).drawing
+		forgetTold(this.#session.file, written)
+		this.#tellOfWords(this.#lostWords.wrote(written))
 	}
 
 	// ── Bound live (LiveHost) ──
@@ -689,7 +697,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#onDisk = text
 		// (Written over it: a shape changed here takes the words along that others left in it.)
 		const told = this.#lostWords.arrived(theirs, next)
-		for (const one of told) toldBefore.add(toldName(this.#session.file, one))
+		forgetTold(this.#session.file, () => theirs)
+		// (Lost again while it is open, they are told of again, whatever was told before.)
+		notToldYet(this.#session.file, told)
 		this.#tellOfWords([...told, ...(data === text ? [] : this.#lostWords.wrote(() => readDrawingNote(data).drawing))])
 		if (this.#pending) this.requestSave()
 		this.#textChanged()

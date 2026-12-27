@@ -22,13 +22,14 @@ export interface HiddenWords {
 }
 
 /** Every line's words in `drawing` that its shape doesn't show. (Another program can have written anything as a shape's text.) */
-function hiddenIn(drawing: ParsedDrawing): HiddenWords[] {
+export function hiddenIn(drawing: ParsedDrawing): HiddenWords[] {
 	return drawing.elements.flatMap((el) =>
 		otherVersions(el).flatMap(({ text }) => (hasWords(text) && text !== el.text ? [{ id: el.id, shown: hasWords(el.text) ? el.text : '', hidden: text }] : []))
 	)
 }
 
-const nameOf = ({ id, hidden }: HiddenWords) => `${id} ${hidden}`
+/** One of them, told apart from the others of its drawing. */
+export const nameOf = ({ id, hidden }: HiddenWords) => `${id} ${hidden}`
 
 /** Says which words to tell of, once each, for one open drawing. */
 export class LostWords {

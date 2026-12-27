@@ -835,6 +835,15 @@ describe('two people in one drawing, live', () => {
 		await view.loadFile(vault.file('Again'))
 		expect(view.liveText()).toBe(both)
 		expect(notices.slice(from)).toHaveLength(1)
+
+		// Written again, they are shown. Lost once more while the drawing is closed, that is told.
+		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		session.edit((els) => els.map((e) => ({ ...e, text: 'Mine' })))
+		view.liveSent(view.liveText())
+		await view.loadFile(vault.file('Other'))
+		vault.outside('Again', both)
+		await view.loadFile(vault.file('Again'))
+		expect(notices.slice(from)).toHaveLength(2)
 	})
 
 	test('words that go with a change made here before they arrived are told too, and none of another drawing’s', async () => {
