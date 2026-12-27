@@ -3,8 +3,10 @@
 	       A person's colour
 	──────────────────────────────
 	What a person's cursors, selections and comments are drawn in, for everybody: the colour they chose, else one
-	worked out from their id, so two people who chose none can be told apart, and each looks the same in every note,
-	sheet, drawing and PDF, on every device.
+	worked out from their id, so each looks the same in every note, sheet, drawing and PDF, on every device.
+
+	→ GOTCHA: two people who chose none mostly differ, but not for certain: about 1 pair in 12 lies within 15° of hue
+	  of each other, which is hard to tell apart. Choosing a colour is the way out.
 */
 
 /** Whether a text is a colour as settings and the server hold one, `#rrggbb`. */
