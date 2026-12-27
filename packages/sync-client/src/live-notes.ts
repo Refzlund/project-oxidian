@@ -1307,13 +1307,20 @@ export class NoteDocs {
 			}
 			// Whether what is said below leaves out something of ours: a catch-up that waits then still goes.
 			let leftOut = false;
+			const answer = (key: string, ours: Uint8Array) => {
+				if (ours.length <= LIMITS.segmentTarget) return void this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
+				// (As much as could make a segment too large: over the socket that is refused, in a catch-up the server may take it.)
+				leftOut = true;
+				this.dirty.add(msg.file);
+				this.scheduleFlush();
+			};
 			if (keys.length === 1 && keys[0] === msg.file) {
 				const doc = this.docs.get(msg.file);
 				if (!doc) return;
 				const theirs = fromBase64(msg.update);
 				Y.applyUpdate(doc, theirs, REMOTE);
 				const ours = lacking(doc, theirs, fromBase64(msg.sv));
-				if (ours) this.conn.send(encodeFrame({ type: FRAME.update, file: msg.file, payload: ours }));
+				if (ours) answer(msg.file, ours);
 			} else {
 				// What the server lacks, per segment; what we lack arrives as frames.
 				for (const key of keys) {
@@ -1326,7 +1333,7 @@ export class NoteDocs {
 					// does no harm; from anyone else they'd be refused, over and over. One made here is known by the catch-up it
 					// waits for, which compares.
 					if (msg.level === 'read' && !Y.decodeUpdate(ours).structs.length) leftOut = true;
-					else this.conn.send(encodeFrame({ type: FRAME.update, file: key, payload: ours }));
+					else answer(key, ours);
 				}
 			}
 			const levelWas = live.level;

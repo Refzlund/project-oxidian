@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { SyncError } from '@oxidian/protocol'
+import { LIMITS, SyncError } from '@oxidian/protocol'
 import { idsIn, pdfOfNote } from '@oxidian/notes/pdf-notes'
 import { NoteMerges } from '@oxidian/sync-client'
 import { offline, online, until, World, type JoinOptions, type TestDevice } from '../../../../../server/tests/harness'
@@ -197,6 +197,30 @@ test('a PDF moved away, put there once more, and marked: the marks stay with tha
 	expect(arthur.fs.files.has(away)).toBe(true)
 })
 
+/** Strokes as long as somebody draws them. */
+const drawn = (count: number) => Array.from({ length: count }, (_, n) => stroke(`c${n}`, { points: Array.from({ length: 70 }, (_, at) => [at, n, 0.5]) }))
+/** Of a note with very many marks: how many both have in each one, and that nothing was kept aside. */
+function marksOfBoth(): Record<string, number>[] {
+	expect([...arthur.events, ...basia.events].filter(({ type }) => ['conflict', 'refused', 'unsaved'].includes(type))).toEqual([])
+	return [arthur, basia].map((d) => Object.fromEntries([...d.fs.files.keys()].filter((path) => path.includes('.annotations')).map((path) => [path, idsIn(d.fs.text(path)!).size])))
+}
+
+test('more than one part of a note holds, drawn with no connection while the PDF is open: all of it goes in', async () => {
+	await start()
+	arthur.fs.put(note, noteWith(stroke('a1'), stroke('a2')))
+	await world.settle()
+	const open = (await basia.engine.openNote(note))!
+	await until(() => open.answered === true)
+	await offline(basia)
+	const [first] = open.segments()
+	first!.insert(first!.toString().indexOf(stroke('a2')), drawn(1500).join('\n') + '\n')
+	await online(basia)
+	await until(() => idsIn(arthur.fs.text(note)!).size === 1502, 20_000).catch(() => undefined)
+	open.close()
+	await world.settle(6)
+	expect(marksOfBoth()).toEqual([{ [note]: 1502 }, { [note]: 1502 }])
+}, 40_000)
+
 describe('the answer to her first save got lost', () => {
 	const typed = (id: string, text: string) => JSON.stringify({ id, type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text })
 
@@ -311,6 +335,17 @@ describe('the answer to her first save got lost', () => {
 		})
 		expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b2'] })
 	})
+
+	test.each([false, true])('she draws on, more than one part of a note holds: all of it goes in, also with the PDF open: %p', async (isOpen) => {
+		const more = drawn(1500)
+		expect(more.join('\n').length).toBeGreaterThan(LIMITS.segmentHardCap)
+		await lostAnswer(noteWith(stroke('b1'), stroke('b2')), async () => {
+			if (isOpen) basia.engine.on('note-created', () => void basia.engine.openNote(note))
+			basia.fs.put(note, noteWith(stroke('b1'), ...more))
+		})
+		expect(marksOfBoth()).toEqual([{ [note]: 1502 }, { [note]: 1502 }])
+		expect(basia.fs.text(note)).not.toContain('"b2"')
+	}, 30_000)
 
 	test('it got there, and the connection went before the note itself came: the same', async () => {
 		const text = await lostAnswer(noteWith(typed('b1', 'H'), stroke('b2')), noteWith(typed('b1', 'Hello, this is what I meant')), undefined, true)
