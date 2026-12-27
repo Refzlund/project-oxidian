@@ -155,6 +155,7 @@ describe('frontmatter as Obsidian 1.15.1 reads it', () => {
 			error: {
 				error: 'frontmatter',
 				message: 'the frontmatter gives no properties: Map keys must be unique',
+				saysPrivate: true,
 				facts: { properties: {}, tags: ['body'], links: ['Link'], embeds: ['pic.png'], hasCode: false },
 			},
 		});

@@ -1,7 +1,7 @@
 import { accessFor, agentSees, attachmentAccess, compileRule, loosest, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
-import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type FileFacts, type Level, type PathSetting } from '@oxidian/protocol';
+import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type Level, type PathSetting } from '@oxidian/protocol';
 import { AGENT_EDITOR, agentOf, levelFor, type Reader } from './access';
 import { WAITING, WAITS, type AgentMade } from './agent-made';
 import type { AgentPrivacy } from './agent-privacy';
@@ -16,6 +16,7 @@ import type { People } from './people';
 import { inFolder } from './folder-state';
 import { getFile, handedFrom, pathKey, type FileRow, type NoteRef } from './rows';
 import type { Sql } from './sql';
+import { UnreadNotes } from './unread-notes';
 
 interface SettingRow {
 	owner: string;
@@ -90,6 +91,8 @@ export class Sharing implements EmbedAccessHost {
 	readonly embedAccess: EmbedAccess;
 	/** What showed attachments before they came. */
 	readonly lastShown: LastShown;
+	/** Notes that are Private though their properties can't be read. */
+	readonly unreadNotes: UnreadNotes;
 	/** While the files of somebody who is removed go over to an admin: whose they were, and which. */
 	private goingOver: { from: string; files: ReadonlySet<string> } | null = null;
 
@@ -105,6 +108,7 @@ export class Sharing implements EmbedAccessHost {
 		this.lanes = new LanePlaces(sql, () => attachments.forgetKnown());
 		this.embedAccess = new EmbedAccess(sql, this, configDir, now);
 		this.lastShown = new LastShown(sql, this, configDir, now);
+		this.unreadNotes = new UnreadNotes(sql, this);
 	}
 
 	/** Rules and marks may have been put back as they were (a transaction undone): read again when asked for. */
@@ -290,7 +294,7 @@ export class Sharing implements EmbedAccessHost {
 
 	/**
 	 * Whether a file's place and what it says itself leave it open to somebody, or to whoever is invited next: whatever the notes that
-	 * embed it say, or is held back of it. One that can't be read says nothing.
+	 * embed it say, or is held back of it. One that can't be read says nothing, but for its being Private (`accessFor`).
 	 */
 	opensTo(row: FileRow, person = NEWCOMER): boolean {
 		return this.byItself(row, person) !== 'hidden';
@@ -299,7 +303,8 @@ export class Sharing implements EmbedAccessHost {
 	private byItself(row: FileRow, person: string): Level {
 		if (this.settingsCovering(row).length) return 'hidden';
 		const facts = factsOf(row);
-		return accessFor(person, { path: row.path, owner: row.owner, scope: row.scope, facts: 'error' in facts ? EMPTY_FACTS : facts }, this.rulesFor(row), null);
+		const says = 'error' in facts && !facts.saysPrivate ? EMPTY_FACTS : facts;
+		return accessFor(person, { path: row.path, owner: row.owner, scope: row.scope, facts: says }, this.rulesFor(row), null);
 	}
 
 	/**
@@ -636,6 +641,7 @@ export class Sharing implements EmbedAccessHost {
 	 */
 	changed(fileId: string, editor: Editor, created = false, was?: string, making = false): string[] {
 		const tightened = this.recompute(fileId, editor, created, was, making);
+		if (tightened.length) this.unreadNotes.closed(fileId);
 		// (Nobody has a new one yet.)
 		if (!created) {
 			if (was !== undefined) this.agentMade.movedOn(fileId, was);
@@ -1407,10 +1413,10 @@ function loosestOf(notes: readonly NoteRef[], levelOf: (note: NoteRef) => Level)
 }
 
 /** A file's stored facts, read; an error when it has none it should have, or they can't be read. */
-export function factsOf(row: FileRow): FileFacts | { error: string } {
+export function factsOf(row: FileRow): AccessFile['facts'] {
 	if (!row.facts) return row.kind === 'note' ? { error: 'unread' } : EMPTY_FACTS;
 	try {
-		const parsed = JSON.parse(row.facts) as FileFacts | { error: string };
+		const parsed = JSON.parse(row.facts) as AccessFile['facts'];
 		return parsed;
 	} catch {
 		return { error: 'unreadable' };

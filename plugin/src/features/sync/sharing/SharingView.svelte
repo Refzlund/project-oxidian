@@ -3,8 +3,8 @@
 	import { onMount } from 'svelte'
 	import { AGENT_MADE, UNSHOWN } from '../held'
 	import type { SharingModel } from './model.svelte'
-	import { isMarkedOpen, toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
-	import { ABOUT_COPIES, ABOUT_PRIVATE, accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel } from './wording'
+	import { isMarkedOpen, isUnreadable, toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
+	import { ABOUT_COPIES, ABOUT_PRIVATE, accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, lockText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel, UNREADABLE, UNREADABLE_HELP } from './wording'
 	import { choiceText, demandText, menuChoices, modeIcon, modeLabel, MODE_CHOICES } from './device-choice'
 
 	interface Props {
@@ -64,7 +64,7 @@
 		const menu = new Menu()
 		const open = isMarkedOpen(node)
 		if (toggle.locked) {
-			const why = open ? markedOpenText(node, toggle.folder) : `${lockedText(toggle.folder)}. Share that folder to change this.`
+			const why = open && !toggle.unreadable ? markedOpenText(node, toggle.folder) : lockText(toggle)
 			menu.addItem((item) => item.setTitle(why).setIcon('lock').setDisabled(true))
 		}
 		menu.addItem((item) =>
@@ -281,7 +281,7 @@
 							<button
 								class={['oxidian-sharing-pill', 'is-menu', `is-${p.tone}`, { 'is-locked': toggle.state === 'on' && toggle.locked }]}
 								data-pill={node.path}
-								aria-label={toggle.state === 'on' && toggle.locked && !isMarkedOpen(node) ? `${lockedText(toggle.folder)}` : 'Shared or Private: click to choose'}
+								aria-label={toggle.state === 'on' && toggle.locked && !isMarkedOpen(node) ? (toggle.unreadable ? UNREADABLE : lockedText(toggle.folder)) : 'Shared or Private: click to choose'}
 								aria-haspopup="menu"
 								tabindex="-1"
 								disabled={model.busy}
@@ -378,12 +378,14 @@
 	{@const toggle = toggleOf(node)}
 	{@const open = isMarkedOpen(node)}
 	{@const reasons = open ? node.reasons.filter((r) => r.kind === 'rule') : node.reasons}
-	<p><strong>{statusLabel(node, model.names)}</strong>{node.status === 'becoming' && node.opensAt !== null ? ` ${countdown(node.opensAt, model.now)}` : ''}</p>
+	{@const locked = toggle.state === 'on' && toggle.locked ? toggle : null}
+	<p><strong>{locked?.unreadable && node.status === 'private' ? UNREADABLE : statusLabel(node, model.names)}</strong>{node.status === 'becoming' && node.opensAt !== null ? ` ${countdown(node.opensAt, model.now)}` : ''}</p>
 	{#if open}
-		<p>{markedOpenText(node, toggle.state === 'on' && toggle.locked ? toggle.folder : null)}</p>
-	{:else if toggle.state === 'on' && toggle.locked}
-		<p>{lockedText(toggle.folder)}. Move it out of that folder to share it.</p>
+		<p>{markedOpenText(node, locked && !locked.unreadable ? locked.folder : null)}</p>
+	{:else if locked && !locked.unreadable}
+		<p>{lockedText(locked.folder)}. Move it out of that folder to share it.</p>
 	{/if}
+	{#if isUnreadable(node)}<p>{UNREADABLE_HELP}</p>{/if}
 	{@const lines = accessLines(node, model.names, model.now, model.skew)}
 	{#if lines.length}
 		<h4>Who can see it</h4>

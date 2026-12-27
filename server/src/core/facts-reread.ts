@@ -36,6 +36,10 @@ import type { Sql } from './sql';
 	→ NOTE: until the pass reaches a long note, an edit to one of its later segments reads only from that segment
 	  on (segments.ts `readFrom`): the note's facts are stamped with this reader while its first segment's, and so
 	  its properties, are still the older reader's, until the pass reads every segment.
+	→ NOTE: a second pass (UNREAD_NOTES) goes over the notes that couldn't be read alone, once: what is kept of one says since whether it's
+	  Private all the same (`saysPrivate`), and nothing else reads differently. A new FACTS_READER for that would have every note's facts
+	  written again, and views would read them as unread until then. A block that never closes was no error, so a note with one says it only
+	  once it's edited.
 */
 
 /** Notes read per step: each loads its note's text, which a request's or an alarm's time has to fit. */
@@ -53,9 +57,24 @@ export interface NoteReread {
 	chars: number;
 }
 
-/** Where the pass has got to, as `meta` keeps it under `facts_read` (JSON). */
+/** Which notes a pass reads again (see the banner). */
+interface Pass {
+	/** What `meta` keeps its place under. */
+	key: string;
+	/** Raised when they have to be read once more. */
+	version: number;
+	/** SQL: which of the live notes. */
+	where: string;
+}
+
+/** Every note, once for each reader. */
+const ALL_NOTES: Pass = { key: 'facts_read', version: FACTS_READER, where: '1' };
+/** Those whose facts couldn't be read: kept, these begin with the error (metadata's `storedFacts`). */
+export const UNREAD_NOTES: Pass = { key: 'facts_read_unread', version: 1, where: `facts LIKE '{"error"%'` };
+
+/** Where a pass has got to, as `meta` keeps it (JSON). */
 interface Progress {
-	/** The FACTS_READER this pass reads with: a stored one unlike the current reader's starts a new pass. */
+	/** The version this pass reads with (`Pass`): a stored one unlike the current one starts a new pass. */
 	reader: number;
 	/** The `files` rowid of the last note read; null once the pass has read every note. */
 	after: number | null;
@@ -69,15 +88,15 @@ interface Progress {
 
 const isTexts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 
-/** Whether a stored value is this reader's progress, every field of the shape `step` writes. */
-function isProgress(v: unknown): v is Progress {
+/** Whether a stored value is this version's progress, every field of the shape `step` writes. */
+function isProgress(v: unknown, version: number): v is Progress {
 	if (!v || typeof v !== 'object') return false;
 	const p = v as Record<string, unknown>;
-	return p.reader === FACTS_READER && (p.after === null || typeof p.after === 'number') && isTexts(p.retry) && isTexts(p.failed) && isTexts(p.failedTwice);
+	return p.reader === version && (p.after === null || typeof p.after === 'number') && isTexts(p.retry) && isTexts(p.failed) && isTexts(p.failedTwice);
 }
 
 /**
- * The once-per-reader pass over stored notes (see the banner). The vault calls `step` from `tick`, so every
+ * A once-per-version pass over stored notes (see the banner). The vault calls `step` from `tick`, so every
  * request and alarm moves it on, and asks `pending` for its alarm.
  */
 export class FactsReread {
@@ -89,10 +108,12 @@ export class FactsReread {
 	/**
 	 * @param readNote - reads one live note's facts again, as after an edit; may throw (the note is then listed
 	 *   as failed); a note that is gone or no longer live reads as unchanged
+	 * @param pass - which notes, and where its place is kept
 	 */
 	constructor(
 		private readonly sql: Sql,
-		private readonly readNote: (fileId: string) => NoteReread
+		private readonly readNote: (fileId: string) => NoteReread,
+		private readonly pass = ALL_NOTES
 	) {}
 
 	/** Whether a step still has work: the alarm then comes at once. */
@@ -157,20 +178,20 @@ export class FactsReread {
 		else progress.after = taken === queue.length && queue.length < NOTES_PER_STEP ? null : queue[taken - 1]!.rid;
 		this.finished = progress.after === null && progress.retry.length === 0;
 		const json = JSON.stringify(progress);
-		if (json !== kept) this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('facts_read', ?)", json);
+		if (json !== kept) this.sql.run(`INSERT OR REPLACE INTO meta (key, value) VALUES ('${this.pass.key}', ?)`, json);
 	}
 
 	/** The next live notes after `after`, in `files` order. */
 	private notesAfter(after: number): { fileId: string; rid: number }[] {
 		return this.sql
-			.all<{ rid: number; file_id: string }>("SELECT rowid AS rid, file_id FROM files WHERE kind = 'note' AND deleted = 0 AND rowid > ? ORDER BY rowid LIMIT ?", after, NOTES_PER_STEP)
+			.all<{ rid: number; file_id: string }>(`SELECT rowid AS rid, file_id FROM files WHERE kind = 'note' AND deleted = 0 AND rowid > ? AND ${this.pass.where} ORDER BY rowid LIMIT ?`, after, NOTES_PER_STEP)
 			.map((r) => ({ fileId: r.file_id, rid: r.rid }));
 	}
 
 	/** The stored progress; a new pass from the first note when none is kept for this reader in the shape written. */
 	private progress(): Progress {
-		const fresh: Progress = { reader: FACTS_READER, after: 0, retry: [], failed: [], failedTwice: [] };
-		const stored = this.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'facts_read'")[0]?.value;
+		const fresh: Progress = { reader: this.pass.version, after: 0, retry: [], failed: [], failedTwice: [] };
+		const stored = this.sql.all<{ value: string }>(`SELECT value FROM meta WHERE key = '${this.pass.key}'`)[0]?.value;
 		if (stored === undefined) return fresh;
 		let parsed: unknown;
 		try {
@@ -181,6 +202,6 @@ export class FactsReread {
 			if (e instanceof SyntaxError) return fresh;
 			throw e;
 		}
-		return isProgress(parsed) ? parsed : fresh;
+		return isProgress(parsed, this.pass.version) ? parsed : fresh;
 	}
 }

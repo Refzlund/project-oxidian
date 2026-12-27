@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { FACTS_READER } from '@oxidian/metadata';
-import { FactsReread, type NoteReread } from '../src/core/facts-reread';
+import { FactsReread, UNREAD_NOTES, type NoteReread } from '../src/core/facts-reread';
 import { migrate } from '../src/core/schema';
 import type { Sql } from '../src/core/sql';
 import { bunSql } from '../src/local/bun-sql';
@@ -217,5 +217,23 @@ describe('a note that fails', () => {
 		}).pass);
 		expect(progressOf(sql).failed.length).toBe(100);
 		expect(errors).toHaveBeenCalledTimes(130);
+	});
+});
+
+describe('the pass over the notes that couldn\'t be read', () => {
+	test('reads those alone, once, and keeps its place beside the other pass', () => {
+		const sql = vaultWith(50);
+		for (const i of [3, 30, 44]) sql.run('UPDATE files SET facts = ? WHERE file_id = ?', JSON.stringify({ error: 'frontmatter', reader: FACTS_READER }), `n${i}`);
+		sql.run('UPDATE files SET facts = ? WHERE file_id = ?', JSON.stringify({ properties: { error: 'late' }, reader: FACTS_READER }), 'n5');
+		finish(reading(sql).pass);
+		const all = progressOf(sql);
+
+		const seen: string[] = [];
+		const pass = () => new FactsReread(sql, (fileId) => (seen.push(fileId), { changed: false, chars: 1 }), UNREAD_NOTES);
+		expect(finish(pass())).toBe(1);
+		expect(seen).toEqual(['n3', 'n30', 'n44']);
+		expect(finish(pass())).toBe(1);
+		expect(seen.length).toBe(3);
+		expect(progressOf(sql)).toEqual(all);
 	});
 });

@@ -352,7 +352,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	}
 	if (method === 'GET' && rest === 'snapshot') return json(await call('snapshot', p));
 	if (method === 'GET' && rest === 'invites/preview') return json(await call('invitePreview', p));
-	if (method === 'GET' && rest === 'held') return json({ files: await call('heldFiles', p), folders: await call('markedFolders', p) });
+	if (method === 'GET' && rest === 'held') return json({ files: await call('heldFiles', p), folders: await call('markedFolders', p), unread: await call('unreadNotes', p) });
 	if (method === 'GET' && rest === 'sharing') return json(await call('sharingTree', p));
 	if (method === 'POST' && rest === 'notes/heads') {
 		const req = await body<{ ids: string[] }>(NoteHeadsRequest);

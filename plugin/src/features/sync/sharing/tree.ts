@@ -34,7 +34,8 @@ export type Status =
 
 /** Why one of the reader's files is as strict as it is, for the details panel. */
 export type Reason =
-	| { kind: 'property' }
+	/** `unreadable`: a line of its properties says so, while they can't be read as a whole. */
+	| { kind: 'property'; unreadable?: true }
 	| { kind: 'file' }
 	| { kind: 'folder'; folder: string }
 	| { kind: 'rule'; id: string }
@@ -85,12 +86,18 @@ export interface FolderCounts {
 
 export type TreeNode = FileNode | FolderNode
 
+/** Private, and not to be switched on its own row. */
+export type LockedToggle =
+	/** Private because of a folder above it. */
+	| { state: 'on'; locked: true; unreadable?: undefined; folder: string }
+	/** Private as a line of its properties says so, while they can't be read: only putting these right changes that. */
+	| { state: 'on'; locked: true; unreadable: true }
+
 /** What a toggle on a row can do. */
 export type Toggle =
 	/** Private now, can be switched to Shared. `removesProperty`: that removes the note's `Private` property. */
 	| { state: 'on'; locked: false; removesProperty: boolean }
-	/** Private because of a folder above it: locked. */
-	| { state: 'on'; locked: true; folder: string }
+	| LockedToggle
 	| { state: 'off'; locked: false }
 	/** Someone else's file: no toggle. */
 	| { state: 'none' }
@@ -202,7 +209,7 @@ function ownStatus(entry: SharingEntry, skew: number): { status: Status; opensAt
 function reasonsOf(entry: SharingEntry): Reason[] {
 	const mine = entry.mine!
 	const reasons: Reason[] = []
-	if (mine.property) reasons.push({ kind: 'property' })
+	if (mine.property) reasons.push({ kind: 'property', ...(mine.unreadable ? { unreadable: true } : {}) })
 	for (const s of mine.settings) reasons.push(s.kind === 'file' ? { kind: 'file' } : { kind: 'folder', folder: s.target })
 	for (const id of mine.rules) reasons.push({ kind: 'rule', id })
 	return reasons
@@ -249,11 +256,15 @@ export function toggleOf(node: TreeNode): Toggle {
 	if (!node.mine) return { state: 'none' }
 	const folder = node.reasons.find((r): r is Extract<Reason, { kind: 'folder' }> => r.kind === 'folder')
 	if (folder) return { state: 'on', locked: true, folder: folder.folder }
+	if (isUnreadable(node)) return { state: 'on', locked: true, unreadable: true }
 	const own = node.reasons.some((r) => r.kind === 'file')
 	const property = node.reasons.some((r) => r.kind === 'property')
 	if (own || property) return { state: 'on', locked: false, removesProperty: property }
 	return { state: 'off', locked: false }
 }
+
+/** Whether a note is Private by a line of its properties, while these can't be read as a whole. */
+export const isUnreadable = (node: TreeNode): boolean => node.kind === 'file' && node.reasons.some((r) => r.kind === 'property' && r.unreadable)
 
 /** One change a toggle makes. */
 export type ToggleOp =
@@ -263,7 +274,7 @@ export type ToggleOp =
 
 /**
  * What switching a row's toggle does: whether it makes the row Private, and the changes, in order. Null when it
- * can't be switched (someone else's file, or locked by a Private folder above it).
+ * can't be switched (someone else's file, or locked: by a Private folder above it, or by properties that can't be read).
  */
 export function toggleOps(node: TreeNode): { makePrivate: boolean; ops: ToggleOp[] } | null {
 	const toggle = toggleOf(node)

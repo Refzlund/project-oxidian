@@ -8,7 +8,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
 import { SyncError } from '@oxidian/protocol'
 import type { HeldFile } from '@oxidian/sync-client'
-import type { MarkedFolder } from '@oxidian/protocol'
+import type { MarkedFolder, UnreadNote } from '@oxidian/protocol'
 import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { settle, useTestDom, window } from '../maths-editor/test-dom'
 import type { SyncController } from './index'
@@ -21,6 +21,7 @@ const made = (path: string, name = 'Claude'): HeldFile => ({ fileId: path, path,
 /** What the server holds back, what it was told to share, and what it refuses. */
 let held: HeldFile[]
 let folders: MarkedFolder[]
+let unread: UnreadNote[]
 let released: string[]
 let refuses: string | null
 /** The file whose answer gets lost after it was shared, and whether the list can't be asked for either. */
@@ -46,6 +47,7 @@ afterAll(() => {
 beforeEach(async () => {
 	held = [made('a.md'), made('b.md'), made('c.md'), made('hers.md', 'Helper')]
 	folders = []
+	unread = []
 	released = []
 	refuses = loses = null
 	unreachable = false
@@ -56,7 +58,7 @@ beforeEach(async () => {
 	const api = {
 		held: async () => {
 			if (unreachable) throw new SyncError('network')
-			return { files: [...held], folders: [...folders] }
+			return { files: [...held], folders: [...folders], unread: [...unread] }
 		},
 		setPathSetting: async (_kind: string, folder: string, level: string | null) => {
 			released.push(`${folder} ${level}`)
@@ -184,4 +186,15 @@ test('not confirmed, nothing is shared', async () => {
 	await press('Share all 3')
 	expect(released).toEqual([])
 	expect(buttons('Share all 3')).toHaveLength(1)
+})
+
+test('notes that are Private though their properties can’t be read are listed with why, and there is nothing to share there', async () => {
+	held = []
+	unread = [{ fileId: 'n1', path: 'Trip.md' }, { fileId: 'n2', path: 'Plan.md' }]
+	await press('Refresh')
+	expect(text()).toContain("The properties of these notes can't be read, and a line in each says Private.")
+	expect(text()).toContain('Trip.md')
+	expect(text()).toContain('Plan.md')
+	expect(buttons('Open')).toHaveLength(2)
+	expect(buttons('Share now')).toHaveLength(0)
 })

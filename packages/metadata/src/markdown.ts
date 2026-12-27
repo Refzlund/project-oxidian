@@ -1,5 +1,6 @@
 import { breaksObsidianReader, fmFacts, readProperties } from './frontmatter';
 import { step, type Out } from './inline';
+import { BlockLines, ENTRY_MAX, isPrivate, linesSayPrivate, YAML_MAX } from './private';
 import {
 	FM_SIZE_MAX,
 	isWs,
@@ -23,6 +24,8 @@ export class Acc {
 	properties: Record<string, unknown> = {};
 	/** Why the frontmatter this reader closed gives no properties (see ParseError); null when it does, or none closed here. */
 	badFrontmatter: string | null = null;
+	/** A line of a frontmatter that gives no properties says that the note is Private (see ParseError). */
+	saysPrivate = false;
 
 	tag(t: string): void {
 		const k = t.toLowerCase();
@@ -42,16 +45,21 @@ export class Acc {
 
 /** What a reader found: its facts, or why they couldn't be read (see ParseError). */
 export function result(st: ParserState, acc: Acc): Result<FileFacts, ParseError> {
-	if (st.failed === 'frontmatter') return { ok: false, error: { error: 'frontmatter', message: 'the frontmatter is too large to read' } };
-	if (st.failed === 'unknown') return { ok: false, error: { error: 'unknown', message: 'a link or tag is too long to read' } };
+	const error = unreadable(st, acc);
+	if (!error) return { ok: true, value: acc.facts() };
+	return { ok: false, error: acc.saysPrivate || isPrivate(acc.properties) ? { ...error, saysPrivate: true } : error };
+}
+
+/** Why a note's facts couldn't be read; null when they were. */
+function unreadable(st: ParserState, acc: Acc): ParseError | null {
+	if (st.failed === 'frontmatter') return { error: 'frontmatter', message: 'the frontmatter is too large to read' };
+	if (st.failed === 'unknown') return { error: 'unknown', message: 'a link or tag is too long to read' };
 	if (st.noMetadata) {
 		const facts = { properties: {}, tags: [], links: [], embeds: [], hasCode: acc.hasCode };
-		return { ok: false, error: { error: 'frontmatter', message: "a property is a markdown link with no address: Obsidian keeps no metadata", facts } };
+		return { error: 'frontmatter', message: "a property is a markdown link with no address: Obsidian keeps no metadata", facts };
 	}
-	if (acc.badFrontmatter !== null) {
-		return { ok: false, error: { error: 'frontmatter', message: `the frontmatter gives no properties: ${acc.badFrontmatter}`, facts: acc.facts() } };
-	}
-	return { ok: true, value: acc.facts() };
+	if (acc.badFrontmatter !== null) return { error: 'frontmatter', message: `the frontmatter gives no properties: ${acc.badFrontmatter}`, facts: acc.facts() };
+	return null;
 }
 
 /** Reads Markdown one code point at a time into `acc`, keeping only `st` between pieces. */
@@ -110,7 +118,7 @@ export class MdRun {
 			} else this.char(h);
 		}
 		for (; i < text.length; i++) {
-			if (st.failed) return;
+			if (st.failed && !st.skim) return;
 			const code = text.charCodeAt(i);
 			if (code >= 0xd800 && code <= 0xdbff) {
 				if (i + 1 >= text.length) {
@@ -137,6 +145,7 @@ export class MdRun {
 			st.hi = '';
 			this.char(h);
 		}
+		if (st.skim) return this.endSkim(new BlockLines(st.skim).add(st.skim.line) || new BlockLines(st.skim).end());
 		if (st.failed || st.start) return;
 		if (st.probe) {
 			const p = st.probe;
@@ -148,6 +157,11 @@ export class MdRun {
 			// Never closed: as for Obsidian, there is no frontmatter, and its lines are the note's first lines.
 			const text = st.fm.text + st.fm.line;
 			st.fm = null;
+			// Unless a line of it says Private: a block whose closing line is missing is likelier than that text.
+			if (linesSayPrivate(text)) {
+				this.acc.saysPrivate = true;
+				this.acc.badFrontmatter = 'no line closes it';
+			}
 			this.replay('-', 3);
 			this.body('\n');
 			for (const c of text) this.body(c);
@@ -159,7 +173,7 @@ export class MdRun {
 
 	private char(c: string): void {
 		const st = this.st;
-		if (st.failed) return;
+		if (st.failed && !st.skim) return;
 		if (c === '\n' && st.cr) {
 			st.cr = false;
 			return;
@@ -176,6 +190,7 @@ export class MdRun {
 				return;
 			}
 		}
+		if (st.skim) return this.skimChar(c);
 		if (st.probe) return this.probeChar(c);
 		if (st.fm) return this.fmChar(c);
 		this.body(c);
@@ -208,7 +223,11 @@ export class MdRun {
 		const fm = st.fm!;
 		if (fm.text.length + fm.line.length + c.length > FM_SIZE_MAX) {
 			st.failed = 'frontmatter';
-			return;
+			st.fm = null;
+			const lines = new BlockLines(undefined, YAML_MAX);
+			if (fm.text.split('\n').some((line) => lines.add(line))) return this.endSkim(true);
+			st.skim = { ...lines.open, line: fm.line };
+			return this.skimChar(c);
 		}
 		if (c === '\n') {
 			fm.text += fm.line + c;
@@ -217,6 +236,25 @@ export class MdRun {
 		}
 		fm.line += c;
 		if (fm.line.length === 3 && fm.line === '---') this.closeFm();
+	}
+
+	/** A character of a frontmatter that is too large to read, until a line starting `---` closes it (the parser state's `skim`). */
+	private skimChar(c: string): void {
+		const skim = this.st.skim!;
+		if (c === '\n') {
+			const { line } = skim;
+			skim.line = '';
+			if (new BlockLines(skim).add(line)) this.endSkim(true);
+			return;
+		}
+		if (skim.line.length < ENTRY_MAX) skim.line += c;
+		if (skim.line === '---') this.endSkim(new BlockLines(skim).end());
+	}
+
+	/** A frontmatter that is too large to read closed, or a line of it says Private: nothing more of the note is read. */
+	private endSkim(saysPrivate: boolean): void {
+		delete this.st.skim;
+		if (saysPrivate) this.acc.saysPrivate = true;
 	}
 
 	/**
@@ -229,14 +267,17 @@ export class MdRun {
 		st.fm = null;
 		st.line = newLine();
 		// Up to the line break before the closing line (none when it closes at once).
-		const read = readProperties(fm.text.slice(0, -1));
+		const text = fm.text.slice(0, -1);
+		const read = readProperties(text);
 		if (!read.ok) {
+			this.acc.saysPrivate = linesSayPrivate(text);
 			if (read.error === 'too-large') st.failed = 'frontmatter';
 			else this.acc.badFrontmatter = read.message;
 			return;
 		}
 		if (breaksObsidianReader(read.properties)) {
 			st.noMetadata = true;
+			this.acc.saysPrivate = isPrivate(read.properties);
 			return;
 		}
 		this.acc.properties = read.properties;

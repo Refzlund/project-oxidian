@@ -3,7 +3,9 @@
 	   Telling of what waits
 	──────────────────────────────
 	Files that another program moved, or that moved while Oxidian was closed, may wait for this person to share them, as may some that no note
-	shows, and folders are Private under a new name. So may what their AI accesses make. The server says that there is something (`waits-to-be-shared`), a few files at a time.
+	shows, and folders are Private under a new name. So may what their AI accesses make. And a note may be Private as a line in its properties
+	says so, while they can't be read: only its person can put that right. The server says that there is something (`waits-to-be-shared`), a few
+	files at a time.
 
 	→ KEY: what is said is read off the list it points to ("Held back from others"), once things are quiet. So a file that has gone by its
 	  folder's mark meanwhile isn't named, and nobody is sent to a list that has nothing in it.
@@ -12,9 +14,9 @@
 */
 
 import type { HeldFile } from '@oxidian/sync-client'
-import type { MarkedFolder } from '@oxidian/protocol'
+import type { MarkedFolder, UnreadNote } from '@oxidian/protocol'
 import { cut } from './agents/wording'
-import { madeText, waitsText } from './notice-text'
+import { madeText, unreadText, waitsText } from './notice-text'
 
 /** How long nothing more has to come before it's said. */
 const QUIET_MS = 5000
@@ -25,7 +27,7 @@ const AGAIN_MS = 24 * 60 * 60_000
 export type ToldMade = Readonly<Record<string, { at: number; files: readonly string[]; more?: boolean }>>
 
 export interface TellHeldPorts {
-	held(): Promise<{ files: HeldFile[]; folders: MarkedFolder[] }>
+	held(): Promise<{ files: HeldFile[]; folders: MarkedFolder[]; unread: UnreadNote[] }>
 	/** Where a file is on this device; null: it isn't. */
 	pathOf(fileId: string): string | null
 	/** What was in the list when it was last told of, on this device. */
@@ -70,7 +72,7 @@ export class TellHeld {
 	}
 
 	private async tell(): Promise<void> {
-		const { files, folders } = await this.ports.held()
+		const { files, folders, unread } = await this.ports.held()
 		const waits = files.filter((file) => file.reason === 'was-closed' || file.unshown)
 		const told = new Set(this.ports.told())
 		const isNew = (key: string) => !told.has(key)
@@ -78,8 +80,10 @@ export class TellHeld {
 		const like = [...new Set(news.flatMap((file) => (file.like && this.ports.pathOf(file.like)) || []))]
 		const text = waitsText({ files: news.map((file) => file.path), like, folders: folders.filter((folder) => isNew(`folder ${folder.folder}`)), replaced: [...this.replaced] })
 		this.replaced.clear()
-		this.ports.setTold([...waits.map((file) => `file ${file.fileId}`), ...folders.map((folder) => `folder ${folder.folder}`)])
+		const notes = unreadText(unread.filter((note) => isNew(`unread ${note.fileId}`)).map((note) => note.path))
+		this.ports.setTold([...waits.map((file) => `file ${file.fileId}`), ...folders.map((folder) => `folder ${folder.folder}`), ...unread.map((note) => `unread ${note.fileId}`)])
 		if (text) this.ports.notice(text)
+		if (notes) this.ports.notice(notes)
 		this.tellMade(files)
 	}
 

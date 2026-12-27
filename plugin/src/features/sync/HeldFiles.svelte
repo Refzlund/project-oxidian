@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { Notice } from 'obsidian'
 	import type { HeldFile } from '@oxidian/sync-client'
-	import type { MarkedFolder } from '@oxidian/protocol'
+	import type { MarkedFolder, UnreadNote } from '@oxidian/protocol'
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import type { SyncController } from './index'
 	import { likeText } from './notice-text'
-	import { describeHeld, foldersText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning, unmarkQuestion } from './held'
+	import { describeHeld, foldersText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning, unmarkQuestion, unreadNotesText } from './held'
 
 	interface Props {
 		sync: SyncController
@@ -16,6 +16,8 @@
 	let files = $state<HeldFile[] | null>(null)
 	/** Folders that are Private since they were found under another name. */
 	let folders = $state<MarkedFolder[]>([])
+	/** Notes that are Private though their properties can't be read. */
+	let unread = $state<UnreadNote[]>([])
 	let busy = $state(false)
 	const held = $derived(heldGroups(files ?? []))
 	/** What came of the last sharing when that's more than that all went well: it stays said. */
@@ -27,6 +29,7 @@
 			const held = await sync.engine?.api.held()
 			files = held?.files ?? null
 			folders = held?.folders ?? []
+			unread = held?.unread ?? []
 			return !!held
 		} catch {
 			// RECOVER: whoever pressed something is told by what called this.
@@ -88,7 +91,7 @@
 	</SettingItem>
 {/snippet}
 
-{#if said || files?.length || folders.length}
+{#if said || files?.length || folders.length || unread.length}
 	<SettingItem name="Held back from others" heading description="Your files others don't get yet. Each waits for something only you can end.">
 		<button disabled={busy} onclick={refresh}>Refresh</button>
 	</SettingItem>
@@ -101,6 +104,14 @@
 			<SettingItem name={folder.folder} description={`It was “${folder.was}” before.`}>
 				<button disabled={busy} onclick={() => decide([folder], null)}>Share it</button>
 				<button disabled={busy} onclick={() => decide([folder], 'hidden')}>Keep it Private</button>
+			</SettingItem>
+		{/each}
+	{/if}
+	{#if unread.length}
+		<SettingItem name="Properties that can't be read" description={unreadNotesText(unread.length)} />
+		{#each unread as note (note.fileId)}
+			<SettingItem name={note.path}>
+				<button onclick={() => sync.agents?.ports()?.open(note.path)}>Open</button>
 			</SettingItem>
 		{/each}
 	{/if}

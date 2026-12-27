@@ -6,20 +6,26 @@ import type { FileFacts, ParseError, Result } from './state';
  * facts-reread.ts). Kept with the facts as `reader` (`stamp`). 2: frontmatter read as Obsidian 1.15.1 reads it,
  * as YAML. 3: a frontmatter Obsidian's reader throws on leaves the note no metadata, as in Obsidian; facts carry
  * `reader`.
+ * → NOTE: `saysPrivate` came with none of its own: only facts with an `error` have it, and the server reads those
+ *   notes again by themselves (facts-reread.ts, UNREAD_NOTES).
  */
 export const FACTS_READER = 3;
 
 /** The reader version kept with facts (FACTS_READER); none on facts kept before version 3. */
 type Stamp = { reader?: number };
 
+/** Kept for a file whose facts couldn't be read: why, and whether something in its block says that it's Private all the same (see ParseError). */
+type Unread<E extends string> = { error: E; saysPrivate?: true };
+
 /**
  * A file's facts as the server keeps them (JSON): what was read; `{ error }` when nothing could be; or, for a note
  * whose frontmatter gives no properties (not valid YAML, not a mapping, or a text Obsidian's reader throws on),
- * what Obsidian keeps of it beside `error: 'frontmatter'`. Each with the reader version that read it (`reader`).
+ * what Obsidian keeps of it beside `error: 'frontmatter'`. Beside an `error`, `saysPrivate` when the note says that
+ * all the same. Each with the reader version that read it (`reader`).
  * → KEY: that last keeps `error`, so every reader that only knows `{ error }` (access, sharing rules, privacy)
  *   keeps failing closed for such a note; a view asks `viewFacts`, which reads it as Obsidian does.
  */
-export type StoredFacts = (FileFacts | { error: string } | (FileFacts & { error: 'frontmatter' })) & Stamp;
+export type StoredFacts = (FileFacts | Unread<string> | (FileFacts & Unread<'frontmatter'>)) & Stamp;
 
 /** Facts as a view reads them (`viewFacts`), with the reader version that read them when one was kept. */
 export type ViewFacts = FileFacts & Stamp;
@@ -40,8 +46,9 @@ export function stamp<T extends object>(facts: T): T & { reader: number } {
  */
 export function storedFacts(read: Result<FileFacts, ParseError>): StoredFacts {
 	if (read.ok) return stamp(read.value);
-	const { error, facts } = read.error;
-	return stamp(facts ? { error, ...facts } : { error });
+	const { error, saysPrivate, facts } = read.error;
+	const unread = saysPrivate ? { error, saysPrivate } : { error };
+	return stamp(facts ? { ...unread, ...facts } : unread);
 }
 
 /**

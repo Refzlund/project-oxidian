@@ -41,6 +41,12 @@ describe('accessFor', () => {
 		expect(accessFor('basia', broken, [], null)).toBe('hidden');
 	});
 
+	test('one that could not be read but says Private is hidden from everyone but its owner, whatever they had', () => {
+		const broken: AccessFile = { path: 'Family/a.md', owner: 'arthur', scope: 'vault', facts: { error: 'frontmatter', saysPrivate: true } };
+		for (const previous of ['edit', 'read', 'hidden', null] as const) expect(accessFor('basia', broken, rules, previous)).toBe('hidden');
+		expect(accessFor('arthur', broken, rules, 'edit')).toBe('edit');
+	});
+
 	test('a rule with a bad filter is refused when saved', () => {
 		expect(compileRule({ id: 'x', owner: 'a', filter: 'file.hasLink("x")', who: 'everyone', level: 'hidden' }).ok).toBe(false);
 		expect(compileRule({ id: 'x', owner: 'a', filter: 'x ==', who: 'everyone', level: 'hidden' }).ok).toBe(false);

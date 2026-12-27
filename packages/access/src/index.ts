@@ -29,12 +29,15 @@ export function compileRule(rule: Rule): { ok: true; rule: CompiledRule } | { ok
 	return { ok: true, rule: { ...rule, ast: parsed.value } };
 }
 
-/** What `access` needs to know about a file. `facts` is an error when the file couldn't be read. */
+/**
+ * What `access` needs to know about a file. `facts` is an error when the file couldn't be read, with `saysPrivate` when something in
+ * its block says that it's Private all the same (`@oxidian/metadata` ParseError).
+ */
 export interface AccessFile {
 	path: string;
 	owner: PersonId;
 	scope: Scope;
-	facts: FileFacts | { error: string };
+	facts: FileFacts | { error: string; saysPrivate?: true };
 }
 
 export const loosest = (levels: Level[]): Level =>
@@ -47,14 +50,15 @@ export const loosens = (before: Level, after: Level): boolean => LEVEL_ORDER[aft
  * What `person` may do with a file, from the file's own facts and its owner's rules:
  * - personal files belong to their person; the owner always edits their own file;
  * - facts that couldn't be read keep `previous`, and a file never seen before is hidden (failing closed);
- * - `Private: true` (any case; true, "yes", 1) hides it from everyone else;
+ * - `Private: true` (any case; true, "yes", 1) hides it from everyone else, also when it stands in a block that
+ *   couldn't be read;
  * - otherwise the strictest matching rule of the owner's, and with none, editable. A rule that can't be
  *   evaluated counts as hiding the file.
  */
 export function accessFor(person: PersonId, file: AccessFile, rules: readonly CompiledRule[], previous: Level | null): Level {
 	if (file.scope === 'person') return file.owner === person ? 'edit' : 'hidden';
 	if (file.owner === person) return 'edit';
-	if ('error' in file.facts) return previous ?? 'hidden';
+	if ('error' in file.facts) return file.facts.saysPrivate ? 'hidden' : (previous ?? 'hidden');
 	if (isPrivate(file.facts.properties)) return 'hidden';
 	let level: Level = 'edit';
 	for (const rule of rules) {

@@ -24,6 +24,13 @@ const cases: [string, string[]][] = [
 	['closed in the first', ['---\nprivate: true\n---\n#a\n', '#b\n']],
 	['a link Obsidian throws on, closed in the first: no segment keeps anything', ['---\nsee: "[x]()"\n---\n#a\n', '#b [[L]] ![[p.png]]\n', '```dataviewjs\n```\n']],
 	['a link Obsidian throws on, closed in a later segment', ['---\nsee:\n  - "[x]( )"\n', '---\n#a [[L]]\n', '#b\n']],
+	['a link Obsidian throws on, in a Private note', ['---\nprivate: true\nsee: "[x]()"\n---\n#a\n', '#b\n']],
+	['not YAML, and says nothing of Private', ['---\nstatus: a\nstatus: b\n---\n#t\n', '#u\n']],
+	['a tag too long to read, after a block that says Private', ['---\nprivate: true\n---\n#a\n', `#${'b'.repeat(4200)}\n`, '#c\n']],
+	['a tag too long to read, after a block that doesn’t', ['---\nstatus: a\n---\n#a\n', `#${'b'.repeat(4200)}\n`, '#c\n']],
+	['a block too large to read that says Private at its end', ['---\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), 'priv', 'ate: true\n---\n#t\n', '#u\n']],
+	['a block too large to read that says Private at its start', ['---\nprivate: yes\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), '---\n#t\n', '#u\n']],
+	['a block too large to read that says nothing of Private', ['---\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), '---\nprivate: true\n#t\n', '#u\n']],
 ];
 
 for (const [name, parts] of cases) {
@@ -32,6 +39,19 @@ for (const [name, parts] of cases) {
 		expect(segmented(parts)).toEqual(factsOf('Cut.md', parts.join(''), true));
 	});
 }
+
+test('which of them say that they’re Private though they couldn’t be read', () => {
+	const says = cases.map(([name, parts]) => [name, JSON.parse(segmented(parts).facts)] as const);
+	expect(says.filter(([, facts]) => facts.saysPrivate).map(([name]) => name)).toEqual([
+		'never closed: every line the body’s',
+		'not YAML, closed in a later segment',
+		'a link Obsidian throws on, in a Private note',
+		'a tag too long to read, after a block that says Private',
+		'a block too large to read that says Private at its end',
+		'a block too large to read that says Private at its start'
+	]);
+	expect(says.every(([, facts]) => !facts.saysPrivate || facts.error)).toBe(true);
+});
 
 test('a private note cut inside its frontmatter stays private', () => {
 	const r = segmented(cases[0]![1]);

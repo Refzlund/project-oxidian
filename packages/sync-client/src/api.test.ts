@@ -3,13 +3,13 @@ import { Y } from '@oxidian/notes';
 import { fromBase64, toBase64 } from '@oxidian/protocol';
 import { Api } from './api';
 
-/** An API whose requests go nowhere, and the addresses it asked at. */
-function asking(): { api: Api; asked: string[] } {
+/** An API whose requests go nowhere, and the addresses it asked at. `answer`: what it hears each time. */
+function asking(answer: object = { update: '', sv: '' }): { api: Api; asked: string[] } {
 	const asked: string[] = [];
 	const fetcher = async (url: string) => {
 		if (url.endsWith('/session')) return Response.json({ token: 'token', expires: Date.now() + 3_600_000 });
 		asked.push(url);
-		return Response.json({ update: '', sv: '' });
+		return Response.json(answer);
 	};
 	const keys = { sign: async () => 'signed', publicKey: async () => 'key' };
 	return { api: new Api(fetcher as never, { server: 'https://sync.example', vault: 'home', deviceId: 'd1', personId: 'p1' }, keys as never), asked };
@@ -64,4 +64,8 @@ describe('the address a note is asked for at', () => {
 				expect(Math.max(...left)).toBeLessThanOrEqual(Math.min(...sent.values()));
 			});
 	}
+});
+
+test('an older server lists no folders and no notes whose properties can\'t be read', async () => {
+	expect(await asking({ files: [] }).api.held()).toEqual({ files: [], folders: [], unread: [] });
 });

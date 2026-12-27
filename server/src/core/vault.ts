@@ -44,6 +44,7 @@ import {
 	type Principal,
 	type ServerMessage,
 	type SubscriptionSpec,
+	type UnreadNote,
 	type WidgetCommand,
 	type Agent,
 	type AgentChanges,
@@ -96,7 +97,7 @@ import { Files } from './files';
 import { FIRST_READ_PAGE, FirstReads } from './first-read';
 import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
-import { FactsReread, type NoteReread } from './facts-reread';
+import { FactsReread, UNREAD_NOTES, type NoteReread } from './facts-reread';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { namesInEdit, namesInFacts, PUT_ASIDE } from './last-shown';
@@ -122,6 +123,7 @@ import { embedsOf, type BaseToRead, type LogPage, type WorkerBaseFacts, type Wor
 import { migrate } from './schema';
 import { Meter } from './meter';
 import type { Sql } from './sql';
+import { isUnreadPrivate } from './unread-notes';
 
 const GC_EVERY_MS = 86_400_000;
 /** Deletions from storage that weren't confirmed are tried again this soon. */
@@ -232,12 +234,12 @@ export interface VaultOptions {
  * The vault: every decision about people, files, notes and access, on one SQLite database. The Durable Object
  * and the local server are thin shells around it.
  */
-/** Whether a file's stored facts say `Private: true` (facts that can't be read don't count as the property). */
+/** Whether a file's stored facts say `Private: true` (facts that can't be read count when a line of them says so). */
 function isPrivateRow(row: FileRow): boolean {
 	if (!row.facts) return false;
 	try {
-		const facts = JSON.parse(row.facts) as { properties?: Record<string, unknown> };
-		return !!facts.properties && isPrivate(facts.properties);
+		const facts = JSON.parse(row.facts) as { saysPrivate?: true; properties?: Record<string, unknown> };
+		return facts.saysPrivate === true || (!!facts.properties && isPrivate(facts.properties));
 	} catch {
 		return false;
 	}
@@ -260,6 +262,8 @@ export class VaultCore {
 	private readonly agentFiles: AgentFiles;
 	/** Stored notes' facts read again once after the reader changed (facts-reread.ts). */
 	private readonly factsReread: FactsReread;
+	/** The same over the notes that couldn't be read alone. */
+	private readonly unreadReread: FactsReread;
 	readonly configDir: string;
 	private readonly now: () => number;
 
@@ -369,6 +373,7 @@ export class VaultCore {
 			this.nudge('agents', reader.person);
 		};
 		this.factsReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId));
+		this.unreadReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId), UNREAD_NOTES);
 	}
 
 	/**
@@ -384,7 +389,7 @@ export class VaultCore {
 			this.enforceOpen();
 			this.announceHead();
 		}
-		if (this.factsReread.step() > 0) {
+		if (this.factsReread.step() + this.unreadReread.step() > 0) {
 			this.enforceOpen();
 			this.announceHead();
 		}
@@ -417,7 +422,7 @@ export class VaultCore {
 	nextDue(): number | null {
 		const wake = this.sql.all<{ t: number | null }>('SELECT MIN(wake_due) AS t FROM devices WHERE wake_due IS NOT NULL')[0]?.t ?? null;
 		const logDue = this.sql.all<{ t: number | null }>('SELECT MIN(log_due) AS t FROM files WHERE log_due IS NOT NULL')[0]?.t ?? null;
-		const reread = this.factsReread.pending() ? this.now() : null;
+		const reread = this.factsReread.pending() || this.unreadReread.pending() ? this.now() : null;
 		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue, reread, this.nudgeDue(), this.agentPrivacy.nextDue(), this.people.agents.nextExpiry(), this.files.repeats.nextDue()].filter((t): t is number => t !== null);
 		return due.length ? Math.min(...due) : null;
 	}
@@ -914,6 +919,7 @@ export class VaultCore {
 				entry.mine = {
 					access: access.get(row.file_id) ?? [],
 					property: isPrivateRow(row),
+					unreadable: isUnreadPrivate(row.facts) || undefined,
 					settings: this.sharing.settingsCovering(row),
 					rules: this.sharing.rulesMatching(row),
 					waiting: !!row.wait_device,
@@ -935,6 +941,12 @@ export class VaultCore {
 	markedFolders(p: Principal): MarkedFolder[] {
 		const reader = this.people.authorize(p);
 		return reader.agent ? [] : this.sharing.leftClosed.marked(reader.person);
+	}
+
+	/** The caller's notes that others don't get as they say Private, though their properties can't be read (unread-notes.ts). */
+	unreadNotes(p: Principal): UnreadNote[] {
+		const reader = this.people.authorize(p);
+		return reader.agent ? [] : this.sharing.unreadNotes.of(reader.person);
 	}
 
 	/** What becomes of a file that is there and holds now what another one held, by its device (`OverAnswer`). */
@@ -1135,7 +1147,7 @@ export class VaultCore {
 	 */
 	tellRescoped(): void {
 		// (Never whoever else is here, nor the access: only its person can do something about it.)
-		for (const person of new Set([...this.sharing.agentMade.takeNews(), ...this.sharing.lastShown.takeNews()])) this.nudge('held', person);
+		for (const person of new Set([...this.sharing.agentMade.takeNews(), ...this.sharing.lastShown.takeNews(), ...this.sharing.unreadNotes.takeNews()])) this.nudge('held', person);
 		const told = this.agentPrivacy.tellTurned();
 		if (this.files.writeRescopes()) this.enforceOpen();
 		else if (!told) return;
@@ -2355,7 +2367,8 @@ export class VaultCore {
 			// Connected while an agent works: told when it stops, as the devices that saw it start are.
 			if (!reader.agent) this.watchWork(reader.person);
 			// Something came into their list while none of their devices was there to hear of it. (Each tells of the same once.)
-			if (!reader.agent && (this.sharing.leftClosed.hasList(reader.person) || this.sharing.agentMade.hasWaiting(reader.person) || this.sharing.lastShown.hasWaiting(reader.person)))
+			const { leftClosed, agentMade, lastShown, unreadNotes } = this.sharing;
+			if (!reader.agent && (leftClosed.hasList(reader.person) || agentMade.hasWaiting(reader.person) || lastShown.hasWaiting(reader.person) || unreadNotes.mayHave(reader.person)))
 				conn.send(JSON.stringify({ t: 'changed', what: 'held' } satisfies ServerMessage));
 			return;
 		}

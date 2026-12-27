@@ -49,6 +49,7 @@ export const RPC_METHODS = [
 	'release',
 	'heldFiles',
 	'markedFolders',
+	'unreadNotes',
 	'over',
 	'replaced',
 	'closedOf',

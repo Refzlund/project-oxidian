@@ -7,7 +7,7 @@
 */
 
 import { SyncError, type Level, type PersonId } from '@oxidian/protocol'
-import { filesIn, findNode, isClosed, toggleOf, type FileNode, type Filter, type FolderNode, type Reason, type SharingKind, type Status, type TreeNode } from './tree'
+import { filesIn, findNode, isClosed, toggleOf, type FileNode, type Filter, type FolderNode, type LockedToggle, type Reason, type SharingKind, type Status, type TreeNode } from './tree'
 import type { DeviceMode } from '@oxidian/sync-client'
 
 /** Display names by person id; someone missing is "someone". */
@@ -50,7 +50,7 @@ export function countdown(opensAt: number, now: number): string {
 export function reasonText(reason: Reason, ruleNames: ReadonlyMap<string, string>): string {
 	switch (reason.kind) {
 		case 'property':
-			return "the note's Private property"
+			return reason.unreadable ? "a line in its properties says Private, and the properties can't be read" : "the note's Private property"
 		case 'file':
 			return 'marked Private here'
 		case 'folder':
@@ -83,6 +83,14 @@ export const ABOUT_COPIES =
 
 /** The sentence for a locked toggle. */
 export const lockedText = (folder: string) => `Private, from folder ${folder}`
+
+/** The same where it's the note's own properties that lock it. */
+export const UNREADABLE = "Private: its properties can't be read"
+/** What its person does about that. */
+export const UNREADABLE_HELP = 'A line in them says Private, so nobody else gets this note. Open it and put the properties at its top right: often one of them is there twice. Then it goes by what they say.'
+
+/** Why a row's toggle is locked, and what would change that. */
+export const lockText = (toggle: LockedToggle): string => (toggle.unreadable ? `${UNREADABLE}. Put them right to change this.` : `${lockedText(toggle.folder)}. Share that folder to change this.`)
 
 /** The sentence for a row with a mark that others get files of still. `folder`: the one above it whose mark that is. */
 export const markedOpenText = (node: TreeNode, folder: string | null) =>

@@ -7,9 +7,11 @@ test('kept facts: what was read; an error beside the rest when only the frontmat
 	const reader = FACTS_READER;
 	expect(storedFacts(readFacts('n.md', '---\na: 1\n---\n#t [[L]]'))).toEqual({ properties: { a: 1 }, ...BODY, reader });
 	expect(storedFacts(readFacts('n.md', '---\na: [\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY, reader });
-	expect(storedFacts(readFacts('n.md', '---\nprivate:true\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY, reader });
+	expect(storedFacts(readFacts('n.md', '---\nstatus:open\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY, reader });
+	expect(storedFacts(readFacts('n.md', '---\nprivate:true\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', saysPrivate: true, properties: {}, ...BODY, reader });
 	expect(storedFacts(readFacts('n.md', '---\nx: ' + 'y'.repeat(1 << 20) + '\n---\n#t'))).toEqual({ error: 'frontmatter', reader });
 	expect(storedFacts(readFacts('n.md', '#' + 'a'.repeat(5000)))).toEqual({ error: 'unknown', reader });
+	expect(storedFacts(readFacts('n.md', '---\nprivate: true\n---\n#' + 'a'.repeat(5000)))).toEqual({ error: 'unknown', saysPrivate: true, reader });
 });
 
 test('kept facts name the reader version last, which a view passes on when kept, and only then', () => {
@@ -30,6 +32,7 @@ test("a frontmatter text Obsidian's reader throws on leaves the note no metadata
 test('a view reads the rest beside a frontmatter error with no properties, and nothing from any other error', () => {
 	expect(viewFacts({ properties: { a: 1 }, ...BODY })).toEqual({ properties: { a: 1 }, ...BODY });
 	expect(viewFacts({ error: 'frontmatter', properties: { private: true }, ...BODY })).toEqual({ properties: {}, ...BODY });
+	expect(viewFacts({ error: 'frontmatter', saysPrivate: true, properties: {}, ...BODY, reader: 3 })).toEqual({ properties: {}, ...BODY, reader: 3 });
 	expect(viewFacts({ error: 'frontmatter' })).toBeNull();
 	expect(viewFacts({ error: 'unknown', ...BODY, properties: {} })).toBeNull();
 	expect(viewFacts({ error: 'unread' })).toBeNull();

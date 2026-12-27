@@ -1,27 +1,31 @@
 import { describe, expect, test } from 'bun:test';
 import type { FileFacts } from '@oxidian/protocol';
-import { createFactsReader, readFacts, START, type ParseError, type ParserState, type Result } from './index';
+import { createFactsReader, isPrivate, readFacts, START, type ParseError, type ParserState, type Result } from './index';
 
-/** Facts read, sorted to compare; `error` beside them when only the frontmatter couldn't be read. */
+/** Facts read, sorted to compare; `error` beside them when only the frontmatter couldn't be read, with `saysPrivate` when it says that. */
 type Facts = { properties: Record<string, unknown>; tags: string[]; links: string[]; embeds: string[]; hasCode: boolean };
-type Norm = { error: string } | Facts | (Facts & { error: string });
+type Unread = { error: string; saysPrivate?: true };
+type Norm = Unread | Facts | (Facts & Unread);
 
 const sorted = (xs: string[]) => [...new Set(xs)].sort();
 
 function norm(r: Result<FileFacts, ParseError>): Norm {
+	const unread: Unread = r.ok ? { error: '' } : { error: r.error.error, ...(r.error.saysPrivate && { saysPrivate: true }) };
 	const v = r.ok ? r.value : r.error.facts;
-	if (!v) return { error: r.ok ? '' : r.error.error };
+	if (!v) return unread;
 	const facts = { properties: v.properties, tags: sorted(v.tags.map((t) => t.toLowerCase())), links: sorted(v.links), embeds: sorted(v.embeds), hasCode: v.hasCode };
-	return r.ok ? facts : { error: r.error.error, ...facts };
+	return r.ok ? facts : { ...unread, ...facts };
 }
 
 /**
  * Two pieces' facts as one note's, as the server joins a note's segments: an error with nothing read wins, and the
- * properties are the piece's the frontmatter closed in (the only one with any).
+ * properties are the piece's the frontmatter closed in (the only one with any). One that couldn't be read says Private when either piece does.
  */
 function union(a: Norm, b: Norm): Norm {
-	if (!('tags' in a)) return a;
-	if (!('tags' in b)) return b;
+	const says = [a, b].some((x) => ('saysPrivate' in x && x.saysPrivate) || ('properties' in x && isPrivate(x.properties)));
+	const unread = (error: string): Unread => ({ error, ...(says && { saysPrivate: true }) });
+	if (!('tags' in a)) return unread(a.error);
+	if (!('tags' in b)) return unread(b.error);
 	const facts = {
 		properties: { ...a.properties, ...b.properties },
 		tags: sorted([...a.tags, ...b.tags]),
@@ -30,7 +34,7 @@ function union(a: Norm, b: Norm): Norm {
 		hasCode: a.hasCode || b.hasCode,
 	};
 	const error = ('error' in a ? a.error : undefined) ?? ('error' in b ? b.error : undefined);
-	return error === undefined ? facts : { error, ...facts };
+	return error === undefined ? facts : { ...unread(error), ...facts };
 }
 
 const whole = (path: string, text: string) => norm(readFacts(path, text));
@@ -113,6 +117,9 @@ const DOCS: [string, string][] = [
 		'\uFEFF---\r\nStart: 2026-12-20\r\nmeta:\r\n  source: "[[Src]]"\r\n  loc: {lat: 1}\r\ntags:\r\n  - one\r\nnotes: |\r\n  #notatag\r\n---\r\nBody #two [[B]]',
 	],
 	['fmtail.md', '---\ra: [x]\r---```\r#hidden\r```\r#shown'],
+	['twice.md', '\uFEFF---\r\nstatus: a\r\nstatus: b\r\n"Private" : # yes\r\n  "yes"\r\n---\r\n#t'],
+	['twice open.md', '---\rstatus: a\rstatus: b\rmeta:\r  private: true\rprivate: no # yes\r---\r#t'],
+	['long tag.md', `---\nprivate: 1\n---\n#t #${'a'.repeat(4100)}`],
 ];
 
 describe('streaming gives the same facts as one read', () => {
@@ -156,9 +163,9 @@ describe('streaming gives the same facts as one read', () => {
 		expect(whole('spans.md', DOCS[2]![1])).toMatchObject({ tags: ['t1', 't10', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9'], links: ['l1'] });
 		// Text in a block scalar is no link: only a text that is one whole `[[…]]` is (Obsidian's frontmatter links).
 		expect(whole('trail.md', DOCS[4]![1])).toMatchObject({ tags: ['trailing'], links: [] });
-		expect(whole('badfm.md', DOCS[5]![1])).toEqual({ error: 'frontmatter', properties: {}, tags: ['tag'], links: ['x'], embeds: [], hasCode: false });
-		// Never closed: no frontmatter, its lines the body's.
-		expect(whole('unterminated.md', DOCS[6]![1])).toEqual({ properties: {}, tags: ['open'], links: ['In'], embeds: [], hasCode: false });
+		expect(whole('badfm.md', DOCS[5]![1])).toEqual({ error: 'frontmatter', saysPrivate: true, properties: {}, tags: ['tag'], links: ['x'], embeds: [], hasCode: false });
+		// Never closed: no frontmatter, its lines the body's, but one of them says Private.
+		expect(whole('unterminated.md', DOCS[6]![1])).toEqual({ error: 'frontmatter', saysPrivate: true, properties: {}, tags: ['open'], links: ['In'], embeds: [], hasCode: false });
 		expect(whole('board.canvas', DOCS[7]![1])).toMatchObject({ tags: ['t'], links: ['L'], embeds: ['A.md'] });
 		expect(whole('misc.md', DOCS[8]![1])).toMatchObject({ tags: ['cr', 'q', 'todo'], links: ['T', 'w.md', 'x'], embeds: ['y', 'z'] });
 		expect(whole('nested.md', DOCS[9]![1])).toEqual({
@@ -170,6 +177,9 @@ describe('streaming gives the same facts as one read', () => {
 		});
 		// The rest of the closing line starts the body: here a fence, hiding the tag inside it.
 		expect(whole('fmtail.md', DOCS[10]![1])).toEqual({ properties: { a: ['x'] }, tags: ['shown'], links: [], embeds: [], hasCode: false });
+		expect(whole('twice.md', DOCS[11]![1])).toMatchObject({ error: 'frontmatter', saysPrivate: true, tags: ['t'] });
+		expect(whole('twice open.md', DOCS[12]![1])).toEqual({ error: 'frontmatter', properties: {}, tags: ['t'], links: [], embeds: [], hasCode: false });
+		expect(whole('long tag.md', DOCS[13]![1])).toEqual({ error: 'unknown', saysPrivate: true });
 	});
 });
 

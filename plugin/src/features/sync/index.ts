@@ -309,7 +309,7 @@ export class SyncController {
 
 	/** What waits for this person to share it, told of in one line. */
 	private readonly tellHeld = new TellHeld({
-		held: async () => (await this.engine?.api.held()) ?? { files: [], folders: [] },
+		held: async () => (await this.engine?.api.held()) ?? { files: [], folders: [], unread: [] },
 		pathOf: (fileId) => this.engine?.pathOfFile(fileId) ?? null,
 		told: () => (this.plugin.app.loadLocalStorage(HELD_TOLD_KEY) as string[] | null) ?? [],
 		setTold: (keys) => this.plugin.app.saveLocalStorage(HELD_TOLD_KEY, keys.length ? keys : null),

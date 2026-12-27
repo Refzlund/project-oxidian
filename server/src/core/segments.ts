@@ -311,13 +311,16 @@ export class NoteSegments {
  * Properties from the segment where the frontmatter closed; tags, links and embeds from all; unknown if any segment
  * is (failing closed). A frontmatter that gives no properties keeps the note's facts beside its error, as one read
  * whole would (`storedFacts`), and stamped as it would be; one Obsidian's reader throws on carries that to every
- * segment after it (the parser state's `noMetadata`), so all of them read as empty.
+ * segment after it (the parser state's `noMetadata`), so all of them read as empty. One that couldn't be read is Private when any segment
+ * says so, in properties that could be read included.
  */
 function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts {
 	const all: StoredFacts[] = segs.map((s) => s?.facts ?? { error: 'unread' });
 	const read = all.map(viewFacts);
+	const saysPrivate = all.some((f) => ('saysPrivate' in f && f.saysPrivate) || ('properties' in f && isPrivate(f.properties)));
+	const unreadable = (error: string, facts?: FileFacts): NoteFacts => ({ private: saysPrivate || wasPrivate, facts: JSON.stringify(stamp({ error, ...(saysPrivate && { saysPrivate }), ...facts })) });
 	const bad = all.find((f, i): f is { error: string } => read[i] === null);
-	if (bad) return { private: wasPrivate, facts: JSON.stringify(stamp({ error: bad.error })) };
+	if (bad) return unreadable(bad.error);
 	const ok = read as FileFacts[];
 	const unread = all.find((f): f is FileFacts & { error: string } => 'error' in f);
 	// Usually the first segment; a cut can fall inside the frontmatter (a device's older layout, or a frontmatter
@@ -331,7 +334,7 @@ function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts
 		embeds: uniq(ok.flatMap((f) => f.embeds)),
 		hasCode: ok.some((f) => f.hasCode)
 	};
-	if (unread) return { private: wasPrivate, facts: JSON.stringify(stamp({ error: unread.error, ...facts })) };
+	if (unread) return unreadable(unread.error, facts);
 	return { private: isPrivate(facts.properties), facts: JSON.stringify(stamp(facts)) };
 }
 

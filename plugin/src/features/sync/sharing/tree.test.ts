@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { SharingAccess, SharingEntry, SharingTree } from '@oxidian/protocol'
-import { buildTree, findNode, NO_FILTER, toggleOf, toggleOps, visibleRows, type FileNode, type FolderNode } from './tree'
-import { accessLines, addedNotice, folderLabel, privateConfirm, shareConfirm, statusLabel } from './wording'
+import { buildTree, findNode, isClosed, markAgain, NO_FILTER, toggleOf, toggleOps, visibleRows, type FileNode, type FolderNode } from './tree'
+import { accessLines, addedNotice, folderLabel, lockText, privateConfirm, reasonText, shareConfirm, statusLabel } from './wording'
 
 const ME = 'arthur'
 const names = new Map([
@@ -96,6 +96,26 @@ describe('statuses', () => {
 			}
 		expect((findNode(made(hiddenFromAll), 'Work/A.md') as FileNode).status).toBe('held')
 		expect((findNode(made(editByAll, { settings: [mark] }), 'Work/A.md') as FileNode).status).toBe('held')
+	})
+
+	test('a note whose properties can\'t be read and say Private is Private, says why, and has no switch', () => {
+		const unread = { property: true, unreadable: true } as const
+		// (Also while nobody else is in the vault.)
+		for (const access of [hiddenFromAll, []]) {
+			const folder = findNode(buildTree({ now: 0, settings: [], entries: [own('Work/A.md', { access, ...unread })] }, ME), 'Work') as FolderNode
+			const note = folder.children[0] as FileNode
+			expect([note.status, folder.summary, statusLabel(note, names), isClosed(note)]).toEqual(['private', 'private', 'Private', true])
+			expect(note.reasons.map((r) => reasonText(r, new Map()))).toEqual(["a line in its properties says Private, and the properties can't be read"])
+			const toggle = toggleOf(note)
+			expect(toggle).toEqual({ state: 'on', locked: true, unreadable: true })
+			expect(toggle.state === 'on' && toggle.locked && lockText(toggle)).toBe("Private: its properties can't be read. Put them right to change this.")
+			expect([toggleOps(note), markAgain(note)]).toEqual([null, null])
+			// Sharing its folder doesn't count it among what gets open.
+			expect(shareConfirm(folder, names, ME)).toContain('0 files in Work')
+		}
+		// Below a folder with a mark it goes by that one, as every file there.
+		const below = buildTree({ now: 0, settings: [journal], entries: [own('Journal/A.md', { access: hiddenFromAll, settings: [journal], ...unread })] }, ME)
+		expect(toggleOf(findNode(below, 'Journal/A.md')!)).toEqual({ state: 'on', locked: true, folder: 'Journal' })
 	})
 
 	test('the countdown is moved to my clock', () => {

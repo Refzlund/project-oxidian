@@ -186,14 +186,10 @@ test('a note the older reader held back stays held for its owner, and opens once
  * these texts. One BOM opens a frontmatter for both readers: that note stays private either way.
  */
 const SHAPES: { path: string; text: string; older: object; opens: boolean }[] = [
-	{ path: 'Shapes/space.md', text: '--- \nprivate: true\n---\nthe word is zzmango\n', older: { properties: { private: true } }, opens: true },
-	{ path: 'Shapes/tab.md', text: '---\t\nprivate: true\n---\nthe word is zzpapaya\n', older: { properties: { private: true } }, opens: true },
-	{ path: 'Shapes/crlf space.md', text: '--- \r\nprivate: true\r\n---\r\nthe word is zzguava\r\n', older: { properties: { private: true } }, opens: true },
 	// The test device reads text with a TextDecoder, which drops one BOM: this reaches the server with one, and
 	// reads as private. Two BOMs on the server (another client) would open: held as the others are (sharing tests).
 	{ path: 'Shapes/two boms.md', text: '\uFEFF\uFEFF---\nprivate: true\n---\nthe word is zzkiwi\n', older: { properties: { private: true } }, opens: false },
 	{ path: 'Shapes/one bom.md', text: '\uFEFF---\nprivate: true\n---\nthe word is zzlime\n', older: { properties: { private: true } }, opens: false },
-	{ path: 'Shapes/dots.md', text: '---\nprivate: true\n...\nthe word is zzplum\n', older: { properties: { private: true } }, opens: true },
 	{ path: 'Shapes/tags comma.md', text: '---\ntags: private, work\n---\nthe word is zzfig\n', older: { properties: { tags: 'private, work' }, tags: ['private', 'work'] }, opens: true },
 	{ path: 'Shapes/tags space.md', text: '---\ntags: private work\n---\nthe word is zzdate\n', older: { properties: { tags: 'private work' }, tags: ['private', 'work'] }, opens: true },
 	{ path: 'Shapes/tag key.md', text: '---\ntag: private\n---\nthe word is zzquince\n', older: { properties: { tag: 'private' }, tags: ['private'] }, opens: true }

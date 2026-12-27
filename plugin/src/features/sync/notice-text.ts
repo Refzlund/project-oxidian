@@ -1,5 +1,5 @@
 import type { MarkedFolder, PersonNotice } from '@oxidian/protocol'
-import { listed } from './agents/wording'
+import { cut, listed } from './agents/wording'
 
 /**
  * @description What a person's devices show when something happened that they should know of: another device joined
@@ -65,6 +65,19 @@ export function waitsText({ files, like, folders, replaced }: { files: readonly 
 	if (!parts.length && !replaced.length) return null
 	if (replaced.length) parts.push(`The ${replaced.length === 1 ? 'file that was there before' : 'files that were there before'}, ${some(replaced)}, ${replaced.length === 1 ? 'is' : 'are'} under Recently deleted.`)
 	return `Sync: ${parts.join(' ')} See Settings → Oxidian → Sync → Held back from others.`
+}
+
+/**
+ * @description What the person reads when others don't get notes of theirs any more, as a line in their properties says Private while
+ *   these can't be read as a whole.
+ * @param paths - the notes this hasn't been said of
+ * @returns null when there is nothing to say
+ */
+export function unreadText(paths: readonly string[]): string | null {
+	if (!paths.length) return null
+	const isOne = paths.length === 1
+	const which = paths.length > 3 ? `${paths.length.toLocaleString('en-US')} notes` : listed(paths.map((path) => cut(path, 120)))
+	return `Sync: the properties of ${which} can’t be read, and a line in ${isOne ? 'them' : 'each'} says Private. So others don’t see ${isOne ? 'this note' : 'these notes'}. Put the properties right: often one of them is there twice. See Settings → Oxidian → Sync → Held back from others.`
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { FileFacts } from '@oxidian/protocol';
+import type { OpenEntry } from './private';
 
 export type { FileFacts };
 
@@ -10,8 +11,12 @@ export type { FileFacts };
  *   `facts` holds nothing but `hasCode`, as Obsidian keeps no metadata for such a note. Without, the frontmatter
  *   is too large to read (FM_SIZE_MAX), and nothing was read.
  * - `unknown`: a link or tag too long to read, or a canvas that isn't JSON.
+ *
+ * `saysPrivate`: something in the note's block says that it's Private all the same (private.ts), be the block one
+ * YAML can't read, or one that never closes (`frontmatter` too then, with `facts`: without such a line, that note
+ * has no block, and nothing is wrong with it).
  */
-export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; facts?: FileFacts };
+export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; saysPrivate?: true; facts?: FileFacts };
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
 /** Longest partial link target or tag the reader holds between pieces. */
@@ -152,6 +157,12 @@ export interface ParserState {
 	 * every other state is the JSON it was before it existed (a stored segment state then still matches).
 	 */
 	noMetadata?: true;
+	/**
+	 * The frontmatter is too large to read (`failed`), and hasn't closed yet: its lines are still looked at for one
+	 * that says Private (private.ts `BlockLines`). `line`: the current one so far, up to ENTRY_MAX characters.
+	 * Present only then, as `noMetadata` is.
+	 */
+	skim?: OpenEntry & { line: string };
 }
 
 export const newInline = (): InlineState => ({

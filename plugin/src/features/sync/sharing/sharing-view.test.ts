@@ -95,7 +95,8 @@ const tree: SharingTree = {
 		{ path: 'Open.md', fileId: 'f1', owner: ME, level: 'edit', mine: { access: [{ person: 'basia', level: 'edit', pending: false, held: false, loosenAt: null }], settings: [], rules: [], property: false } },
 		{ path: 'Secret.md', fileId: 'f2', owner: ME, level: 'edit', mine: { access: [{ person: 'basia', level: 'hidden', pending: false, held: false, loosenAt: null }], settings: [{ kind: 'file', target: 'f2', level: 'hidden' }], rules: [], property: false } },
 		{ path: 'Locked/Inside.md', fileId: 'f3', owner: ME, level: 'edit', mine: { access: [{ person: 'basia', level: 'hidden', pending: false, held: false, loosenAt: null }], settings: [{ kind: 'folder', target: 'Locked', level: 'hidden' }], rules: [], property: false } },
-		{ path: 'Hers.md', fileId: 'f4', owner: 'basia', level: 'edit' }
+		{ path: 'Hers.md', fileId: 'f4', owner: 'basia', level: 'edit' },
+		{ path: 'Twice.md', fileId: 'f6', owner: ME, level: 'edit', mine: { access: [{ person: 'basia', level: 'hidden', pending: false, held: false, loosenAt: null }], settings: [], rules: [], property: true, unreadable: true } }
 	]
 } as unknown as SharingTree
 
@@ -181,6 +182,18 @@ describe('row controls', () => {
 		const items = titles(lastMenu())
 		expect(items[0]).toContain('Private, from folder Locked')
 		expect(items.slice(1)).toEqual(['Shared (off)', '✓ Private (off)'])
+	})
+
+	test("a note that is Private though its properties can't be read says so, and its choices are off", async () => {
+		click(row('Twice.md').querySelector('.oxidian-sharing-pill'))
+		expect(titles(lastMenu())).toEqual(["Private: its properties can't be read. Put them right to change this. (off)", 'Shared (off)', '✓ Private (off)'])
+		lastMenu()[1].click()
+		await Bun.sleep(10)
+		expect(calls).toEqual([])
+		const words = target.querySelector('.oxidian-sharing-details')!.textContent!.replace(/\s+/g, ' ')
+		expect(words).toContain("Private: its properties can't be read")
+		expect(words).toContain("a line in its properties says Private, and the properties can't be read")
+		expect(words).not.toContain('Shared')
 	})
 
 	test("someone else's file has no menu on its label", () => {

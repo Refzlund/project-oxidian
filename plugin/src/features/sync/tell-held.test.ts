@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test'
 import type { HeldFile } from '@oxidian/sync-client'
-import type { MarkedFolder } from '@oxidian/protocol'
+import type { MarkedFolder, UnreadNote } from '@oxidian/protocol'
 import { TellHeld, type ToldMade } from './tell-held'
 
 const file = (path: string, reason: HeldFile['reason'] = 'was-closed'): HeldFile => ({ fileId: path, path, reason, device: null, embedded: true })
 
 /** A device, what the server lists, and what is said. `quiet` lets the wait pass. */
 function device() {
-	const list = { files: [] as HeldFile[], folders: [] as MarkedFolder[] }
+	const list = { files: [] as HeldFile[], folders: [] as MarkedFolder[], unread: [] as UnreadNote[] }
 	const said: string[] = []
 	let told: readonly string[] = []
 	let toldMade: ToldMade = {}
@@ -18,7 +18,7 @@ function device() {
 		new TellHeld({
 			held: async () => {
 				if (isOffline) throw new Error('No connection.')
-				return { files: [...list.files], folders: [...list.folders] }
+				return { files: [...list.files], folders: [...list.folders], unread: [...list.unread] }
 			},
 			pathOf: (fileId) => (fileId.startsWith('gone') ? null : `In/${fileId}`),
 			told: () => told,
@@ -161,4 +161,24 @@ test('files that wait as no note shows them are told of once each; whatever else
 	await d.tell(unshown('a.png'), unshown('d.png'))
 	await d.tell(unshown('a.png'), unshown('d.png'))
 	expect(d.said).toEqual(['a.png', 'd.png'].map((path) => `Sync: others don’t see ${path} until you share it. ${SEE}`))
+})
+
+test('notes that are Private though their properties can’t be read are told of once each, by name, and again when it comes to that again', async () => {
+	const d = device()
+	const hear = async (...paths: string[]) => {
+		d.list.unread = paths.map((path) => ({ fileId: path, path }))
+		await d.tell()
+	}
+	await hear('Trip.md')
+	const said = `Sync: the properties of Trip.md can’t be read, and a line in them says Private. So others don’t see this note. Put the properties right: often one of them is there twice. ${SEE}`
+	expect(d.said).toEqual([said])
+	await hear('Trip.md')
+	expect(d.said).toHaveLength(1)
+	await hear('Trip.md', 'Plan.md', 'Menu.md')
+	expect(d.said[1]).toBe(`Sync: the properties of Plan.md and Menu.md can’t be read, and a line in each says Private. So others don’t see these notes. Put the properties right: often one of them is there twice. ${SEE}`)
+	await hear('a.md', 'b.md', 'c.md', 'd.md')
+	expect(d.said[2]).toStartWith('Sync: the properties of 4 notes can’t be read')
+	// It was put right since the list was last read, and isn't any more.
+	await hear('Trip.md')
+	expect(d.said[3]).toBe(said)
 })

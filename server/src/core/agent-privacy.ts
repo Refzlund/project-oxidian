@@ -765,10 +765,11 @@ function addTo(byName: Map<string, Named[]>, noteId: string, written: string): v
 /** Whether a change to a file isn't its owner's own, nor the system's (a hand-over). */
 const byOthers = (row: Pick<FileRow, 'owner'>, editor: Editor): boolean => editor !== null && editor !== row.owner;
 
-/** What a note's own facts say of its being Private. */
+/** What a note's own facts say of its being Private, also when its block can't be read as a whole but says that. */
 function saysOf(note: FileRow): Standing['says'] {
 	const facts = factsOf(note);
-	return 'error' in facts ? 'unread' : isPrivate(facts.properties) ? 'private' : 'open';
+	if ('error' in facts) return facts.saysPrivate ? 'private' : 'unread';
+	return isPrivate(facts.properties) ? 'private' : 'open';
 }
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);

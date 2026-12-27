@@ -192,6 +192,8 @@ export interface SharingEntry {
 		access: SharingAccess[];
 		/** The note says `Private: true`. */
 		property: boolean;
+		/** It says so in a block that can't be read as a whole (YAML with a property that stands twice, say): `property` is true as well. */
+		unreadable?: true;
 		/** The reader's Sharing-view settings that cover it (its own, and its folders'). */
 		settings: PathSetting[];
 		/** Ids of the reader's rules whose filter matches it (for anyone). */
@@ -297,6 +299,12 @@ export interface MarkedFolder {
 	folder: string;
 	/** The name it had. */
 	was: string;
+}
+
+/** A note of the asker's that others don't get because a line in its properties says Private, while they can't be read as a whole (`GET held`). */
+export interface UnreadNote {
+	fileId: FileId;
+	path: string;
 }
 
 export interface Person {

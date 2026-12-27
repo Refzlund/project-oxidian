@@ -17,6 +17,9 @@ const wasClosed = (n: number): string =>
 /** Over folders that are Private under a new name. */
 export const foldersText = (n: number): string => `Oxidian didn't see ${n === 1 ? 'this folder get its name. It is Private, as it was' : 'these folders get their names. They are Private, as they were'} under the one before, with all that you put in ${n === 1 ? 'it' : 'them'}.`
 
+/** Over notes that are Private as a line in their properties says so, while these can't be read. */
+export const unreadNotesText = (n: number): string => `The properties of ${n === 1 ? 'this note' : 'these notes'} can't be read, and a line in ${n === 1 ? 'them' : 'each'} says Private. So others don't see ${n === 1 ? 'it' : 'them'}. Put the properties right: often one of them is there twice.`
+
 /** What is asked before folders' marks are taken off. */
 export const unmarkQuestion = (folders: readonly string[]): string => `Take the Private mark off ${listed(folders.map((folder) => `“${cut(folder, 120)}”`), 10)}? Others get what is in ${folders.length === 1 ? 'it' : 'them'} after about 30 seconds.`
 

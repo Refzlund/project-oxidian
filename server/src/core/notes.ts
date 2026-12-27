@@ -266,10 +266,10 @@ function dropWaiting({ store }: Y.Doc): boolean {
 }
 
 /**
- * Reads a note's facts; when they can't be read, the note keeps `fallback` privacy (fail closed). A note whose
+ * Reads a note's facts; when they can't be read, the note keeps `fallback` privacy (fail closed), or is Private when it says so all the same. A note whose
  * frontmatter isn't valid YAML keeps the rest of its facts beside the error, for views (`storedFacts`).
  */
 export function factsOf(path: string, text: string, fallback: boolean): NoteFacts {
 	const result = readFacts(path, text);
-	return { private: result.ok ? isPrivate(result.value.properties) : fallback, facts: JSON.stringify(storedFacts(result)) };
+	return { private: result.ok ? isPrivate(result.value.properties) : !!result.error.saysPrivate || fallback, facts: JSON.stringify(storedFacts(result)) };
 }

@@ -37,6 +37,7 @@ import {
 	type SharingTree,
 	type SubscriptionItem,
 	type SubscriptionSpec,
+	type UnreadNote,
 	type WidgetCommand
 } from '@oxidian/protocol';
 import type { DeviceInfo, Fetch, Keys, SessionSource } from './ports';
@@ -355,8 +356,11 @@ export class Api {
 	/** The caller's own files held back from others, and why (`HeldFile.reason`). */
 	heldFiles = () => this.held().then((r) => r.files);
 
-	/** `heldFiles`, and the caller's folders that are Private since they were found under another name (none from an older server). */
-	held = () => this.authed<{ files: HeldFile[]; folders?: MarkedFolder[] }>('held').then(({ files, folders = [] }) => ({ files, folders }));
+	/**
+	 * `heldFiles`; the caller's folders that are Private since they were found under another name; and their notes that are Private though
+	 * their properties can't be read (none of either from an older server).
+	 */
+	held = () => this.authed<{ files: HeldFile[]; folders?: MarkedFolder[]; unread?: UnreadNote[] }>('held').then(({ files, folders = [], unread = [] }) => ({ files, folders, unread }));
 
 	/** What becomes of a file that is there and holds now what another held (`OverAnswer`). */
 	over = (fileId: FileId, is: Omit<OverRequest, 'fileId'>) => this.authed<OverAnswer>('files/over', { method: 'POST', body: JSON.stringify({ fileId, ...is }) }).then((r) => r.over);
