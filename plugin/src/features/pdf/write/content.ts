@@ -398,7 +398,7 @@ let glyphLetters: Map<string, string> | undefined
 
 /** The accents a glyph's name can end in (`rcaron`, `eogonek`), as characters that go on the letter before. */
 const accents: Record<string, string> = {
-	acute: '\u0301', breve: '\u0306', caron: '\u030C', cedilla: '\u0327', circumflex: '\u0302', commaaccent: '\u0326', dieresis: '\u0308',
+	acute: '\u0301', breve: '\u0306', caron: '\u030C', cedilla: '\u0327', circumflex: '\u0302', commaaccent: '\u0327', dieresis: '\u0308',
 	dotaccent: '\u0307', grave: '\u0300', hungarumlaut: '\u030B', macron: '\u0304', ogonek: '\u0328', ring: '\u030A', tilde: '\u0303'
 }
 
@@ -408,7 +408,7 @@ const accents: Record<string, string> = {
 function letterOfName(name: string): string | undefined {
 	if (!glyphLetters) {
 		glyphLetters = new Map(['ff', 'fi', 'fl', 'ffi', 'ffl'].map((ligature) => [ligature, ligature]))
-		for (const [glyph, letter] of [['lslash', 'ł'], ['Lslash', 'Ł'], ['dcroat', 'đ'], ['Dcroat', 'Đ'], ['dotlessi', 'ı']]) glyphLetters.set(glyph, letter)
+		for (const [glyph, letter] of [['lslash', 'ł'], ['Lslash', 'Ł'], ['dcroat', 'đ'], ['Dcroat', 'Đ'], ['dmacron', 'đ'], ['dotlessi', 'ı'], ['Scommaaccent', 'Ș'], ['scommaaccent', 'ș']]) glyphLetters.set(glyph, letter)
 		for (const standard of [StandardFonts.Symbol, StandardFonts.Helvetica]) {
 			const table = (embedderFor(standard).encoding as unknown as { unicodeMappings: Record<number, [number, string]> }).unicodeMappings
 			// (A name of two signs, a space and one that doesn't break, is the first of them.)
@@ -419,8 +419,11 @@ function letterOfName(name: string): string | undefined {
 		const hex = /^(?:uni((?:[\dA-F]{4})+)|u([\dA-F]{4,6}))$/.exec(part)
 		if (hex?.[1]) return hex[1].match(/.{4}/g)!.map((unit) => String.fromCharCode(parseInt(unit, 16))).join('')
 		if (hex) return parseInt(hex[2], 16) <= 0x10ffff ? String.fromCodePoint(parseInt(hex[2], 16)) : undefined
-		const [, letter, accent] = /^([A-Za-z])([a-z]{4,})$/.exec(part) ?? []
-		return glyphLetters!.get(part) ?? (Object.hasOwn(accents, accent ?? '') ? (letter + accents[accent]).normalize('NFC') : undefined)
+		if (glyphLetters!.has(part)) return glyphLetters!.get(part)
+		// (`tcommaaccent` is `ț` in one font and `ţ` in another.)
+		const [, letter, accent] = /^(?!tcomma)([a-z])([a-z]{4,})$/i.exec(part) ?? []
+		const accented = Object.hasOwn(accents, accent ?? '') ? (letter + accents[accent]).normalize('NFC') : ''
+		return accented.length === 1 ? accented : undefined
 	})
 	return letters.every((letter) => letter !== undefined) ? letters.join('') : undefined
 }

@@ -83,7 +83,7 @@ describe('the same words', () => {
 	})
 
 	test('a name as it stands, with what belongs to it', () => {
-		for (const name of ['Jan van der Berg', 'Maria de la Cruz', 'J. Kestrel', 'J.R.R. Kestrel', 'Anna B. Kestrel', 'Anna B Kestrel', 'J Kestrel', 'Mr J Kestrel', 'Kestrel, J.', 'Anna K.', 'Anna della Rovere', 'Carla degli Esposti', 'Mr. Doe', 'Ahmed al-Hassan', 'José d’Avila', 'Jane Doe Jr.', 'Jane DOE', 'JANE DOE', 'Bo Øst', "Conor O'Brien"]) {
+		for (const name of ['Jan van der Berg', 'Maria de la Cruz', 'J. Kestrel', 'J.R.R. Kestrel', 'Anna B. Kestrel', 'Anna B Kestrel', 'J Kestrel', 'Mr J Kestrel', 'Kestrel, J.', 'Anna K.', 'Anna della Rovere', 'Marta dell’Acqua', "Marta degl'Innocenti", 'Ana dagli Orti', 'E Kestrel', 'Kestrel, A.', 'Carla degli Esposti', 'Mr. Doe', 'Ahmed al-Hassan', 'José d’Avila', 'Jane Doe Jr.', 'Jane DOE', 'JANE DOE', 'Bo Øst', "Conor O'Brien"]) {
 			for (const phrase of [`Signed by ${name} for the company`, `It is ${name}’s house`]) {
 				expect([name, phrase, same(`Ask ${name} about it`, phrase)]).toEqual([name, phrase, true])
 				expect([name, phrase, same(`ask ${name.toLowerCase()} about it`, phrase)]).toEqual([name, phrase, true])
@@ -114,6 +114,9 @@ describe('the same words', () => {
 			['It is a data contract', 'Under A Contract today'],
 			['ask jane doe', 'Jane against Doe today'],
 			['THE SHIP IS LATE', 'THE SHIP WAS SOLD'],
+			['There is a plan for that', 'Do it according to Plan A. It is due'],
+			['Particularly important', 'As set out in Part I. of it'],
+			['In 2024 it rained', 'No. 002024 of the list'],
 			['Ask Jane or call the office: Doe', 'Signed by Jane Doe today']
 		]) expect([words, same(words, phrase)]).toEqual([words, false])
 	})
