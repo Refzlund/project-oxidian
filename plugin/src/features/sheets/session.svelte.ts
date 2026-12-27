@@ -35,6 +35,7 @@ import { arrivedCells, arrivedThrough, changedCells, changesNotMade, changesNotM
 import { beyondCellsNotice, besidesCells, besidesCellsNotice, carriedThrough, cellsBesides, changedBeyondCells, changedSettings, filledBeside, filledBesideNotice, judgeArrival, movedPast, movedPastNotice, onlyItsCells, reachOf, tabOfKey, type JudgedMove, type LineFrame, type MoveElsewhere, type StepReach } from './undo-past-moves'
 import { inverseOp } from './line-transform'
 import { lineOpBetween, madeBy, type LineOp } from './sheet-ops'
+import { arrivedBeside } from './typing-place'
 import { movedAddress, opShift, replayOp } from './op-replay'
 import { canPoint, finishFormula, insertReference, referenceText } from './formula-editing'
 import type { SyncNotice } from '../../shared/sync-notice'
@@ -257,6 +258,8 @@ export interface PressPoint {
 
 /** The cell being typed in. */
 export interface EditState {
+	/** Which edit it is (set by `startEdit`): the same while the editor is open, wherever a change arriving moves its cell. */
+	id?: number
 	/** The sheet, row and column of the cell (the tab shown may change while a formula picks cells elsewhere). */
 	sheetId: string
 	row: number
@@ -541,10 +544,20 @@ export class SheetSession {
 		}
 		if (spreadsheet === this.spreadsheet) return
 		const before = this.spreadsheet
+		arrivedBeside(spreadsheet, arrival.ops)
 		this.#keepHistory(before, spreadsheet, arrival)
 		this.#setSpreadsheet(spreadsheet, false)
 		this.#followInto(before, spreadsheet)
 	}
+
+	/** How many edits were started here (`EditState.id`). */
+	#edits = 0
+
+	/** Told of every version of the spreadsheet taking the shown one's place, as it does (`peers.svelte.ts`, while live). */
+	onReplaced: ((before: Spreadsheet, after: Spreadsheet) => void) | null = null
+
+	/** Told of an edit whose text is about to be written, as Enter and the like do (`peers.svelte.ts`, while live). */
+	onWriting: ((edit: EditState) => void) | null = null
 
 	/** Set by `noteClosing` until the next note loads: no more input is taken in. */
 	#closing = false
@@ -1132,6 +1145,7 @@ export class SheetSession {
 			else for (const { sheet, cell, input } of changes) this.workbook.setInput(sheet, cell, input)
 		}
 		this.version++
+		this.onReplaced?.(previous, next)
 	}
 
 	/*
@@ -1343,6 +1357,7 @@ export class SheetSession {
 		this.#selectionLost = false
 		this.#selectionElsewhere = false
 		this.editing = {
+			id: ++this.#edits,
 			sheetId: this.sheetId,
 			row,
 			col,
@@ -1470,6 +1485,7 @@ export class SheetSession {
 			this.selection = next
 			return
 		}
+		this.onWriting?.(editing)
 		// (Typed right under a list, the row takes the list's look and repeated formulas, in the same undo step.)
 		const cols = this.gridInfo(editing.sheetId).cols
 		const written = (s: Spreadsheet) => typeIntoList(s, editing.sheetId, at, text, cols, quote === undefined ? entered.format : undefined)
@@ -1485,6 +1501,7 @@ export class SheetSession {
 		this.editing = null
 		if (this.#selectionLost) return void this.#notSaved(editing, 'The sheet changed around the cells you were typing into')
 		if (this.#selectionElsewhere) return void this.#notSaved(editing, 'The selected cells are on another tab than the cell you were typing in')
+		this.onWriting?.(editing)
 		const ranges = this.selection.ranges
 		// (A quote cell's words edited in place go in as a quote's stored words, never as the words they show.)
 		const quote = editing.quote !== undefined

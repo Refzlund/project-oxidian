@@ -5,6 +5,7 @@ import { spreadsheetWith } from './engine/workbook-fixture'
 import { Axis, headerHeight, rowHeaderWidth } from './layout'
 import { maxPlaceRanges, peerMarks, placeOf, sheetPlaceOf, tabPeers, tagHeight, type PeerGrid, type SheetPlace } from './presence'
 import type { Selection } from './selection'
+import type { TypingPreview } from './typing-previews'
 import type { Peer } from '../../shared/live-view'
 import type { GridView as View } from './grid-view.svelte'
 import type { SheetSession as Session } from './session.svelte'
@@ -143,9 +144,9 @@ describe('dots on the tabs (tabPeers)', () => {
 	The real grid placing them: `GridView.peerMarks` with the tab's own layout (frozen rows, a hidden row,
 	a merge), so a peer's frame lands exactly on the outline the grid would draw for the same cells.
 */
-describe("the grid's view placing other people (GridView.peerMarks)", () => {
+describe("the grid's view placing other people (GridView.peerMarks, typingMarks)", () => {
 	let runes: CompiledRunes
-	let GridView: new (session: Session, options?: { peers?: () => readonly Peer[]; readonly?: boolean }) => View
+	let GridView: new (session: Session, options?: { peers?: () => readonly Peer[]; typing?: () => readonly TypingPreview[]; readonly?: boolean }) => View
 	let SheetSession: new (host: unknown) => Session
 	let svelte: { effect_root(fn: () => void): () => void; flush(): void }
 
@@ -189,6 +190,44 @@ describe("the grid's view placing other people (GridView.peerMarks)", () => {
 		expect(view.peerMarks[0].tag?.top).toBe(mark.active!.y)
 
 		expect(readonlyView.peerMarks).toEqual([])
+		stop()
+	})
+
+	test("what others type is drawn over its cell, a merge whole; not in a hidden row, on another tab, read-only, or in the cell typed in here", () => {
+		const session = sessionWithLayout()
+		const typed = (sheet: string, cell: string, text: string): TypingPreview => {
+			const { row, col } = parseRange(cell)!.start
+			return { key: `${sheet}!${cell}`, name: 'Arthur', color: '#3949ab', sheet, row, col, text, long: false }
+		}
+		const typing = [typed('s1', 'A3', 'hel'), typed('s1', 'B7', '=SUM('), typed('s1', 'A5', 'hidden'), typed('s2', 'A3', 'else')]
+		let view!: View
+		let readonlyView!: View
+		const stop = svelte.effect_root(() => {
+			view = new GridView(session, { typing: () => typing })
+			readonlyView = new GridView(session, { typing: () => typing, readonly: true })
+		})
+		expect(view.typingMarks).toEqual([
+			{ key: 's1!A3', color: '#3949ab', text: 'hel', long: false, rect: view.rectOf(parseRange('A3')!) },
+			{ key: 's1!B7', color: '#3949ab', text: '=SUM(', long: false, rect: view.rectOf(parseRange('B7:C8')!) }
+		])
+		expect(readonlyView.typingMarks).toEqual([])
+
+		// The formula bar shows the active cell's; not while this person types, when it is theirs.
+		expect(view.barTyping).toBeNull()
+		session.select(parseRange('A3')!.start)
+		expect(view.barTyping?.text).toBe('hel')
+		session.startEdit({ text: 'mine' })
+		expect(view.barTyping).toBeNull()
+		expect(view.typingMarks.map((mark) => mark.key)).toEqual(['s1!B7'])
+		session.cancelEdit()
+		expect(view.typingMarks.map((mark) => mark.key)).toEqual(['s1!A3', 's1!B7'])
+
+		// (Typing a formula here while picking cells on another tab, whose active cell someone types in.)
+		session.startEdit({ text: '=' })
+		session.showSheet('s2')
+		expect(view.typingMarks.map((mark) => mark.key)).toEqual(['s2!A3'])
+		expect(session.selection.active).toEqual({ row: 2, col: 0 })
+		expect(view.barTyping).toBeNull()
 		stop()
 	})
 })

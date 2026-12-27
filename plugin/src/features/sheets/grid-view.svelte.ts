@@ -47,6 +47,7 @@ import { formulaInconsistency } from './formula-consistency'
 import type { TextMeasure } from './text-measure'
 import { oneCell, plainText } from './one-cell'
 import { peerMarks, type PeerMark } from './presence'
+import type { TypingPreview } from './typing-previews'
 import type { Peer } from '../../shared/live-view'
 
 /** One cell as drawn. */
@@ -153,6 +154,18 @@ export interface GridOptions {
 	area?: () => CellRange | null
 	/** Everyone else in the live note (read as it changes, `peers.svelte.ts`): their places are drawn; absent, none. */
 	peers?: () => readonly Peer[]
+	/** What they are typing, each over its cell (read as it changes, `peers.svelte.ts`): drawn there; absent, nothing. */
+	typing?: () => readonly TypingPreview[]
+}
+
+/** A text someone else is typing, placed on the tab shown: over its cell, in the panes' coordinates. */
+export interface TypingMark {
+	key: string
+	color: string
+	rect: Rect
+	text: string
+	/** Too long to be sent: "typing…" shows in its place. */
+	long: boolean
 }
 
 /** Rows and columns to draw in a pane, as first and last index (last < first: none). */
@@ -220,6 +233,7 @@ export class GridView {
 	readonly readonly: boolean
 	readonly #area: (() => CellRange | null) | null
 	readonly #peers: (() => readonly Peer[]) | null
+	readonly #typing: (() => readonly TypingPreview[]) | null
 	/** The filter panel open for a column, below its button (in the window's coordinates). */
 	filterPanel: { col: number; x: number; y: number } | null = $state.raw(null)
 	/** The charts floating over the cells. */
@@ -231,6 +245,7 @@ export class GridView {
 		this.readonly = !!options.readonly
 		this.#area = options.area ?? null
 		this.#peers = options.peers ?? null
+		this.#typing = options.typing ?? null
 		this.charts = new FloatingCharts(this)
 	}
 
@@ -698,6 +713,32 @@ export class GridView {
 			extentOf: (at) => this.#extentOf(at),
 			visibleTop: (row) => layout.headerHeight + (row < layout.frozenRows ? 0 : layout.frozenHeight + scrollTop)
 		})
+	})
+
+	/** What others are typing on the tab shown; not in the cell this person is typing in: their own editor is there. */
+	readonly #typingShown: readonly TypingPreview[] = $derived.by(() => {
+		const texts = this.#typing?.() ?? []
+		if (this.readonly || !texts.length) return []
+		const { sheetId, editing } = this.session
+		const own = editing?.sheetId === sheetId ? editing : null
+		return texts.filter((text) => text.sheet === sheetId && !(own && own.row === text.row && own.col === text.col))
+	})
+
+	/** Those texts over their cells (or merges), drawn in every pane as the frames are; none in a hidden row or column. */
+	readonly typingMarks: TypingMark[] = $derived.by(() =>
+		this.#typingShown
+			.map(({ key, color, row, col, text, long }) => ({ key, color, text, long, rect: this.rectOf(this.#extentOf({ row, col })) }))
+			.filter(({ rect }) => rect.width > 0 && rect.height > 0)
+	)
+
+	/**
+	 * What someone else is typing in the active cell, for the formula bar to show over its own text; null while this
+	 * person types anywhere (the bar is then theirs) or nobody does.
+	 */
+	readonly barTyping: TypingPreview | null = $derived.by(() => {
+		if (this.session.editing) return null
+		const { row, col } = this.session.selection.active
+		return this.#typingShown.find((text) => text.row === row && text.col === col) ?? null
 	})
 
 	/** The fill handle's place: the bottom-right corner of the current range's frame (inside its borders, as the frame is). */
