@@ -8,6 +8,7 @@ import { readsOtherNote, targetReadsOtherNote } from '../../variables/other-note
 import { scan } from '../../variables/scan'
 import type { VariablesService } from '../../variables/service'
 import type { ShownText } from '../save/save-context'
+import { arrange } from '../view/canvas-elements'
 import type { PdfViewContext, PdfViewExtension } from '../view/extensions'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { watch } from '../view/watch.svelte'
@@ -94,7 +95,11 @@ export async function textsReady(ctx: PdfViewContext): Promise<void> {
  *   was, so a box typed in this view was never in it, and its answer showed only while it was being typed.
  */
 function textBoxes(pdf: OpenedPdf): ParsedDrawing {
-	return textsOnCanvas(pdf.store.companion.annotations, pdf.arrangement)
+	const { annotations } = pdf.store.companion
+	// (An embed edited in place shows some pages only; its texts read the values given on the others too, in the pages' order.)
+	const hides = pdf.arrangement.slots.some((slot) => slot.hidden)
+	const arrangement = hides ? arrange(pdf.geometries, pdf.turns ?? 0, { mode: 'column' }, annotations, pdf.arrangement.matrices) : pdf.arrangement
+	return textsOnCanvas(annotations, arrangement)
 }
 
 /** Keeps one view's `session.values` current. Returns its cleanup. */

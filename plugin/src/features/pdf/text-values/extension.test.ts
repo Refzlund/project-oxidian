@@ -66,8 +66,9 @@ const box = (id: string, y: number, text: string) => ({ id, type: 'text', page: 
 /**
  * A PDF view's context with the extension mounted, its companion note on disk holding `onDisk`. `edit` changes
  * the annotations as the editor's changes do (the store, never `session.drawing`); `values` reads what the boxes show.
+ * @param only - the pages an embed edited in place shows, of three; without it the view shows the PDF's one page
  */
-async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\n---\n') {
+async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\n---\n', only?: number[]) {
 	/** What hears Obsidian's metadata `changed`. */
 	let metadataChanged: (file: { path: string }) => void = () => {}
 	const app = {
@@ -89,7 +90,8 @@ async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\
 			return companion
 		}
 	}
-	const pdf = { store, arrangement: arrange([letter], 0, { mode: 'column' }, []) } as unknown as OpenedPdf
+	const geometries = only ? [letter, letter, letter] : [letter]
+	const pdf = { store, geometries, arrangement: arrange(geometries, 0, { mode: 'column', only }, []) } as unknown as OpenedPdf
 	const session = { drawing: { version: 1, elements: [] }, values: null, valuesVersion: 0 } as unknown as DrawingSession
 	const ctx = { app, plugin, session, pdf } as unknown as PdfViewContext
 	const stop = textValuesExtension(new VariablesService(app)).mount!(ctx) as () => void
@@ -206,5 +208,12 @@ test('only a text that reads a value counts as holding one from another note, no
 		['c', 'By Ada', false],
 		['d', '6 * 7 = 42', false]
 	])
+	view.stop()
+})
+
+test('an embed edited in place reads what is assigned on the pages it doesn’t show, in the pages’ order', async () => {
+	const on = (page: number, id: string, text: string) => ({ ...box(id, 500, text), page }) as InkAnnotation
+	const view = await mounted([on(2, 'b', '$x * 2 ='), on(1, 'a', '**$x = 4**'), on(3, 'c', '**$x = 7**')], undefined, [2])
+	expect(view.answers().get('b')).toEqual([8])
 	view.stop()
 })
