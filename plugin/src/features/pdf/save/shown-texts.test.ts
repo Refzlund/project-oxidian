@@ -321,6 +321,15 @@ test('the dialog says of a file name that repeats marked words that it does', as
 	expect(without.nameNote).toBeNull()
 })
 
+test('the dialog says what a mark on an area does, when one is applied', async () => {
+	const mark = (text?: string) => ({ id: 'r', type: 'redaction', page: 1, map: 0, rects: [[400, 100, 440, 120]], ...(text ? { text } : {}) }) as unknown as Annotation
+	const area = await view([mark()])
+	expect(area.model('redacted').areaNote).toContain('doesn’t look for the same words elsewhere')
+	expect(area.model('annotated').areaNote).not.toBeNull()
+	expect(area.model('print').areaNote).toBeNull()
+	expect((await view([mark('Jane Doe')])).model('redacted').areaNote).toBeNull()
+})
+
 test('the dialog says which pages the check couldn’t read', async () => {
 	const { model } = await view([box('a', 'One')])
 	const asked = model('annotated')

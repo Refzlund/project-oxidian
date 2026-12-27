@@ -62,6 +62,8 @@ export class CopyDialogModel {
 	#bytes: Uint8Array | null = null
 	/** The words marked for redaction. */
 	readonly #marked: Compared[]
+	/** Whether a mark is on an area, which keeps no words. */
+	readonly #hasAreas: boolean
 
 	constructor(
 		private ctx: SaveContext,
@@ -72,6 +74,7 @@ export class CopyDialogModel {
 		this.choices = defaultChoices(kind, ctx.pdfFile.name, ctx.password ?? '')
 		const annotations = ctx.store.companion.annotations
 		this.marks = annotations.filter((a) => a.type === 'redaction').length
+		this.#hasAreas = annotations.some((a) => a.type === 'redaction' && !a.text)
 		this.#marked = annotations.flatMap((a) => (a.type === 'redaction' && a.text ? [comparedWith(a.text)] : [])).filter((phrase) => phrase !== null)
 		this.covers = annotations.filter((a) => a.type === 'cover').length
 		this.moved = annotations.some((a) => a.type === 'piece')
@@ -124,6 +127,12 @@ export class CopyDialogModel {
 		const [marks, cover] = this.marks === 1 ? ['Your redaction mark isn’t', 'it covers'] : [`Your ${this.marks} redaction marks aren’t`, 'they cover']
 		const where = this.kind === 'print' ? 'on paper. To print without it, save a redacted copy and print that' : 'in the copy'
 		return `${marks} applied: what ${cover} can be read ${where}.`
+	}
+
+	/** What a mark on an area does and doesn't do, when such marks are applied; null when none is. */
+	get areaNote(): string | null {
+		if (!this.choices.include.redactions || !this.#hasAreas) return null
+		return 'A mark drawn over an area removes what lies under it there. It doesn’t look for the same words elsewhere: mark those too, for example with Redact every match.'
 	}
 
 	/** What to say of the copy's file name: that it repeats words marked in the PDF; null when it doesn't. */

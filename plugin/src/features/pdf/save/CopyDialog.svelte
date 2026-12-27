@@ -122,6 +122,9 @@
 				</SettingItem>
 			{/if}
 		{/if}
+		{#if model.areaNote}
+			<p>{model.areaNote}</p>
+		{/if}
 
 		{#if model.unappliedNote}
 			<p class="mod-warning">{model.unappliedNote}</p>
