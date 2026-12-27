@@ -233,7 +233,7 @@ export class EditorBridge {
 		for (const entry of this.#shown.values()) byCanvas.set(entry.canvas, entry)
 		// (One element is often held by several of the history's states: it's moved once, and stays one object.)
 		const done = new Map<DrawingElement, DrawingElement>()
-		const move = (el: DrawingElement) => {
+		return relocate((el) => {
 			const known = done.get(el)
 			if (known) return known
 			const entry = byCanvas.get(el)
@@ -246,11 +246,7 @@ export class EditorBridge {
 			// unchanged element is still saved exactly as it was read.
 			if (entry && moved !== el) entry.canvas = moved
 			return moved
-		}
-		if (!relocate(move, unlessInHand)) return false
-		// (One given a moment ago may not have reached the editor yet.)
-		for (const el of byCanvas.keys()) move(el)
-		return true
+		}, unlessInHand)
 	}
 }
 

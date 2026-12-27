@@ -597,15 +597,21 @@
 	// The note changed outside the editor: another note in this pane, or this one changed elsewhere (another
 	// person or device, live; Markdown; another pane).
 	let shownFile = untrack(() => session.file)
+	/** The drawing taken from the session last: another one there is still to be taken (`takeGiven`). */
+	let given = lastSaved
 	$effect(() => {
 		const next = session.drawing
 		const file = session.file
-		if (next === lastSaved && file === shownFile) return
-		untrack(() => {
-			if (file === shownFile) takeElsewhere(next)
-			else showOtherNote(next, file)
-		})
+		untrack(() => takeGiven(next, file))
 	})
+
+	/** Takes the drawing the session has, unless that is the one taken last, or this editor's own as saved. */
+	function takeGiven(next: ParsedDrawing, file: string | null) {
+		const taken = next === given
+		given = next
+		if (file !== shownFile) showOtherNote(next, file)
+		else if (!taken && next !== lastSaved) takeElsewhere(next)
+	}
 
 	/**
 	 * Another note in this pane: shown afresh. Undo history and any gesture in progress belong to the old
@@ -1289,6 +1295,9 @@
 	 */
 	function hostRelocate(move: (el: DrawingElement) => DrawingElement, unlessInHand = false): boolean {
 		if (gesture && 'before' in gesture && unlessInHand) return false
+		// (A drawing given a moment ago, which the effect above hasn't taken yet, is from before this move: taken after it, its elements
+		// would be back where they were, and the next change would save each of them there.)
+		takeGiven(session.drawing, session.file)
 		if (gesture && !unlessInHand) cancelGesture()
 		const asSavedLast = elements === lastSaved.elements
 		// (The undo step of a text being edited moves too, or undoing the edit would put things back where they were.)

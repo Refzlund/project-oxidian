@@ -8,7 +8,7 @@ import { packetMs } from '../../shared/live-presence'
 import { DRAFT_FIELD, PLACE_FIELD, type Draft } from '../../shared/live-view'
 import { annotationLine, emptyCompanion, parseCompanion, serializeCompanion } from '../pdf/core/companion'
 import type { Annotation, Companion } from '../pdf/core/types'
-import { EditorBridge } from '../pdf/view/editor-bridge'
+import { EditorBridge, type EditorBridgeHost } from '../pdf/view/editor-bridge'
 import type { OpenedPdf } from '../pdf/view/opened-pdf.svelte'
 import { parseDrawing, serializeDrawing, type ParsedDrawing } from './format'
 import { quantized } from './live-drafts'
@@ -220,7 +220,8 @@ describe('a PDF’s pages under the editor', () => {
 			Object.defineProperty(session, 'drawing', { get: () => (read(), drawing), set: (next: ParsedDrawing) => ((drawing = next), changed()) })
 			session.onChange = (next) => bridge.changed(opened, next)
 		})
-		const bridge: EditorBridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), refused() {} })
+		const layout: ReturnType<EditorBridgeHost['layoutOptions']> = { rotation: 0, mode: 'column', roomToWrite: 0 }
+		const bridge: EditorBridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => layout, refused() {} })
 		editor.session.file = 'Paper.pdf'
 		bridge.layout(opened)
 		await settle()
@@ -253,11 +254,17 @@ describe('a PDF’s pages under the editor', () => {
 			noted: (id: string) => companion.annotations.filter((a) => a.id === id).map(annotationLine)[0],
 			/** What the editor shows for one. */
 			shown: (id: string) => bridge.canvasElements().find((el) => el.id === id)!,
-			/** The note read again, as somebody else changed it. */
-			arrives: async (change: (annotations: Annotation[]) => Annotation[]) => {
+			/** The note read again, as somebody else changed it; `then` comes before the editor could take it. */
+			arrives: async (change: (annotations: Annotation[]) => Annotation[], then = () => {}) => {
 				companion = { ...companion, annotations: change(parseCompanion(serializeCompanion(companion)).annotations) }
 				bridge.storeChanged(opened)
+				then()
 				await settle()
+			},
+			/** The pages two beside each other. */
+			spread: () => {
+				layout.mode = 'spread'
+				bridge.layout(opened, false)
 			},
 			undo: async (redo = false) => {
 				editor.session.handleShortcut!('z', redo)
@@ -341,6 +348,21 @@ describe('a PDF’s pages under the editor', () => {
 		expect(Math.abs(shown(mine).x - x - 60)).toBeLessThan(20)
 		expect(Math.abs(shown(mine).y - y - 200)).toBeLessThan(20)
 		expect(noted('there')).toBe(there)
+		done()
+	})
+
+	test('pages that move again before the editor took what arrived leave every mark on its page', async () => {
+		const { session, page, ids, noted, arrives, spread, undo, done } = await drawnOnPage2()
+		const { x } = page()
+		const mine = ids()[1]
+		const lines = ['there', mine].map(noted)
+		await arrives((there) => [...there, ink('theirs', 1, 300)], spread)
+		expect(page().x).toBeGreaterThan(x)
+		session.insert!([{ id: 'next', type: 'stroke', x: page().x + 100, y: page().y + 100, w: 10, h: 10, size: 4, points: [[0, 0, 0.5], [10, 10, 0.5]] }])
+		expect(['there', mine].map(noted)).toEqual(lines)
+		await undo()
+		await undo()
+		expect(ids()).toEqual(['there', 'theirs'])
 		done()
 	})
 
