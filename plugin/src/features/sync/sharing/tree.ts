@@ -185,14 +185,15 @@ function fileNode(entry: SharingEntry, me: PersonId, skew: number): FileNode {
 function ownStatus(entry: SharingEntry, skew: number): { status: Status; opensAt: number | null } {
 	const mine = entry.mine!
 	if (mine.waiting) return { status: 'new', opensAt: null }
-	// What an AI made and its person then marked Private is Private, whatever else it waits for.
 	const covered = mine.property || mine.settings.length > 0
+	// What an AI made and its person then marked Private is Private, whatever else it waits for.
 	if (mine.agentMade && covered && mine.access.every((a) => a.level === 'hidden' && !a.pending)) return { status: 'private', opensAt: null }
 	// (Also while nobody else is here yet: it's held from whoever is invited later.)
 	if (mine.agentMade || mine.access.some((a) => a.held)) return { status: 'held', opensAt: null }
 	const pending = mine.access.filter((a) => a.pending && a.loosenAt !== null)
 	if (pending.length) return { status: 'becoming', opensAt: Math.min(...pending.map((a) => a.loosenAt!)) + skew }
-	if (!mine.access.length) return { status: 'shared', opensAt: null }
+	// Nobody else is in the vault yet: it says what whoever is invited will find, so a mark or the property counts already.
+	if (!mine.access.length) return { status: covered ? 'private' : 'shared', opensAt: null }
 	if (mine.access.every((a) => a.level === 'hidden')) return { status: 'private', opensAt: null }
 	if (mine.access.every((a) => a.level === 'edit')) return { status: 'shared', opensAt: null }
 	return { status: 'limited', opensAt: null }

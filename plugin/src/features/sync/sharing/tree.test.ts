@@ -72,6 +72,20 @@ describe('statuses', () => {
 		expect((findNode(alone, 'Made.md') as FileNode).status).toBe('held')
 	})
 
+	test('with nobody else in the vault yet, what is made Private says Private, and its folder and the filter too', () => {
+		const folder = { kind: 'folder' as const, target: 'Journal', level: 'hidden' as const }
+		const file = { kind: 'file' as const, target: 'Bmd', level: 'hidden' as const }
+		const entries = [own('Journal/A.md', { access: [], settings: [folder] }), own('B.md', { access: [], settings: [file] }), own('C.md', { access: [], property: true }), own('Notes/D.md', { access: [] })]
+		const alone = buildTree({ now: 0, settings: [folder, file], entries }, ME)
+		const labels = Object.fromEntries(entries.map(({ path }) => [path, statusLabel(findNode(alone, path) as FileNode, names)]))
+		expect(labels).toEqual({ 'Journal/A.md': 'Private', 'B.md': 'Private', 'C.md': 'Private', 'Notes/D.md': 'Shared' })
+		expect(['Journal', 'Notes'].map((path) => folderLabel(findNode(alone, path) as FolderNode, names))).toEqual([
+			{ label: 'Private', counts: '1 private' },
+			{ label: 'Shared', counts: '1 shared' }
+		])
+		expect(visibleRows(alone, new Set(), { ...NO_FILTER, sharing: ['private'] }).map((r) => r.node.path)).toEqual(['Journal', 'Journal/A.md', 'B.md', 'C.md'])
+	})
+
 	test('a file an AI made and its person marked Private is Private, in its folder and in the filter too, unless somebody gets it', () => {
 		const mark = { kind: 'file' as const, target: 'x', level: 'hidden' as const }
 		const made = (access: SharingAccess[], more = {}) => buildTree({ now: 0, settings: [], entries: [own('Work/A.md', { access, agentMade: true, ...more })] }, ME)
