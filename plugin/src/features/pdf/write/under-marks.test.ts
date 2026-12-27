@@ -232,7 +232,7 @@ describe('redacted copies, beside what goes past its box', () => {
 				const { bytes, notes } = await buildCopy(base, companion([...annotations, mark(rect)]), options({ mode, comments }), deps)
 				expect(bytes).toBeDefined()
 				const isLeftOut = notes.length > 0
-				if (isLeftOut) expect(notes).toEqual([`Page 1: a ${name} is left out: it’s under a mark for redaction, or partly`])
+				if (isLeftOut) expect(notes).toEqual([`Page 1: a ${name} is left out: it’s under or around a mark for redaction`])
 				const words = annotations.length ? (annotations[0] as { text?: string }).text! : address
 				// (Its start: it may go on in the next line.)
 				expect(((await pageText(bytes!, 1)) + (await allStrings(bytes!))).includes(words.slice(0, 5))).toBe(!isLeftOut)
