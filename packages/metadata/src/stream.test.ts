@@ -5,7 +5,7 @@ import { createFactsReader, isPrivate, joinShows, readFacts, START, type ParseEr
 /** Facts read, sorted to compare; `error` beside them when only the frontmatter couldn't be read, with `saysPrivate` when it says that; `shows` when there are any. */
 type Shown = { shows?: string[] };
 type Facts = { properties: Record<string, unknown>; tags: string[]; links: string[]; embeds: string[]; hasCode: boolean } & Shown;
-type Unread = { error: string; saysPrivate?: true } & Shown;
+type Unread = { error: string; saysPrivate?: true; offTop?: true } & Shown;
 type Norm = Unread | Facts | (Facts & Unread);
 
 const sorted = (xs: string[]) => [...new Set(xs)].sort();
@@ -13,7 +13,7 @@ const sorted = (xs: string[]) => [...new Set(xs)].sort();
 function norm(r: Result<FileFacts, ParseError>): Norm {
 	const { shows } = r.ok ? r.value : r.error;
 	const shown: Shown = shows ? { shows: sorted(shows) } : {};
-	const unread: Unread = r.ok ? { error: '' } : { error: r.error.error, ...(r.error.saysPrivate && { saysPrivate: true }), ...shown };
+	const unread: Unread = r.ok ? { error: '' } : { error: r.error.error, ...(r.error.saysPrivate && { saysPrivate: true }), ...(r.error.offTop && { offTop: true }), ...shown };
 	const v = r.ok ? r.value : r.error.facts;
 	if (!v) return unread;
 	const facts = { properties: v.properties, tags: sorted(v.tags.map((t) => t.toLowerCase())), links: sorted(v.links), embeds: sorted(v.embeds), hasCode: v.hasCode };
@@ -32,7 +32,7 @@ function union(a: Norm, b: Norm): Norm {
 		const shows = joinShows([a.shows ?? [], b.shows ?? [], embeds], new Set(listed));
 		return shows ? { shows: sorted(shows) } : {};
 	};
-	const unread = (error: string, listed: string[] = []): Unread => ({ error, ...(says && { saysPrivate: true }), ...shown(listed) });
+	const unread = (error: string, listed: string[] = []): Unread => ({ error, ...(says && { saysPrivate: true }), ...([a, b].some((x) => 'offTop' in x) && { offTop: true }), ...shown(listed) });
 	if (!('tags' in a)) return unread(a.error);
 	if (!('tags' in b)) return unread(b.error);
 	const facts = {
@@ -135,6 +135,18 @@ const DOCS: [string, string][] = [
 			'x `` ```oxidian-sheet\n{"input":"![[f.png]]"\n```x\n{"pdfPart":"\ud83d\ude00","link":"[y](R.pdf)"}\n````\n<!-- oxidian-comments\n{"text":"![[g.png]]"}\n --> \n{"src":"h.png"}',
 	],
 	['files.md', '---\nexcalidraw-plugin: x\nexcalidraw-plugin: x\n---\n![[a.png]]\n## Embedded Files\n1: [[b.png]]\r\n2: [[c.pdf#p|d]]\n%%\n3: [[e.png]]'],
+	[
+		'surely.md',
+		'---\nsource: a.png\nCover: "[[b.png|1]]"\n---\n - x\n   ```oxidian-drawing\n   {"version":1}\n   {"id":"a","type":"image","src":"c.png","x":1,"y":2,"w":3,"h":4}\n   {"id":"a","type":"embed","src":"d.png","x":1,"y":2,"w":3,"h":4}\r\n   ```\n' +
+			'> 1. ~~~~md\n> ```oxidian-drawing\n> {"id":"a","type":"image","src":"e.png","x":1,"y":2,"w":3,"h":4}\n> ```\n\n$p = f.png\n[r]: <g.png> "G"\n![h [i\nj]](h%20.png)\n' +
+			'> ```oxidian-sheet\n>{"sheet":"s","name":"x"}\n> {"sheet":"s","cell":"A1","input":"`![[i.png]]` ![[j.png]]"}\n> ```\n' +
+			'<!-- oxidian-comments\n{"type":"message","id":"1","by":"x","name":"x","at":"x","thread":"t","text":"![[k.png]]"}\n{"type":"message","id":"2","by":"x","name":"x","at":"x","thread":"t","text":"![[l.png]]"}\n{"type":"message","id":"2","by":"x","name":"x","at":"x","thread":"t","text":"x"}\n-->\n   ```oxidian-pdf\n{"id":"a","type":"image","src":"m.png","x":1,"y":2,"w":3,"h":4,"page":1,"map":0}',
+	],
+	['list code.md', '1. ~~~js\n   x ![[a.png]]\n   ~~~\n\n![[b.png]] ![c [d]\ne](f.png)\n```oxidian-drawing\n{"id":"a","type":"image","src":"g.png","x":1,"y":2,"w":3,"h":4}\n```\n~~~\n![[h.png]]'],
+	['off top.md', '---\r\ntags: a\r\n---\r\n\r\n A line #b\r\n --- \r\nstatus: x\r\nsome text\r\n"Private" : yes # so\r\n----\r\n![[a.png]]\n---\nprivate: true\n---'],
+	['behind.md', '---\ntags: a\n---\n\u2014-\nprivate: "true"\nx #b'],
+	['bare.md', '\uFEFF\n\ntags:\n- b\nprivate: 1\n---\n#c'],
+	['rules.md', 'Title\n---\n```\nprivate: true\n```\n---\nmeta:\n  private: true\n- private: true\n---\nprivate: no\n\n---\nprivate: true'],
 	['no metadata.md', '---\nsee: "[x]()"\ncover: a.png\n---\n![[b.png]] #t\n```oxidian-drawing\n{"src":"c.png"}\n```'],
 ];
 
@@ -196,9 +208,16 @@ describe('streaming gives the same facts as one read', () => {
 		expect(whole('twice.md', DOCS[11]![1])).toMatchObject({ error: 'frontmatter', saysPrivate: true, tags: ['t'] });
 		expect(whole('twice open.md', DOCS[12]![1])).toEqual({ error: 'frontmatter', properties: {}, tags: ['t'], links: [], embeds: [], hasCode: false });
 		expect(whole('long tag.md', DOCS[13]![1])).toEqual({ error: 'unknown', saysPrivate: true });
-		expect(whole('blocks.md', DOCS[14]![1])).toMatchObject({ embeds: ['t.png'], shows: sorted(['a.png', 'café/b.png', 'P.pdf|?', 'd .png', 'e.png', 'f.png', 'R.pdf', 'g.png|?']) });
-		expect(whole('files.md', DOCS[15]![1])).toMatchObject({ error: 'frontmatter', embeds: ['a.png'], shows: ['b.png', 'c.pdf'] });
-		expect(whole('no metadata.md', DOCS[16]![1])).toMatchObject({ error: 'frontmatter', embeds: [], shows: ['a.png', 'b.png', 'c.png'] });
+		expect(whole('blocks.md', DOCS[14]![1])).toMatchObject({ embeds: ['t.png'], shows: sorted(['a.png', ...['café/b.png', 'P.pdf', 'd .png', 'e.png', 'f.png', 'R.pdf', 'g.png'].map((name) => `${name}|?`)]) });
+		const surely = whole('surely.md', DOCS.find(([path]) => path === 'surely.md')![1]) as Facts;
+		expect(surely.shows).toEqual(sorted(['b.png', 'c.png', 'j.png', 'k.png', 'm.png', ...['a.png', 'd.png', 'e.png', 'f.png', 'g.png', 'h .png', 'i.png', 'l.png'].map((name) => `${name}|?`)]));
+		const read = (path: string) => whole(path, DOCS.find(([of]) => of === path)![1]);
+		expect(read('off top.md')).toEqual({ error: 'frontmatter', saysPrivate: true, offTop: true, properties: { tags: 'a' }, tags: ['a', 'b'], links: [], embeds: ['a.png'], hasCode: false });
+		expect(read('behind.md')).toMatchObject({ saysPrivate: true, offTop: true, tags: ['a', 'b'] });
+		expect(read('bare.md')).toMatchObject({ saysPrivate: true, offTop: true, tags: ['c'] });
+		expect(read('rules.md')).toEqual({ properties: {}, tags: [], links: [], embeds: [], hasCode: false });
+		expect(whole('files.md', DOCS[15]![1])).toMatchObject({ error: 'frontmatter', embeds: ['a.png'], shows: ['b.png|?', 'c.pdf|?'] });
+		expect(whole('no metadata.md', DOCS.at(-1)![1])).toMatchObject({ error: 'frontmatter', embeds: [], shows: ['a.png', 'b.png', 'c.png|?'] });
 	});
 });
 

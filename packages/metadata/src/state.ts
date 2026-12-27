@@ -16,9 +16,12 @@ export type { FileFacts };
  * YAML can't read, or one that never closes (`frontmatter` too then, with `facts`: without such a line, that note
  * has no block, and nothing is wrong with it).
  *
+ * `offTop`: that something stands in properties that aren't quite at the note's top, where Obsidian doesn't see them
+ * (first-lines.ts). `facts` is then what the note has as Obsidian reads it, properties at its top included.
+ *
  * `shows`: the files the note shows all the same, but for those `facts` has as embeds (shows.ts).
  */
-export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; saysPrivate?: true; shows?: string[]; facts?: FileFacts };
+export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; saysPrivate?: true; offTop?: true; shows?: string[]; facts?: FileFacts };
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
 /** Longest partial link target or tag the reader holds between pieces. */
@@ -59,6 +62,13 @@ export interface InlineState {
 	br: number;
 	/** An open `[` on this line may be link text: 1 link, 2 embed. */
 	md: number;
+	/**
+	 * How many brackets are open in the text of an image, from its `![` on, over the lines of a paragraph: `md` alone doesn't find where a
+	 * text with brackets or a line break in it ends. Present only in one.
+	 */
+	img?: number;
+	/** The current destination is that of such an image, which isn't among the note's embeds (`Out.maybe`). Present only then. */
+	missed?: true;
 	/** A `]` was read. */
 	rb: boolean;
 	/** A `$` was read (text: may open maths; math/mathBlock: may close it). */
@@ -90,6 +100,8 @@ export interface AltState {
 	tags: string[];
 	links: string[];
 	embeds: string[];
+	/** Images that aren't among those (`InlineState.img`). Present only with one. */
+	maybe?: string[];
 	unknown: boolean;
 }
 
@@ -113,6 +125,11 @@ export interface FenceState {
 	/** Closing-line scan: 0 leading space, 1 fence run, 2 trailing space, 3 not a closing line. */
 	phase: number;
 	run: number;
+	/**
+	 * It's no block of code to Obsidian: this fence closes one that began behind the mark of a list, which isn't followed here. Embeds in it
+	 * are looked for all the same (in doubt), and this is where. Present only then.
+	 */
+	embeds?: InlineState;
 }
 
 /**
@@ -167,7 +184,59 @@ export interface ParserState {
 	 */
 	skim?: OpenEntry & { line: string; says?: true; embeds: InlineState };
 	/** What shows files in another way than by an embed (shows.ts), while one is open or about to be. Present only then. */
-	shows?: { mark?: OwnMark; block?: OwnBlock; files?: FileList };
+	shows?: OpenShows;
+	/** The note's first lines, as long as a block may stand there that isn't quite at its top (first-lines.ts). Present only then. */
+	first?: FirstLines;
+}
+
+/** Where the reader is in the lines a note's text begins with (first-lines.ts). */
+export interface FirstLines {
+	/** The current line so far. */
+	line: string;
+	/** How many more of them may begin a block. */
+	left: number;
+	/** One of them had something on it. */
+	begun?: true;
+	/** They stand behind properties at the note's top. */
+	isBehind?: true;
+	/** The lines behind one that looks like a block's first. */
+	block?: {
+		/** How far that is indented. */
+		indent: number;
+		/** How many characters there were since. */
+		length: number;
+		/** Text stands above it, or a line in it is none of properties: only a closing line makes it a block. */
+		isMixed?: true;
+		/** It has no first line of its own: it began with the text. */
+		isBare?: true;
+		/** A line in it says Private. */
+		says?: true;
+	};
+}
+
+/** What of a note's text may still show files (shows.ts): each part present only while it's open. */
+export interface OpenShows {
+	mark?: OwnMark;
+	block?: OwnBlock;
+	/** The same block as the plugin reads it, as long as something in it may surely be shown. */
+	own?: OwnLines;
+	files?: FileList;
+	/** The current line so far, where it's only marks that may stand before a fence. */
+	lead?: string;
+	/** The current line so far, where it may give a picture a name (`$name = …`, `[name]: …`). */
+	naming?: string;
+	/** A block of code in a quote or a list. */
+	code?: QuotedCode;
+}
+
+/** A block of code whose fence stands behind the marks of a quote or a list: what is in it is text to the note. */
+export interface QuotedCode {
+	c: string;
+	n: number;
+	/** It's in a quote: it ends with that. */
+	quoted?: true;
+	/** Still on the fence's line. */
+	opening?: true;
 }
 
 /** What may open a block of ours: a fence, or `<!--`, and its first word. */
@@ -180,6 +249,26 @@ export interface OwnMark {
 	gap?: true;
 	/** The word so far, in lower case. */
 	word: string;
+	/** What stands before it on its line, when that is only the marks of a quote or a list, or nothing. */
+	lead?: string;
+}
+
+/** A block of ours as the plugin reads it (drawn.ts): what of it is surely shown. */
+export interface OwnLines {
+	/** What it is, as its first line says; null on that line. */
+	kind: string | null;
+	/** The current line so far. */
+	text: string;
+	/** A few characters for each thing that its lines stand for so far. */
+	seen: string;
+	/** What it's in: a quote, or a list. */
+	under?: '>' | '-';
+	/** The current line is a stroke: it isn't read. */
+	skips?: true | undefined;
+	/** A line of the drawing's own has been. */
+	header?: true;
+	/** What a section of comments shows once it's closed, each behind the characters of its message. */
+	held?: string[];
 }
 
 /** An open block of ours: a line of JSON for each thing in it. All but the first three are of its current line. */
@@ -187,8 +276,6 @@ export interface OwnBlock {
 	/** What closes it: `-->`, or the character of a fence, at least `least` times. */
 	ends: string;
 	least: number;
-	/** The note only has it as text, in a block of code of its own or in a comment. */
-	isText?: true;
 	/** How much of a closing line the current one has been so far; -1: it's another. */
 	end: number;
 	/** A space follows that. */

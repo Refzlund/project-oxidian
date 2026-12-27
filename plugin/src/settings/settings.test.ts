@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { PICTURE_PROPERTIES } from '@oxidian/metadata'
 import { SERVER_REPO } from '@oxidian/protocol'
 import { maxPaletteColors } from '../shared/color-palette'
 import { defaultSettings, withDefaults } from './settings'
@@ -13,6 +14,10 @@ describe('Danish addresses', () => {
 	test('kept on when turned on', () => {
 		expect(withDefaults({ locations: { danishAddresses: true } }).locations.danishAddresses).toBe(true)
 	})
+})
+
+test('the server knows the picture property by its name as it comes', () => {
+	expect(PICTURE_PROPERTIES.has(defaultSettings.imageProperties.pictureProperty.toLowerCase())).toBe(true)
 })
 
 describe('withDefaults', () => {

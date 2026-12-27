@@ -3,8 +3,8 @@
 	   Telling of what waits
 	──────────────────────────────
 	Files that another program moved, or that moved while Oxidian was closed, may wait for this person to share them, as may some that no note
-	shows, and folders are Private under a new name. So may what their AI accesses make. And a note may be Private as a line in its properties
-	says so, while they can't be read: only its person can put that right. The server says that there is something (`waits-to-be-shared`), a few
+	shows, and folders are Private under a new name. So may what their AI accesses make. And others may not get a note as its
+	properties can't be read: only its person can put that right. The server says that there is something (`waits-to-be-shared`), a few
 	files at a time.
 
 	→ KEY: what is said is read off the list it points to ("Held back from others"), once things are quiet. So a file that has gone by its
@@ -16,7 +16,7 @@
 import type { HeldFile } from '@oxidian/sync-client'
 import type { MarkedFolder, UnreadNote } from '@oxidian/protocol'
 import { cut } from './agents/wording'
-import { madeText, unreadText, waitsText } from './notice-text'
+import { madeText, UNREADABLE_WHYS, unreadText, waitsText } from './notice-text'
 
 /** How long nothing more has to come before it's said. */
 const QUIET_MS = 5000
@@ -80,10 +80,15 @@ export class TellHeld {
 		const like = [...new Set(news.flatMap((file) => (file.like && this.ports.pathOf(file.like)) || []))]
 		const text = waitsText({ files: news.map((file) => file.path), like, folders: folders.filter((folder) => isNew(`folder ${folder.folder}`)), replaced: [...this.replaced] })
 		this.replaced.clear()
-		const notes = unreadText(unread.filter((note) => isNew(`unread ${note.fileId}`)).map((note) => note.path))
-		this.ports.setTold([...waits.map((file) => `file ${file.fileId}`), ...folders.map((folder) => `folder ${folder.folder}`), ...unread.map((note) => `unread ${note.fileId}`)])
+		// (One that says Private no more, and stays closed all the same, is news.)
+		const keyOf = (note: UnreadNote) => `${note.why} ${note.fileId}`
+		const newNotes = unread.filter((note) => isNew(keyOf(note)))
+		this.ports.setTold([...waits.map((file) => `file ${file.fileId}`), ...folders.map((folder) => `folder ${folder.folder}`), ...unread.map(keyOf)])
 		if (text) this.ports.notice(text)
-		if (notes) this.ports.notice(notes)
+		for (const why of UNREADABLE_WHYS) {
+			const notes = unreadText(newNotes, why)
+			if (notes) this.ports.notice(notes)
+		}
 		this.tellMade(files)
 	}
 

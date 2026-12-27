@@ -1,5 +1,5 @@
 import { accessFor, agentSees, attachmentAccess, compileRule, loosest, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
-import { IN_DOUBT, isInDoubt, SHOWS_ANY } from '@oxidian/metadata';
+import { fileOf, IN_DOUBT, isInDoubt, SHOWS_ANY } from '@oxidian/metadata';
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type Level, type PathSetting } from '@oxidian/protocol';
@@ -8,7 +8,7 @@ import { WAITING, WAITS, type AgentMade } from './agent-made';
 import type { AgentPrivacy } from './agent-privacy';
 import { nameOf, type Attachment, type Attachments } from './attachments';
 import { EmbedAccess, type EmbedAccessHost, type NowAndSoon } from './embed-access';
-import type { Files } from './files';
+import { goesOnShowing, type Files } from './files';
 import { KeptClosed } from './kept-closed';
 import { LanePlaces, PLACES_MAX } from './lane-places';
 import { LastShown } from './last-shown';
@@ -92,7 +92,7 @@ export class Sharing implements EmbedAccessHost {
 	readonly embedAccess: EmbedAccess;
 	/** What showed attachments before they came. */
 	readonly lastShown: LastShown;
-	/** Notes that are Private though their properties can't be read. */
+	/** Notes that are closed as their properties can't be read. */
 	readonly unreadNotes: UnreadNotes;
 	/** While the files of somebody who is removed go over to an admin: whose they were, and which. */
 	private goingOver: { from: string; files: ReadonlySet<string> } | null = null;
@@ -642,7 +642,6 @@ export class Sharing implements EmbedAccessHost {
 	 */
 	changed(fileId: string, editor: Editor, created = false, was?: string, making = false): string[] {
 		const tightened = this.recompute(fileId, editor, created, was, making);
-		if (tightened.length) this.unreadNotes.closed(fileId);
 		this.lastShown.workedOut(fileId);
 		// (Nobody has a new one yet.)
 		if (!created) {
@@ -757,6 +756,7 @@ export class Sharing implements EmbedAccessHost {
 		}
 		if (row.kind === 'note') this.recomputeAttachments(row, editor);
 		else if (this.isNote(row)) this.embedAccess.noteChanged(row, editor);
+		this.unreadNotes.look(row);
 		return tightened;
 	}
 
@@ -784,6 +784,7 @@ export class Sharing implements EmbedAccessHost {
 			if (this.newFileHeld(row) && target !== 'hidden') this.write(row.file_id, person, 'hidden', target, Math.max(holdEnds, now + 1), 0);
 			else this.write(row.file_id, person, target, null, null, 0);
 			if (target === 'hidden') this.agentMade.closes(() => [row.file_id]);
+			this.unreadNotes.look(row);
 		}
 	}
 
@@ -1094,6 +1095,7 @@ export class Sharing implements EmbedAccessHost {
 	private storeEmbeds(noteId: string, embeds: string[], editor: Editor): void {
 		const note = getFile(this.sql, noteId);
 		const before = this.agentPrivacy.embedsIn(noteId);
+		embeds = goesOnShowing(note?.facts ?? null, embeds, before);
 		const targets = [...new Set(embeds.map((embed) => normaliseTarget(embed) + (isInDoubt(embed) ? IN_DOUBT : '')))];
 		this.agentPrivacy.embedsChanged(noteId, targets);
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
@@ -1428,7 +1430,7 @@ export function factsOf(row: FileRow): AccessFile['facts'] {
 	}
 }
 
-/** `![[Pics/cat.png|200]]` and `![](Pics/cat%20one.png)` → `pics/cat.png`, `pics/cat one.png`. */
+/** `![[Pics/cat.png|200]]` and `![](Pics/cat%20one.png)` → `pics/cat.png`, `pics/cat one.png`. (SHOWS_ANY stays what it is.) */
 export function normaliseTarget(target: string): string {
-	return target.split('#')[0].split('|')[0].trim().replace(/^\.?\//, '').toLowerCase();
+	return target === SHOWS_ANY ? target : fileOf(target).replace(/^\.?\//, '').toLowerCase();
 }

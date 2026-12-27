@@ -5,6 +5,8 @@ export interface Out {
 	tag(t: string): void;
 	link(t: string): void;
 	embed(t: string): void;
+	/** An image that isn't among the embeds, as the note's facts have always been read (`InlineState.img`). */
+	maybe(t: string): void;
 	/** A partial token grew past LIMIT. */
 	overflow(): void;
 	/** Inline code or maths opened: start the reading where it never closes, at `c`. */
@@ -135,14 +137,19 @@ function text(s: InlineState, c: string, o: Out): void {
 			return;
 		}
 		s.md = kind;
+		if (kind === 2 || s.img) s.img = (s.img ?? 0) + 1;
 		s.ws = false;
 	}
 	if (s.rb) {
 		s.rb = false;
-		if (c === '(' && s.md > 0) {
+		const endsImage = s.img === 1;
+		if (endsImage) delete s.img;
+		else if (s.img) s.img--;
+		if (c === '(' && (s.md > 0 || endsImage)) {
 			resetLink(s);
 			s.m = 'dest';
 			s.embed = s.md === 2;
+			if (endsImage && s.md !== 2) s.missed = true;
 			s.md = 0;
 			return;
 		}
@@ -274,6 +281,7 @@ function resetLink(s: InlineState): void {
 	s.embed = false;
 	s.depth = 0;
 	s.rb = false;
+	if (s.missed) delete s.missed;
 }
 
 function addBuf(s: InlineState, c: string, o: Out): void {
@@ -293,7 +301,8 @@ function addBuf(s: InlineState, c: string, o: Out): void {
 
 function emit(s: InlineState, t: string | null, o: Out): void {
 	if (t === null) return;
-	if (s.embed) o.embed(t);
+	if (s.missed) o.maybe(t);
+	else if (s.embed) o.embed(t);
 	else o.link(t);
 }
 
@@ -347,6 +356,9 @@ function dest(s: InlineState, c: string, o: Out): void {
 				let t = s.buf.trim().replace(/\s+("[^"]*"|'[^']*')$/, '');
 				if (t.startsWith('<') && t.endsWith('>')) t = t.slice(1, -1);
 				emit(s, resolveTarget(t, true), o);
+				// (Its title may stand in brackets.)
+				const title = s.embed && t.endsWith(')') ? t.lastIndexOf(' (') : -1;
+				if (title > 0) o.maybe(resolveTarget(t.slice(0, title), true) ?? '');
 			}
 			resetLink(s);
 			s.m = 'text';

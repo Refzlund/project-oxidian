@@ -6,9 +6,10 @@
 	describes.
 */
 
-import { SyncError, type Level, type PersonId } from '@oxidian/protocol'
+import { SyncError, type Level, type PersonId, type Unreadable } from '@oxidian/protocol'
 import { filesIn, findNode, isClosed, toggleOf, type FileNode, type Filter, type FolderNode, type LockedToggle, type Reason, type SharingKind, type Status, type TreeNode } from './tree'
 import type { DeviceMode } from '@oxidian/sync-client'
+import { putRight } from '../notice-text'
 
 /** Display names by person id; someone missing is "someone". */
 export type Names = ReadonlyMap<PersonId, string>
@@ -50,7 +51,10 @@ export function countdown(opensAt: number, now: number): string {
 export function reasonText(reason: Reason, ruleNames: ReadonlyMap<string, string>): string {
 	switch (reason.kind) {
 		case 'property':
+			if (reason.unreadable === 'off-top') return "it says Private, but not in properties at its top"
 			return reason.unreadable ? "a line in its properties says Private, and the properties can't be read" : "the note's Private property"
+		case 'as-it-was':
+			return `${WHAT[reason.why]}, so others don't get it yet`
 		case 'file':
 			return 'marked Private here'
 		case 'folder':
@@ -84,13 +88,26 @@ export const ABOUT_COPIES =
 /** The sentence for a locked toggle. */
 export const lockedText = (folder: string) => `Private, from folder ${folder}`
 
-/** The same where it's the note's own properties that lock it. */
-export const UNREADABLE = "Private: its properties can't be read"
+/** What can't be read of a note, or is wrong with it: the beginning of a sentence. */
+const WHAT: Record<Unreadable, string> = {
+	'says-private': "its properties can't be read",
+	'off-top': "its properties aren't at the top of the note",
+	'as-it-was': "its properties can't be read",
+	'long-link': 'a link in it is too long to read'
+}
+
+/** The same where it's what the note itself says that locks it. */
+export const unreadableText = (why: Unreadable) => `Private: ${WHAT[why]}`
 /** What its person does about that. */
-export const UNREADABLE_HELP = 'A line in them says Private, so nobody else gets this note. Open it and put the properties at its top right: often one of them is there twice. Then it goes by what they say.'
+export const unreadableHelp = (why: Unreadable) => `${why === 'off-top' ? 'They say' : 'A line in them says'} Private, so nobody else gets this note. ${putRight(why)} Then it goes by what they say.`
+
+/** The sentence for a note that nobody else gets, or not everybody, as it can't be read as a whole, while it says nothing of Private. */
+export const asItWasText = (node: TreeNode, why: Unreadable): string => `${WHAT[why][0].toUpperCase()}${WHAT[why].slice(1)}, so ${isClosed(node) ? "others don't get it yet" : "whoever didn't have it doesn't get it yet"}.`
+/** What its person does about that. */
+export const asItWasHelp = (why: Unreadable) => `${putRight(why)} Then others get it, as far as your rules let them. To keep it from them, choose Private first.`
 
 /** Why a row's toggle is locked, and what would change that. */
-export const lockText = (toggle: LockedToggle): string => (toggle.unreadable ? `${UNREADABLE}. Put them right to change this.` : `${lockedText(toggle.folder)}. Share that folder to change this.`)
+export const lockText = (toggle: LockedToggle): string => (toggle.unreadable ? `${unreadableText(toggle.unreadable)}. Put them right to change this.` : `${lockedText(toggle.folder)}. Share that folder to change this.`)
 
 /** The sentence for a row with a mark that others get files of still. `folder`: the one above it whose mark that is. */
 export const markedOpenText = (node: TreeNode, folder: string | null) =>

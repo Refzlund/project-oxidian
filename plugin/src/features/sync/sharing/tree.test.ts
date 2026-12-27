@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { SharingAccess, SharingEntry, SharingTree } from '@oxidian/protocol'
-import { buildTree, findNode, isClosed, markAgain, NO_FILTER, toggleOf, toggleOps, visibleRows, type FileNode, type FolderNode } from './tree'
-import { accessLines, addedNotice, folderLabel, lockText, privateConfirm, reasonText, shareConfirm, statusLabel } from './wording'
+import { buildTree, findNode, isClosed, markAgain, NO_FILTER, staysAsItWas, toggleOf, toggleOps, visibleRows, type FileNode, type FolderNode } from './tree'
+import { accessLines, addedNotice, asItWasText, folderLabel, lockText, privateConfirm, reasonText, shareConfirm, statusLabel } from './wording'
 
 const ME = 'arthur'
 const names = new Map([
@@ -99,7 +99,7 @@ describe('statuses', () => {
 	})
 
 	test('a note whose properties can\'t be read and say Private is Private, says why, and has no switch', () => {
-		const unread = { property: true, unreadable: true } as const
+		const unread = { property: true, unreadable: 'says-private' } as const
 		// (Also while nobody else is in the vault.)
 		for (const access of [hiddenFromAll, []]) {
 			const folder = findNode(buildTree({ now: 0, settings: [], entries: [own('Work/A.md', { access, ...unread })] }, ME), 'Work') as FolderNode
@@ -107,7 +107,7 @@ describe('statuses', () => {
 			expect([note.status, folder.summary, statusLabel(note, names), isClosed(note)]).toEqual(['private', 'private', 'Private', true])
 			expect(note.reasons.map((r) => reasonText(r, new Map()))).toEqual(["a line in its properties says Private, and the properties can't be read"])
 			const toggle = toggleOf(note)
-			expect(toggle).toEqual({ state: 'on', locked: true, unreadable: true })
+			expect(toggle).toEqual({ state: 'on', locked: true, unreadable: 'says-private' })
 			expect(toggle.state === 'on' && toggle.locked && lockText(toggle)).toBe("Private: its properties can't be read. Put them right to change this.")
 			expect([toggleOps(note), markAgain(note)]).toEqual([null, null])
 			// Sharing its folder doesn't count it among what gets open.
@@ -116,6 +116,32 @@ describe('statuses', () => {
 		// Below a folder with a mark it goes by that one, as every file there.
 		const below = buildTree({ now: 0, settings: [journal], entries: [own('Journal/A.md', { access: hiddenFromAll, settings: [journal], ...unread })] }, ME)
 		expect(toggleOf(findNode(below, 'Journal/A.md')!)).toEqual({ state: 'on', locked: true, folder: 'Journal' })
+	})
+
+	test('a note that says Private somewhere else than at its top says that', () => {
+		const note = findNode(buildTree({ now: 0, settings: [], entries: [own('A.md', { access: hiddenFromAll, property: true, unreadable: 'off-top' })] }, ME), 'A.md')!
+		const toggle = toggleOf(note)
+		expect(toggle.state === 'on' && toggle.locked && lockText(toggle)).toBe("Private: its properties aren't at the top of the note. Put them right to change this.")
+		expect(note.kind === 'file' && note.reasons.map((r) => reasonText(r, new Map()))).toEqual(['it says Private, but not in properties at its top'])
+	})
+
+	test('a note that stays as it was, as its properties can\'t be read, says so, and can be made Private', () => {
+		const stays = { property: false, unreadable: 'as-it-was' } as const
+		const withOne = (access: SharingAccess[]) => {
+			const folder = findNode(buildTree({ now: 0, settings: [], entries: [own('Work/A.md', { access, ...stays })] }, ME), 'Work') as FolderNode
+			return { folder, note: folder.children[0] as FileNode }
+		}
+		for (const access of [hiddenFromAll, []]) {
+			const { folder, note } = withOne(access)
+			expect([note.status, folder.summary, isClosed(note), staysAsItWas(note)]).toEqual(['private', 'private', true, 'as-it-was'])
+			expect(asItWasText(note, 'as-it-was')).toBe("Its properties can't be read, so others don't get it yet.")
+			expect(asItWasText(note, 'long-link')).toBe("A link in it is too long to read, so others don't get it yet.")
+			expect(note.reasons.map((r) => reasonText(r, new Map()))).toEqual(["its properties can't be read, so others don't get it yet"])
+			expect(toggleOps(note)).toEqual({ makePrivate: true, ops: [{ op: 'mark', kind: 'file', target: note.fileId, level: 'hidden' }] })
+			expect(shareConfirm(folder, names, ME)).toContain('0 files in Work')
+		}
+		const { note } = withOne([hiddenFromAll[0], ...editByAll.slice(1)])
+		expect([note.status, asItWasText(note, 'as-it-was')]).toEqual(['limited', "Its properties can't be read, so whoever didn't have it doesn't get it yet."])
 	})
 
 	test('the countdown is moved to my clock', () => {

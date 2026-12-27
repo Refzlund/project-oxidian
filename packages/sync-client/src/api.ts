@@ -357,8 +357,8 @@ export class Api {
 	heldFiles = () => this.held().then((r) => r.files);
 
 	/**
-	 * `heldFiles`; the caller's folders that are Private since they were found under another name; and their notes that are Private though
-	 * their properties can't be read (none of either from an older server).
+	 * `heldFiles`; the caller's folders that are Private since they were found under another name; and their notes that others don't get
+	 * as their properties can't be read (none of either from an older server).
 	 */
 	held = () => this.authed<{ files: HeldFile[]; folders?: MarkedFolder[]; unread?: UnreadNote[] }>('held').then(({ files, folders = [], unread = [] }) => ({ files, folders, unread }));
 

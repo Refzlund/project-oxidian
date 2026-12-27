@@ -188,13 +188,22 @@ test('not confirmed, nothing is shared', async () => {
 	expect(buttons('Share all 3')).toHaveLength(1)
 })
 
-test('notes that are Private though their properties can’t be read are listed with why, and there is nothing to share there', async () => {
+test('notes that others don’t get as their properties can’t be read are listed with why, and there is nothing to share there', async () => {
 	held = []
-	unread = [{ fileId: 'n1', path: 'Trip.md' }, { fileId: 'n2', path: 'Plan.md' }]
+	unread = [
+		{ fileId: 'n1', path: 'Trip.md', why: 'says-private' },
+		{ fileId: 'n2', path: 'Plan.md', why: 'says-private' },
+		{ fileId: 'n3', path: 'Menu.md', why: 'as-it-was' },
+		{ fileId: 'n4', path: 'Off.md', why: 'off-top' },
+		{ fileId: 'n5', path: 'Long.md', why: 'long-link' }
+	]
 	await press('Refresh')
 	expect(text()).toContain("The properties of these notes can't be read, and a line in each says Private.")
-	expect(text()).toContain('Trip.md')
-	expect(text()).toContain('Plan.md')
-	expect(buttons('Open')).toHaveLength(2)
+	expect(text()).toContain("The properties of this note can't be read. So others don't get it yet, or only those who had it before.")
+	expect(text()).toContain("This note says Private, but the properties aren't at the top of the note.")
+	expect(text()).toContain('A link in this note is too long to read.')
+	for (const path of ['Trip.md', 'Plan.md', 'Menu.md', 'Off.md', 'Long.md']) expect(text()).toContain(path)
+	expect(text().match(/or the second --- is missing/g)).toHaveLength(2)
+	expect(buttons('Open')).toHaveLength(5)
 	expect(buttons('Share now')).toHaveLength(0)
 })

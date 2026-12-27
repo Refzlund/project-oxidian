@@ -12,7 +12,7 @@
 	  their owner and their own sharing.
 */
 
-import type { Level, PathSetting, PersonId, SharingEntry, SharingTree } from '@oxidian/protocol'
+import type { Level, PathSetting, PersonId, SharingEntry, SharingTree, Unreadable } from '@oxidian/protocol'
 import type { DeviceMode } from '@oxidian/sync-client'
 
 /** What a row says about who sees it. */
@@ -34,8 +34,10 @@ export type Status =
 
 /** Why one of the reader's files is as strict as it is, for the details panel. */
 export type Reason =
-	/** `unreadable`: a line of its properties says so, while they can't be read as a whole. */
-	| { kind: 'property'; unreadable?: true }
+	/** `unreadable`: something in it says so, while it can't be read as a whole. */
+	| { kind: 'property'; unreadable?: Unreadable }
+	/** It can't be read as a whole and says nothing of Private: whoever didn't have it doesn't get it. */
+	| { kind: 'as-it-was'; why: Unreadable }
 	| { kind: 'file' }
 	| { kind: 'folder'; folder: string }
 	| { kind: 'rule'; id: string }
@@ -90,8 +92,8 @@ export type TreeNode = FileNode | FolderNode
 export type LockedToggle =
 	/** Private because of a folder above it. */
 	| { state: 'on'; locked: true; unreadable?: undefined; folder: string }
-	/** Private as a line of its properties says so, while they can't be read: only putting these right changes that. */
-	| { state: 'on'; locked: true; unreadable: true }
+	/** Private as something in it says so, while it can't be read: only putting that right changes it. */
+	| { state: 'on'; locked: true; unreadable: Unreadable }
 
 /** What a toggle on a row can do. */
 export type Toggle =
@@ -192,7 +194,7 @@ function fileNode(entry: SharingEntry, me: PersonId, skew: number): FileNode {
 function ownStatus(entry: SharingEntry, skew: number): { status: Status; opensAt: number | null } {
 	const mine = entry.mine!
 	if (mine.waiting) return { status: 'new', opensAt: null }
-	const covered = mine.property || mine.settings.length > 0
+	const covered = mine.property || mine.settings.length > 0 || !!mine.unreadable
 	// What an AI made and its person then marked Private is Private, whatever else it waits for.
 	if (mine.agentMade && covered && mine.access.every((a) => a.level === 'hidden' && !a.pending)) return { status: 'private', opensAt: null }
 	// (Also while nobody else is here yet: it's held from whoever is invited later.)
@@ -209,7 +211,8 @@ function ownStatus(entry: SharingEntry, skew: number): { status: Status; opensAt
 function reasonsOf(entry: SharingEntry): Reason[] {
 	const mine = entry.mine!
 	const reasons: Reason[] = []
-	if (mine.property) reasons.push({ kind: 'property', ...(mine.unreadable ? { unreadable: true } : {}) })
+	if (mine.property) reasons.push({ kind: 'property', ...(mine.unreadable ? { unreadable: mine.unreadable } : {}) })
+	else if (mine.unreadable) reasons.push({ kind: 'as-it-was', why: mine.unreadable })
 	for (const s of mine.settings) reasons.push(s.kind === 'file' ? { kind: 'file' } : { kind: 'folder', folder: s.target })
 	for (const id of mine.rules) reasons.push({ kind: 'rule', id })
 	return reasons
@@ -256,15 +259,19 @@ export function toggleOf(node: TreeNode): Toggle {
 	if (!node.mine) return { state: 'none' }
 	const folder = node.reasons.find((r): r is Extract<Reason, { kind: 'folder' }> => r.kind === 'folder')
 	if (folder) return { state: 'on', locked: true, folder: folder.folder }
-	if (isUnreadable(node)) return { state: 'on', locked: true, unreadable: true }
+	const unreadable = unreadableBy(node)
+	if (unreadable) return { state: 'on', locked: true, unreadable }
 	const own = node.reasons.some((r) => r.kind === 'file')
 	const property = node.reasons.some((r) => r.kind === 'property')
 	if (own || property) return { state: 'on', locked: false, removesProperty: property }
 	return { state: 'off', locked: false }
 }
 
-/** Whether a note is Private by a line of its properties, while these can't be read as a whole. */
-export const isUnreadable = (node: TreeNode): boolean => node.kind === 'file' && node.reasons.some((r) => r.kind === 'property' && r.unreadable)
+/** By what a note is Private that says so and can't be read as a whole; null: it's no such note. */
+export const unreadableBy = (node: TreeNode): Unreadable | null => (node.kind === 'file' && node.reasons.find((r) => r.kind === 'property')?.unreadable) || null
+
+/** Why a note stays as closed as it was that can't be read as a whole; null: it's no such note. */
+export const staysAsItWas = (node: TreeNode): Unreadable | null => (node.kind === 'file' && node.reasons.find((r) => r.kind === 'as-it-was')?.why) || null
 
 /** One change a toggle makes. */
 export type ToggleOp =

@@ -1,4 +1,4 @@
-import type { MarkedFolder, PersonNotice } from '@oxidian/protocol'
+import type { MarkedFolder, PersonNotice, Unreadable, UnreadNote } from '@oxidian/protocol'
 import { cut, listed } from './agents/wording'
 
 /**
@@ -67,17 +67,45 @@ export function waitsText({ files, like, folders, replaced }: { files: readonly 
 	return `Sync: ${parts.join(' ')} See Settings → Oxidian → Sync → Held back from others.`
 }
 
+/** Why a note can't be read as a whole, in the order they're listed in: those that say Private first. */
+export const UNREADABLE_WHYS = ['says-private', 'off-top', 'as-it-was', 'long-link'] as const satisfies readonly Unreadable[]
+
+/** What puts a note right that can't be read as a whole, for somebody who may only know the Properties panel. */
+export function putRight(why: Unreadable, notes = 1): string {
+	const the = notes === 1 ? 'the note' : 'each note'
+	if (why === 'off-top') return `Open ${the} and look at its first lines: nothing may stand above the properties, and the line above them is three dashes, ---, and nothing else.`
+	if (why === 'long-link') return `Look in ${the} for a link or a tag that goes on for thousands of letters, and shorten it.`
+	return `Open ${the} and look at its first lines, between the two ---: often one of them is there twice, or the second --- is missing.`
+}
+
+/** What is wrong with a note that can't be read as a whole, and what comes of it, as whole sentences. `which`: what to call it, or them. */
+export function unreadSentence(which: string, notes: number, why: Unreadable): string {
+	const isOne = notes === 1
+	const kept = `So others don’t see ${isOne ? 'it' : 'them'}.`
+	const stays = `So others don’t get ${isOne ? 'it' : 'them'} yet, or only those who had ${isOne ? 'it' : 'them'} before.`
+	switch (why) {
+		case 'says-private':
+			return `the properties of ${which} can’t be read, and a line in ${isOne ? 'them' : 'each'} says Private. ${kept}`
+		case 'off-top':
+			return `${which} ${isOne ? 'says' : 'say'} Private, but the properties aren’t at the top of ${isOne ? 'the note' : 'the notes'}. ${kept}`
+		case 'as-it-was':
+			return `the properties of ${which} can’t be read. ${stays}`
+		case 'long-link':
+			return `a link in ${which} is too long to read. ${stays}`
+	}
+}
+
 /**
- * @description What the person reads when others don't get notes of theirs any more, as a line in their properties says Private while
- *   these can't be read as a whole.
- * @param paths - the notes this hasn't been said of
+ * @description What the person reads when others don't get notes of theirs as these can't be read as a whole.
+ * @param notes - the notes this hasn't been said of
+ * @param why - of which of them to say it
  * @returns null when there is nothing to say
  */
-export function unreadText(paths: readonly string[]): string | null {
+export function unreadText(notes: readonly UnreadNote[], why: Unreadable): string | null {
+	const paths = notes.filter((note) => note.why === why).map((note) => note.path)
 	if (!paths.length) return null
-	const isOne = paths.length === 1
 	const which = paths.length > 3 ? `${paths.length.toLocaleString('en-US')} notes` : listed(paths.map((path) => cut(path, 120)))
-	return `Sync: the properties of ${which} can’t be read, and a line in ${isOne ? 'them' : 'each'} says Private. So others don’t see ${isOne ? 'this note' : 'these notes'}. Put the properties right: often one of them is there twice. See Settings → Oxidian → Sync → Held back from others.`
+	return `Sync: ${unreadSentence(which, paths.length, why)} ${putRight(why, paths.length)} See Settings → Oxidian → Sync → Held back from others.`
 }
 
 /**

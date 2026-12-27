@@ -9,7 +9,7 @@ import {
 	type FileMeta,
 	type LogEntry
 } from '@oxidian/protocol';
-import { SHOWS_ANY, withoutDoubt } from '@oxidian/metadata';
+import { IN_DOUBT, isInDoubt, SHOWS_ANY, withoutDoubt } from '@oxidian/metadata';
 import { adminOnly, classifyPath, scopeOf, syncs } from '@oxidian/paths';
 import { AGENT_EDITOR, editorOf, mayWritePath, type Reader } from './access';
 import { chunksOf, getFile, pathKey, toMeta, type FileRow } from './rows';
@@ -18,7 +18,7 @@ import type { AgentScope } from '@oxidian/access';
 import type { Sql } from './sql';
 import type { Agents } from './agents';
 import { CHUNK_GRACE_MS } from './clean-up';
-import { UNSEEN, type Editor, type Sharing } from './sharing';
+import { normaliseTarget, UNSEEN, type Editor, type Sharing } from './sharing';
 import { isBasePath } from './base-facts';
 import { LogRepeats } from './log-repeats';
 import type { Meter } from './meter';
@@ -967,20 +967,29 @@ export function withoutOwner(path: string): string | null {
 
 /**
  * The files a note shows, by its stored facts, as `Sharing.setEmbeds` takes them: its embeds, and what it shows in another way (metadata's
- * shows.ts: one may be in doubt, and SHOWS_ANY stands for some that couldn't be told). Of facts that carry an error only that last: a note
- * whose frontmatter gives no properties keeps its embeds beside the error (for views), but its access is unread, and with none recorded
- * what it embedded keeps what it had (Sharing.levelBy, "orphaned"). One that says Private counts as any Private note.
+ * shows.ts: one may be in doubt, and SHOWS_ANY stands for some that couldn't be told). Of facts that carry an error all are in doubt: that
+ * note stays as it was, so they're as closed as it is, and it opens none. One that says Private counts as any Private note.
  */
 export function embedsOf(facts: string): string[] {
 	try {
 		const parsed = JSON.parse(facts) as { embeds?: unknown; shows?: unknown; error?: unknown; saysPrivate?: unknown };
-		const shows = textsOf(parsed.shows);
-		if (parsed.error !== undefined && parsed.saysPrivate !== true) return shows.filter((name) => name === SHOWS_ANY);
-		// (No embed is in doubt, whatever it's called.)
-		return [...textsOf(parsed.embeds).map(withoutDoubt), ...shows];
+		// (An embed's address may have a `|`, a file's name can't: it's no sign of ours.)
+		const all = [...textsOf(parsed.embeds).map((embed) => embed.split('|', 1)[0]), ...textsOf(parsed.shows)];
+		if (parsed.error === undefined || parsed.saysPrivate === true) return all;
+		return all.map((name) => (name === SHOWS_ANY || isInDoubt(name) ? name : name + IN_DOUBT));
 	} catch {
 		return [];
 	}
+}
+
+/**
+ * What a note names (`embedsOf`) when it may be one that can't be read: what it surely showed until then goes on being that, as long as the
+ * note names it, so whoever has a file by it keeps it.
+ * @param before - what `embeds` has of it
+ */
+export function goesOnShowing(facts: string | null, names: string[], before: readonly string[]): string[] {
+	if (!facts?.startsWith('{"error"')) return names;
+	return names.map((name) => (isInDoubt(name) && before.includes(normaliseTarget(withoutDoubt(name))) ? withoutDoubt(name) : name));
 }
 
 const textsOf = (list: unknown): string[] => (Array.isArray(list) ? list.filter((e): e is string => typeof e === 'string') : []);

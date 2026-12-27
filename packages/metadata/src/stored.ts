@@ -15,7 +15,7 @@ export const FACTS_READER = 3;
 type Stamp = { reader?: number };
 
 /** Kept for a file whose facts couldn't be read: why, whether something in its block says that it's Private all the same, and the files it shows (see ParseError). */
-type Unread<E extends string> = { error: E; saysPrivate?: true; shows?: string[] };
+type Unread<E extends string> = { error: E; saysPrivate?: true; offTop?: true; shows?: string[] };
 
 /**
  * A file's facts as the server keeps them (JSON): what was read; `{ error }` when nothing could be; or, for a note
@@ -46,14 +46,14 @@ export function stamp<T extends object>(facts: T): T & { reader: number } {
  */
 export function storedFacts(read: Result<FileFacts, ParseError>): StoredFacts {
 	if (read.ok) return stamp(read.value);
-	const { error, saysPrivate, shows, facts } = read.error;
-	const unread = { error, ...(saysPrivate && { saysPrivate }), ...(shows && { shows }) };
+	const { error, saysPrivate, offTop, shows, facts } = read.error;
+	const unread = { error, ...(saysPrivate && { saysPrivate }), ...(offTop && { offTop }), ...(shows && { shows }) };
 	return stamp(facts ? { ...unread, ...facts } : unread);
 }
 
 /**
  * @description The facts a view (a subscription, a filter for the phone) matches a file by: its facts; for a note
- *   whose frontmatter gives no properties (see StoredFacts), what Obsidian keeps of it; null when none could be
+ *   whose frontmatter gives no properties, or whose properties aren't at its top (see StoredFacts), what Obsidian keeps of it; null when none could be
  *   read. With `reader` as kept (absent on facts from before it was). Never for access, which fails closed on any
  *   `error`.
  * @param stored - a file's kept facts, parsed from JSON
@@ -61,9 +61,9 @@ export function storedFacts(read: Result<FileFacts, ParseError>): StoredFacts {
 export function viewFacts(stored: unknown): ViewFacts | null {
 	if (!stored || typeof stored !== 'object') return null;
 	if (!('error' in stored)) return stored as ViewFacts;
-	const s = stored as Partial<ViewFacts> & { error: unknown };
+	const s = stored as Partial<ViewFacts> & { error: unknown; offTop?: true };
 	if (s.error !== 'frontmatter' || !Array.isArray(s.tags) || !Array.isArray(s.links) || !Array.isArray(s.embeds)) return null;
-	const facts: ViewFacts = { properties: {}, tags: s.tags, links: s.links, embeds: s.embeds, hasCode: s.hasCode === true };
+	const facts: ViewFacts = { properties: (s.offTop && s.properties) || {}, tags: s.tags, links: s.links, embeds: s.embeds, hasCode: s.hasCode === true };
 	if (typeof s.reader === 'number') facts.reader = s.reader;
 	return facts;
 }

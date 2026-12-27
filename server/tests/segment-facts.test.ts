@@ -31,6 +31,8 @@ const cases: [string, string[]][] = [
 	['a block too large to read that says Private at its end', ['---\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), 'priv', 'ate: true\n---\n#t\n', '#u\n']],
 	['a block too large to read that says Private at its start', ['---\nprivate: yes\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), '---\n#t\n', '#u\n']],
 	['a block too large to read that says nothing of Private', ['---\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), '---\nprivate: true\n#t\n', '#u\n']],
+	['a second block behind the first that says Private, cut in two', ['---\ntags: a\n---\n', '---\npriv', 'ate: true\n---\n#t [[L]] ![[p.png]]\n']],
+	['a block below a line, in a later segment', ['A line\n', '--', '- \nstatus: a\nprivate: true\n---\n#t\n', '#u\n']],
 	['a drawing cut in two, with a picture that is embedded further down too', ['---\ncover: "[[a.png]]"\n---\n```oxidian-drawing\n{"type":"image","src":"b.p', 'ng"}\n{"type":"image","src":"c.png"}\n```\n', '![[c.png]]\n']],
 	['a drawing after a tag too long to read', [`#${'b'.repeat(4200)}\n`, '```oxidian-drawing\n{"type":"stamp","link":"[[b.png]]"}\n', '```\n![[c.png]]\n']],
 ];
@@ -50,7 +52,9 @@ test('which of them say that they’re Private though they couldn’t be read', 
 		'a link Obsidian throws on, in a Private note',
 		'a tag too long to read, after a block that says Private',
 		'a block too large to read that says Private at its end',
-		'a block too large to read that says Private at its start'
+		'a block too large to read that says Private at its start',
+		'a second block behind the first that says Private, cut in two',
+		'a block below a line, in a later segment'
 	]);
 	expect(says.every(([, facts]) => !facts.saysPrivate || facts.error)).toBe(true);
 });

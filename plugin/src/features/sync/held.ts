@@ -1,6 +1,7 @@
-import { SyncError } from '@oxidian/protocol'
+import { SyncError, type Unreadable } from '@oxidian/protocol'
 import type { HeldFile } from '@oxidian/sync-client'
 import { count, cut, listed } from './agents/wording'
+import { putRight, unreadSentence } from './notice-text'
 
 /** Why a file is kept from others that was made through an AI access that has Private files. */
 export const AGENT_MADE = "Others don't see this file yet. An AI that has your Private files made it. Share it when you've looked at it. If it's a note, pictures in it that the AI made and that wait too are shared with it."
@@ -17,8 +18,22 @@ const wasClosed = (n: number): string =>
 /** Over folders that are Private under a new name. */
 export const foldersText = (n: number): string => `Oxidian didn't see ${n === 1 ? 'this folder get its name. It is Private, as it was' : 'these folders get their names. They are Private, as they were'} under the one before, with all that you put in ${n === 1 ? 'it' : 'them'}.`
 
-/** Over notes that are Private as a line in their properties says so, while these can't be read. */
-export const unreadNotesText = (n: number): string => `The properties of ${n === 1 ? 'this note' : 'these notes'} can't be read, and a line in ${n === 1 ? 'them' : 'each'} says Private. So others don't see ${n === 1 ? 'it' : 'them'}. Put the properties right: often one of them is there twice.`
+/** The name of a group of notes that others don't get as they can't be read as a whole. */
+export const UNREAD_TITLES: Record<Unreadable, string> = {
+	'says-private': "Private, and its properties can't be read",
+	'off-top': "Private, but its properties aren't at the top",
+	'as-it-was': "Properties that can't be read",
+	'long-link': 'A link that is too long to read'
+}
+
+/** Over such a group. */
+export function unreadNotesText(n: number, why: Unreadable): string {
+	const [these, them] = n === 1 ? ['this note', 'it'] : ['these notes', 'them']
+	const says = unreadSentence(these, n, why).replaceAll('’', "'")
+	const whole = `${says[0].toUpperCase()}${says.slice(1)} ${putRight(why, n)}`
+	if (why === 'says-private' || why === 'off-top') return whole
+	return `${whole} Then others get ${them}, as far as your rules let them. To keep ${them} from others, choose Private in the Sharing view first.`
+}
 
 /** What is asked before folders' marks are taken off. */
 export const unmarkQuestion = (folders: readonly string[]): string => `Take the Private mark off ${listed(folders.map((folder) => `“${cut(folder, 120)}”`), 10)}? Others get what is in ${folders.length === 1 ? 'it' : 'them'} after about 30 seconds.`

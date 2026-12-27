@@ -197,8 +197,8 @@ export interface SharingEntry {
 		access: SharingAccess[];
 		/** The note says `Private: true`. */
 		property: boolean;
-		/** It says so in a block that can't be read as a whole (YAML with a property that stands twice, say): `property` is true as well. */
-		unreadable?: true;
+		/** It can't be read as a whole (a property that stands twice, say), and it's closed by that. */
+		unreadable?: Unreadable;
 		/** The reader's Sharing-view settings that cover it (its own, and its folders'). */
 		settings: PathSetting[];
 		/** Ids of the reader's rules whose filter matches it (for anyone). */
@@ -306,10 +306,19 @@ export interface MarkedFolder {
 	was: string;
 }
 
-/** A note of the asker's that others don't get because a line in its properties says Private, while they can't be read as a whole (`GET held`). */
+/**
+ * What closes a note that can't be read as a whole.
+ * - It says Private, in a line of properties that can't be read (`says-private`), or of some that aren't at its top (`off-top`).
+ * - It says nothing of that, and stays as it was, so whoever didn't have it doesn't get it: its properties can't be read (`as-it-was`), or a
+ *   link or a tag in it is too long to read (`long-link`).
+ */
+export type Unreadable = 'says-private' | 'off-top' | 'as-it-was' | 'long-link';
+
+/** A note of the asker's that others, or some of them, don't get as it can't be read as a whole (`GET held`). */
 export interface UnreadNote {
 	fileId: FileId;
 	path: string;
+	why: Unreadable;
 }
 
 export interface Person {

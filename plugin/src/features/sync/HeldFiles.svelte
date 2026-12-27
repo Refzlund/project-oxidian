@@ -5,7 +5,8 @@
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import type { SyncController } from './index'
 	import { likeText } from './notice-text'
-	import { describeHeld, foldersText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning, unmarkQuestion, unreadNotesText } from './held'
+	import { describeHeld, foldersText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning, unmarkQuestion, UNREAD_TITLES, unreadNotesText } from './held'
+	import { UNREADABLE_WHYS } from './notice-text'
 
 	interface Props {
 		sync: SyncController
@@ -16,8 +17,9 @@
 	let files = $state<HeldFile[] | null>(null)
 	/** Folders that are Private since they were found under another name. */
 	let folders = $state<MarkedFolder[]>([])
-	/** Notes that are Private though their properties can't be read. */
+	/** Notes that others don't get as they can't be read as a whole. */
 	let unread = $state<UnreadNote[]>([])
+	const unreadBy = $derived(UNREADABLE_WHYS.map((why) => ({ why, notes: unread.filter((note) => note.why === why) })).filter(({ notes }) => notes.length))
 	let busy = $state(false)
 	const held = $derived(heldGroups(files ?? []))
 	/** What came of the last sharing when that's more than that all went well: it stays said. */
@@ -107,14 +109,14 @@
 			</SettingItem>
 		{/each}
 	{/if}
-	{#if unread.length}
-		<SettingItem name="Properties that can't be read" description={unreadNotesText(unread.length)} />
-		{#each unread as note (note.fileId)}
+	{#each unreadBy as { why, notes } (why)}
+		<SettingItem name={UNREAD_TITLES[why]} description={unreadNotesText(notes.length, why)} />
+		{#each notes as note (note.fileId)}
 			<SettingItem name={note.path}>
 				<button onclick={() => sync.agents?.ports()?.open(note.path)}>Open</button>
 			</SettingItem>
 		{/each}
-	{/if}
+	{/each}
 	{#each held.rest as f (f.fileId)}{@render row(f, describeHeld(f))}{/each}
 	{#each held.groups as group (group.id)}
 		<SettingItem name={group.title} description={group.why}>

@@ -325,8 +325,8 @@ function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts
 		return shows && { shows };
 	};
 	const unreadable = (error: string, facts?: FileFacts): NoteFacts => ({
-		private: saysPrivate || wasPrivate,
-		facts: JSON.stringify(stamp({ error, ...(saysPrivate && { saysPrivate }), ...beside(facts?.embeds ?? []), ...facts }))
+		private: wasPrivate,
+		facts: JSON.stringify(stamp({ error, ...(saysPrivate && { saysPrivate }), ...(all.some((f) => 'offTop' in f) && { offTop: true }), ...beside(facts?.embeds ?? []), ...facts }))
 	});
 	const bad = all.find((f, i): f is { error: string } => read[i] === null);
 	if (bad) return unreadable(bad.error);

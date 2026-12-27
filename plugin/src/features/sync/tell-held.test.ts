@@ -163,22 +163,41 @@ test('files that wait as no note shows them are told of once each; whatever else
 	expect(d.said).toEqual(['a.png', 'd.png'].map((path) => `Sync: others don’t see ${path} until you share it. ${SEE}`))
 })
 
-test('notes that are Private though their properties can’t be read are told of once each, by name, and again when it comes to that again', async () => {
+test('notes that others don’t get as their properties can’t be read are told of once each, by name, and again when it comes to that again', async () => {
 	const d = device()
 	const hear = async (...paths: string[]) => {
-		d.list.unread = paths.map((path) => ({ fileId: path, path }))
+		d.list.unread = paths.map((path) => ({ fileId: path, path, why: 'says-private' }))
 		await d.tell()
 	}
+	const right = (one = true) => `Open ${one ? 'the note' : 'each note'} and look at its first lines, between the two ---: often one of them is there twice, or the second --- is missing.`
 	await hear('Trip.md')
-	const said = `Sync: the properties of Trip.md can’t be read, and a line in them says Private. So others don’t see this note. Put the properties right: often one of them is there twice. ${SEE}`
+	const said = `Sync: the properties of Trip.md can’t be read, and a line in them says Private. So others don’t see it. ${right()} ${SEE}`
 	expect(d.said).toEqual([said])
 	await hear('Trip.md')
 	expect(d.said).toHaveLength(1)
 	await hear('Trip.md', 'Plan.md', 'Menu.md')
-	expect(d.said[1]).toBe(`Sync: the properties of Plan.md and Menu.md can’t be read, and a line in each says Private. So others don’t see these notes. Put the properties right: often one of them is there twice. ${SEE}`)
+	expect(d.said[1]).toBe(`Sync: the properties of Plan.md and Menu.md can’t be read, and a line in each says Private. So others don’t see them. ${right(false)} ${SEE}`)
 	await hear('a.md', 'b.md', 'c.md', 'd.md')
 	expect(d.said[2]).toStartWith('Sync: the properties of 4 notes can’t be read')
 	// It was put right since the list was last read, and isn't any more.
 	await hear('Trip.md')
 	expect(d.said[3]).toBe(said)
+	// Its line went, and it can't be read still: that's another thing to say, once.
+	const stays = async (...paths: string[]) => {
+		d.list.unread = paths.map((path) => ({ fileId: path, path, why: 'as-it-was' }))
+		await d.tell()
+	}
+	await stays('Trip.md')
+	expect(d.said[4]).toBe(`Sync: the properties of Trip.md can’t be read. So others don’t get it yet, or only those who had it before. ${right()} ${SEE}`)
+	await stays('Trip.md')
+	expect(d.said).toHaveLength(5)
+	await stays('Trip.md', 'a.md', 'b.md')
+	expect(d.said[5]).toBe(`Sync: the properties of a.md and b.md can’t be read. So others don’t get them yet, or only those who had them before. ${right(false)} ${SEE}`)
+	// What else can be wrong with one is said in other words.
+	d.list.unread = [{ fileId: 'x', path: 'x.md', why: 'off-top' }, { fileId: 'y', path: 'y.md', why: 'long-link' }]
+	await d.tell()
+	expect(d.said.slice(6)).toEqual([
+		`Sync: x.md says Private, but the properties aren’t at the top of the note. So others don’t see it. Open the note and look at its first lines: nothing may stand above the properties, and the line above them is three dashes, ---, and nothing else. ${SEE}`,
+		`Sync: a link in y.md is too long to read. So others don’t get it yet, or only those who had it before. Look in the note for a link or a tag that goes on for thousands of letters, and shorten it. ${SEE}`
+	])
 })

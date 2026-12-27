@@ -1,13 +1,16 @@
+import { firstLinesChar, isOver, newFirstLines, readFirstLine } from './first-lines';
 import { breaksObsidianReader, fmFacts, readProperties } from './frontmatter';
 import { step, type Out } from './inline';
 import { BlockLines, ENTRY_MAX, isPrivate, linesSayPrivate, YAML_MAX } from './private';
-import { embedsTo, embedStep, isExcalidraw, picturesInBlock, picturesOf, Shows, SHOWS_ANY, ShowsRun } from './shows';
+import { embedsTo, embedStep, isExcalidraw, picturesInBlock, picturesOf, Shows, ShowsRun } from './shows';
 import {
 	FM_SIZE_MAX,
 	isWs,
 	newInline,
 	newLine,
+	newState,
 	type FileFacts,
+	type FirstLines,
 	type InlineState,
 	type ParseError,
 	type ParserState,
@@ -30,6 +33,8 @@ export class Acc {
 	badFrontmatter: string | null = null;
 	/** A line of a frontmatter that gives no properties says that the note is Private (see ParseError). */
 	saysPrivate = false;
+	/** That line stands in properties that aren't quite at the note's top (see ParseError). */
+	offTop = false;
 
 	tag(t: string): void {
 		const k = t.toLowerCase();
@@ -51,10 +56,10 @@ export class Acc {
 export function result(st: ParserState, acc: Acc): Result<FileFacts, ParseError> {
 	const error = unreadable(st, acc);
 	// Which files properties that are too large to read show can't be told.
-	if (st.failed === 'frontmatter') acc.shows.add(SHOWS_ANY);
+	if (st.failed === 'frontmatter') acc.shows.any();
 	if (!error) return { ok: true, value: { ...acc.facts(), ...shownBeside(acc, true) } };
 	const saysPrivate = acc.saysPrivate || isPrivate(acc.properties);
-	return { ok: false, error: { ...error, ...(saysPrivate && { saysPrivate }), ...shownBeside(acc, !!error.facts?.embeds.length) } };
+	return { ok: false, error: { ...error, ...(saysPrivate && { saysPrivate }), ...(acc.offTop && { offTop: true }), ...shownBeside(acc, !!error.facts?.embeds.length) } };
 }
 
 /** The files a note shows but for its embeds, where its facts have those (`listed`); without any, nothing. */
@@ -73,6 +78,7 @@ function unreadable(st: ParserState, acc: Acc): ParseError | null {
 		return { error: 'frontmatter', message: "a property is a markdown link with no address: Obsidian keeps no metadata", facts };
 	}
 	if (acc.badFrontmatter !== null) return { error: 'frontmatter', message: `the frontmatter gives no properties: ${acc.badFrontmatter}`, facts: acc.facts() };
+	if (acc.offTop) return { error: 'frontmatter', message: "properties that say Private aren't at the note's top", facts: acc.facts() };
 	return null;
 }
 
@@ -85,23 +91,28 @@ export class MdRun {
 	private readonly altOut: Out;
 	/** What the parser state's `shows` holds, while this reads. */
 	private readonly shown: ShowsRun;
-	/** For `loose`. (A state has one such block at most.) */
-	private looseOut: Out | undefined;
+	/** For `maybeEmbeds`: the last place it read. */
+	private looseOut: { s: InlineState; out: Out } | undefined;
 
 	constructor(
 		readonly st: ParserState,
 		readonly acc: Acc,
 	) {
-		this.shown = new ShowsRun(acc.shows, st.shows, (mark) =>
-			st.fence ? !st.fence.opening : st.inl.m === 'comment' || st.inl.m === 'mathBlock' || (st.inl.m === 'html' && mark !== '<'),
+		this.shown = new ShowsRun(
+			acc.shows,
+			st.shows,
+			(mark) => !!st.skim || (st.fence ? !st.fence.opening : st.inl.m === 'comment' || st.inl.m === 'mathBlock' || (st.inl.m === 'html' && mark !== '<')),
+			embedsOf,
+			isAtStart(st),
 		);
 		this.out = {
 			tag: (t) => acc.tag(t),
 			link: (t) => acc.links.add(t),
 			embed: (t) => acc.embeds.add(t),
+			maybe: (t) => acc.shows.inDoubt.add(t),
 			overflow: () => {
 				st.failed ??= 'unknown';
-				if (st.inl.embed) acc.shows.add(SHOWS_ANY);
+				if (st.inl.embed || st.inl.missed) acc.shows.any();
 			},
 			fork: (s, c) => {
 				const alt = { s, tags: [], links: [], embeds: [], unknown: false };
@@ -121,6 +132,7 @@ export class MdRun {
 			tag: add((a) => a.tags),
 			link: add((a) => a.links),
 			embed: add((a) => a.embeds),
+			maybe: add((a) => (a.maybe ??= [])),
 			overflow: () => {
 				if (st.alt) st.alt.unknown = true;
 			},
@@ -192,6 +204,7 @@ export class MdRun {
 			st.fm = null;
 			// Unless a line of it says Private: a block whose closing line is missing is likelier than that text.
 			if (linesSayPrivate(text)) {
+				delete st.first;
 				this.acc.saysPrivate = true;
 				this.acc.badFrontmatter = 'no line closes it';
 				picturesInBlock(text, this.acc.shows);
@@ -216,6 +229,7 @@ export class MdRun {
 		} else st.cr = false;
 		if (st.start) {
 			st.start = false;
+			st.first = newFirstLines();
 			// One BOM is dropped, as Obsidian drops one; frontmatter may still open after it.
 			if (c === '\uFEFF' || c === '-') {
 				st.probe = { n: c === '-' ? 1 : 0 };
@@ -283,16 +297,26 @@ export class MdRun {
 			if (!skim.says && new BlockLines(skim).add(line)) this.skimSays();
 			return;
 		}
-		if (skim.line.length < ENTRY_MAX) skim.line += c;
-		if (skim.line === '---') this.endSkim();
+		if (skim.line.length >= ENTRY_MAX) {
+			// (Once one said it, no more are asked.)
+			if (skim.says) return;
+			if (new BlockLines(skim).add(skim.line, true)) return this.skimSays();
+			skim.line = '';
+		}
+		skim.line += c;
+		if (skim.line === '---' && !new BlockLines(skim).isInLine) this.endSkim();
 	}
 
 	/** Reads a character of such a block for the files it would show if it never closed: it's the note's first text then. */
 	private loose(c: string): void {
-		const { embeds } = this.st.skim!;
-		this.looseOut ??= embedsTo(this.acc.shows, embeds);
-		embedStep(embeds, c, this.looseOut);
+		this.maybeEmbeds(this.st.skim!.embeds, c);
 		this.shown.char(c);
+	}
+
+	/** Reads a character for embeds that the note may have. `s`: where that is. */
+	private maybeEmbeds(s: InlineState, c: string): void {
+		if (this.looseOut?.s !== s) this.looseOut = { s, out: embedsTo(this.acc.shows.inDoubt, s) };
+		embedStep(s, c, this.looseOut.out);
 	}
 
 	/** A line of a frontmatter that is too large to read says Private: the others aren't asked. */
@@ -305,6 +329,8 @@ export class MdRun {
 	private endSkim(): void {
 		const skim = this.st.skim!;
 		if (!skim.says && new BlockLines(skim).end()) this.acc.saysPrivate = true;
+		if (this.acc.saysPrivate) delete this.st.first;
+		else if (this.st.first) this.st.first.isBehind = true;
 		delete this.st.skim;
 	}
 
@@ -317,18 +343,20 @@ export class MdRun {
 		const fm = st.fm!;
 		st.fm = null;
 		st.line = newLine();
+		if (st.first) st.first.isBehind = true;
 		// Up to the line break before the closing line (none when it closes at once).
 		const text = fm.text.slice(0, -1);
 		const read = readProperties(text);
 		if (!read.ok) {
 			this.acc.saysPrivate = linesSayPrivate(text);
+			if (this.acc.saysPrivate) delete st.first;
 			picturesInBlock(text, this.acc.shows);
 			if (isExcalidraw(text)) this.shown.mayListFiles();
 			if (read.error === 'too-large') st.failed = 'frontmatter';
 			else this.acc.badFrontmatter = read.message;
 			return;
 		}
-		picturesOf(read.properties, this.acc.shows);
+		picturesOf(read.properties, this.acc.shows, embedsOf);
 		if (isExcalidraw(read.properties)) this.shown.mayListFiles();
 		if (breaksObsidianReader(read.properties)) {
 			st.noMetadata = true;
@@ -336,6 +364,7 @@ export class MdRun {
 			return;
 		}
 		this.acc.properties = read.properties;
+		if (isPrivate(read.properties)) delete st.first;
 		fmFacts(
 			read.properties,
 			(t) => this.acc.tag(t),
@@ -345,6 +374,7 @@ export class MdRun {
 
 	private body(c: string): void {
 		const st = this.st;
+		if (st.first) this.firstLines(st.first, c);
 		this.shown.char(c);
 		if (st.fence) return this.fenceChar(c);
 		const L = st.line;
@@ -368,6 +398,14 @@ export class MdRun {
 		this.inline(c);
 	}
 
+	/** The lines the note's text begins with: properties may stand there that aren't quite at its top. */
+	private firstLines(lines: FirstLines, c: string): void {
+		if (c !== '\n') return firstLinesChar(lines, c);
+		const isPrivateHere = readFirstLine(lines, !!this.st.fence);
+		if (isPrivateHere) this.acc.saysPrivate = this.acc.offTop = true;
+		if (isPrivateHere || isOver(lines)) delete this.st.first;
+	}
+
 	/** A fence run at the start of a line: open a code block if the context allows it. */
 	private openFence(): boolean {
 		const st = this.st;
@@ -377,15 +415,17 @@ export class MdRun {
 		}
 		const inl = st.inl;
 		if (inl.m !== 'text') return false;
-		st.fence = { ch: st.line.fch, len: st.line.run, opening: true, info: '', phase: 0, run: 0 };
+		st.fence = { ch: st.line.fch, len: st.line.run, opening: true, info: '', phase: 0, run: 0, ...(this.shown.hasClosed && { embeds: newInline() }) };
 		inl.ws = true;
 		inl.md = 0;
+		if (inl.img) delete inl.img;
 		return true;
 	}
 
 	private fenceChar(c: string): void {
 		const st = this.st;
 		const f = st.fence!;
+		if (f.embeds) this.maybeEmbeds(f.embeds, c);
 		if (f.opening) {
 			if (c === '\n') {
 				f.opening = false;
@@ -434,6 +474,8 @@ export class MdRun {
 	private paragraphBreak(): void {
 		const st = this.st;
 		const alt = st.alt;
+		if (st.inl.img) delete st.inl.img;
+		if (alt?.s.img) delete alt.s.img;
 		if (alt && alt.s.m === 'code') resetCode(alt.s);
 		if (st.inl.m === 'code') {
 			if (alt) this.adopt();
@@ -453,11 +495,29 @@ export class MdRun {
 		for (const t of a.tags) this.acc.tag(t);
 		for (const t of a.links) this.acc.links.add(t);
 		for (const t of a.embeds) this.acc.embeds.add(t);
+		for (const t of a.maybe ?? []) this.acc.shows.inDoubt.add(t);
 		if (a.unknown) {
 			st.failed ??= 'unknown';
-			this.acc.shows.add(SHOWS_ANY);
+			this.acc.shows.any();
 		}
 	}
+}
+
+/** The embeds in a text by itself, read as a note's are. */
+function embedsOf(text: string): Iterable<string> {
+	if (!text.includes('![')) return [];
+	const st = newState();
+	st.start = false;
+	const acc = new Acc();
+	const run = new MdRun(st, acc);
+	run.push(text);
+	run.finish(true);
+	return acc.embeds;
+}
+
+/** Whether what is read next begins a line. (Where that isn't held, as within frontmatter, a line begins before anything asks.) */
+function isAtStart({ fence, line, inl }: ParserState): boolean {
+	return fence ? !fence.opening && fence.phase === 0 && fence.run === 0 : line.blank && line.lead === 0 && line.run === 0 && inl.lt === 0;
 }
 
 function resetCode(s: InlineState): void {

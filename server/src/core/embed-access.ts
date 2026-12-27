@@ -1,5 +1,5 @@
 import { loosens, loosest } from '@oxidian/access';
-import { isInDoubt, withoutDoubt } from '@oxidian/metadata';
+import { fileOf, isInDoubt, withoutDoubt } from '@oxidian/metadata';
 import { classifyPath } from '@oxidian/paths';
 import { LEVEL_ORDER, LIMITS, stricter, type Level, type SharingAccess } from '@oxidian/protocol';
 import type { AgentPrivacy } from './agent-privacy';
@@ -608,7 +608,9 @@ export class EmbedAccess {
 			const embed = { noteId, owner: note.owner, from: plain(note.path), target };
 			if (inDoubt) return [{ ...embed, link: null }];
 			// As it's written: `embeds` keeps it without its `./` or `/`.
-			const written = new Set(embedsOf(note.facts ?? '{}').filter((e) => !isInDoubt(e) && plain(normaliseTarget(e)) === target).map((e) => plain(e.split('#')[0].split('|')[0].trim())));
+			const named = embedsOf(note.facts ?? '{}').filter((e) => plain(normaliseTarget(withoutDoubt(e))) === target);
+			// (A note that can't be read has all in doubt, those it surely showed before too: `goesOnShowing`.)
+			const written = new Set((named.some((e) => !isInDoubt(e)) ? named.filter((e) => !isInDoubt(e)) : named).map((e) => plain(fileOf(withoutDoubt(e)))));
 			return written.size ? [...written].map((link) => ({ ...embed, link })) : [{ ...embed, link: null }];
 		});
 		this.embeds.set(name, embeds);

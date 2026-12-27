@@ -3,8 +3,8 @@
 	import { onMount } from 'svelte'
 	import { AGENT_MADE, UNSHOWN } from '../held'
 	import type { SharingModel } from './model.svelte'
-	import { isMarkedOpen, isUnreadable, toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
-	import { ABOUT_COPIES, ABOUT_PRIVATE, accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, lockText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel, UNREADABLE, UNREADABLE_HELP } from './wording'
+	import { isClosed, isMarkedOpen, staysAsItWas, toggleOf, unreadableBy, type FileNode, type FolderNode, type TreeNode } from './tree'
+	import { ABOUT_COPIES, ABOUT_PRIVATE, accessLines, asItWasHelp, asItWasText, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, lockText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel, unreadableHelp, unreadableText } from './wording'
 	import { choiceText, demandText, menuChoices, modeIcon, modeLabel, MODE_CHOICES } from './device-choice'
 
 	interface Props {
@@ -67,12 +67,16 @@
 			const why = open && !toggle.unreadable ? markedOpenText(node, toggle.folder) : lockText(toggle)
 			menu.addItem((item) => item.setTitle(why).setIcon('lock').setDisabled(true))
 		}
+		const stays = staysAsItWas(node)
+		if (stays) menu.addItem((item) => item.setTitle(asItWasText(node, stays)).setIcon('lock').setDisabled(true))
+		// (Nobody gets it by being chosen as Shared, but Private keeps it closed also once its properties are right.)
+		const isStuck = !!stays && isClosed(node) && toggle.state === 'off'
 		menu.addItem((item) =>
 			item
 				.setTitle('Shared')
 				.setIcon('users')
-				.setChecked(toggle.state === 'off')
-				.setDisabled(toggle.locked)
+				.setChecked(toggle.state === 'off' && !isStuck)
+				.setDisabled(toggle.locked || isStuck)
 				.onClick(() => void model.setPrivate(node, false))
 		)
 		menu.addItem((item) =>
@@ -281,7 +285,7 @@
 							<button
 								class={['oxidian-sharing-pill', 'is-menu', `is-${p.tone}`, { 'is-locked': toggle.state === 'on' && toggle.locked }]}
 								data-pill={node.path}
-								aria-label={toggle.state === 'on' && toggle.locked && !isMarkedOpen(node) ? (toggle.unreadable ? UNREADABLE : lockedText(toggle.folder)) : 'Shared or Private: click to choose'}
+								aria-label={toggle.state === 'on' && toggle.locked && !isMarkedOpen(node) ? (toggle.unreadable ? unreadableText(toggle.unreadable) : lockedText(toggle.folder)) : 'Shared or Private: click to choose'}
 								aria-haspopup="menu"
 								tabindex="-1"
 								disabled={model.busy}
@@ -379,13 +383,16 @@
 	{@const open = isMarkedOpen(node)}
 	{@const reasons = open ? node.reasons.filter((r) => r.kind === 'rule') : node.reasons}
 	{@const locked = toggle.state === 'on' && toggle.locked ? toggle : null}
-	<p><strong>{locked?.unreadable && node.status === 'private' ? UNREADABLE : statusLabel(node, model.names)}</strong>{node.status === 'becoming' && node.opensAt !== null ? ` ${countdown(node.opensAt, model.now)}` : ''}</p>
+	{@const unreadable = unreadableBy(node)}
+	{@const stays = staysAsItWas(node)}
+	<p><strong>{locked?.unreadable && node.status === 'private' ? unreadableText(locked.unreadable) : statusLabel(node, model.names)}</strong>{node.status === 'becoming' && node.opensAt !== null ? ` ${countdown(node.opensAt, model.now)}` : ''}</p>
 	{#if open}
 		<p>{markedOpenText(node, locked && !locked.unreadable ? locked.folder : null)}</p>
 	{:else if locked && !locked.unreadable}
 		<p>{lockedText(locked.folder)}. Move it out of that folder to share it.</p>
 	{/if}
-	{#if isUnreadable(node)}<p>{UNREADABLE_HELP}</p>{/if}
+	{#if unreadable}<p>{unreadableHelp(unreadable)}</p>{/if}
+	{#if stays}<p>{asItWasText(node, stays)} {asItWasHelp(stays)}</p>{/if}
 	{@const lines = accessLines(node, model.names, model.now, model.skew)}
 	{#if lines.length}
 		<h4>Who can see it</h4>

@@ -123,7 +123,6 @@ import { embedsOf, type BaseToRead, type LogPage, type WorkerBaseFacts, type Wor
 import { migrate } from './schema';
 import { Meter } from './meter';
 import type { Sql } from './sql';
-import { isUnreadPrivate } from './unread-notes';
 
 const GC_EVERY_MS = 86_400_000;
 /** Deletions from storage that weren't confirmed are tried again this soon. */
@@ -919,7 +918,7 @@ export class VaultCore {
 				entry.mine = {
 					access: access.get(row.file_id) ?? [],
 					property: isPrivateRow(row),
-					unreadable: isUnreadPrivate(row.facts) || undefined,
+					unreadable: this.sharing.unreadNotes.why(row) ?? undefined,
 					settings: this.sharing.settingsCovering(row),
 					rules: this.sharing.rulesMatching(row),
 					waiting: !!row.wait_device,
@@ -943,7 +942,7 @@ export class VaultCore {
 		return reader.agent ? [] : this.sharing.leftClosed.marked(reader.person);
 	}
 
-	/** The caller's notes that others don't get as they say Private, though their properties can't be read (unread-notes.ts). */
+	/** The caller's notes that others don't get as their properties can't be read (unread-notes.ts). */
 	unreadNotes(p: Principal): UnreadNote[] {
 		const reader = this.people.authorize(p);
 		return reader.agent ? [] : this.sharing.unreadNotes.of(reader.person);

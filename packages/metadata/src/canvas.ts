@@ -20,7 +20,7 @@ export function canvasFacts(text: string): Result<FileFacts, ParseError> {
 	for (const node of nodes ?? []) {
 		if (!node || typeof node !== 'object') continue;
 		const n = node as { type?: unknown; file?: unknown; text?: unknown; background?: unknown };
-		if (typeof n.background === 'string') acc.shows.add(n.background.trim());
+		if (typeof n.background === 'string') acc.shows.inDoubt.add(n.background.trim());
 		if (n.type === 'file' && typeof n.file === 'string' && n.file.trim()) acc.embeds.add(n.file.trim());
 		else if (n.type === 'text' && typeof n.text === 'string') {
 			const st = newState();

@@ -14,7 +14,7 @@ const WAYS: Record<string, string> = {
 	'an embed in a drawing': drawing({ ...box, type: 'embed', src: 'Pics/cat.png' }),
 	'an embed in a drawing’s text': drawing({ ...box, type: 'text', text: 'See ![[cat.png|100]]' }),
 	'an embed in a table': '| a |\n| - |\n| ![[Pics/cat.png\\|100]] |\n',
-	'a cell of a sheet': ['```oxidian-sheet', '{"version":1,"name":"Plan"}', '{"cell":"A1","value":"![[Pics/cat.png]]"}', '```', ''].join('\n')
+	'a cell of a sheet': ['```oxidian-sheet', '{"type":"oxidian-sheet","version":1}', '{"sheet":"s1","name":"Plan"}', '{"sheet":"s1","cell":"A1","input":"![[Pics/cat.png]]"}', '```', ''].join('\n')
 };
 const cover = (value: string, isPrivate: boolean) => `---\n${isPrivate ? 'private: true\n' : ''}cover: "${value}"\n---\nx\n`;
 
@@ -107,6 +107,106 @@ describe('a picture that a note shows only perhaps', () => {
 		v.put({ 'Notes/z.md': 'x ![[dog.png]]' });
 		expect(get()).toEqual(nobody);
 	});
+});
+
+describe('an open note keeps a picture open only by showing it', () => {
+	const element = (more: object) => drawing({ ...box, type: 'image', src: 'cat.png' }, more);
+	const comment = (text: string) => `<!-- oxidian-comments\n${JSON.stringify({ type: 'message', id: 'a', thread: 'b', by: 'x', name: 'x', at: 'x', text })}\n-->\n`;
+	const NAMES: Record<string, string> = {
+		'a link in a property': '---\ndocuments: "[[cat.png]]"\n---\n',
+		'its path in a property': '---\nsource: cat.png\n---\n',
+		'a sample of a drawing': `${OPEN}> \`\`\`\`md\n${element({}).replace(/^(?=.)/gm, '> ')}> \`\`\`\`\n`,
+		'a sample that is indented': `${OPEN}x\n\n${element({}).replace(/^(?=.)/gm, '    ')}`,
+		'a sentence': `${OPEN}It begins with \`\`\`oxidian-drawing and has lines like {"src":"cat.png"}.\n`,
+		'code in a drawing’s text': OPEN + drawing({ ...box, type: 'text', text: 'write `![[cat.png]]`' }),
+		'code in a comment': OPEN + comment('write `![[cat.png]]`'),
+		'half a line': `${OPEN}\`\`\`oxidian-drawing\n{"version":1}\n{"id":"a","type":"image","src":"cat.png","x":1\n\`\`\`\n`,
+		'a second line for one element': OPEN + drawing({ ...box, type: 'rectangle' }, { ...box, type: 'image', src: 'cat.png' }),
+		'an element that shows none': OPEN + drawing({ ...box, type: 'frame', src: 'cat.png', text: '![[cat.png]]' })
+	};
+	for (const [name, text] of Object.entries(NAMES))
+		test(`${name} doesn’t`, () => {
+			const v = updatedVault();
+			const get = readers(v);
+			v.put({ 'cat.png': 'cat', 'a.md': `${PRIVATE}![[cat.png]]\n` });
+			v.put({ 'open.md': text });
+			expect(get()).toEqual(nobody);
+			// And by itself it leaves the picture as it is.
+			v.move('a.md', null);
+			v.put({ 'dog.png': 'dog', 'other.md': text.replaceAll('cat', 'dog') });
+			expect(get()).toEqual(both('dog.png'));
+		});
+
+	test('a comment does', () => {
+		const v = updatedVault();
+		const get = readers(v);
+		v.put({ 'cat.png': 'cat', 'a.md': `${PRIVATE}![[cat.png]]\n`, 'open.md': OPEN + comment('look: ![[cat.png]]') });
+		expect(get()).toEqual(both('cat.png'));
+	});
+});
+
+describe('while a note’s properties can’t be read', () => {
+	const TWICE = '---\nstatus: a\nstatus: b\n---\n';
+
+	test('a new note’s pictures are as closed as the note, whichever comes first', () => {
+		for (const files of [{ 'new.png': 'new', 'a.md': `${TWICE}![[new.png]]\n` }, { 'a.md': `${TWICE}![[new.png]]\n`, 'new.png': 'new' }]) {
+			const v = updatedVault();
+			const get = readers(v);
+			v.add(files);
+			v.wait();
+			expect(get()).toEqual(nobody);
+			// Put right, it opens with them.
+			v.write('a.md', `${OPEN}![[new.png]]\n`);
+			v.wait();
+			expect(get()).toEqual(both('new.png'));
+		}
+	});
+
+	test('an open note keeps those it showed open, and opens no others', () => {
+		const v = updatedVault();
+		const get = readers(v);
+		const shows = `![](./cat.png)\n${drawing({ ...box, type: 'image', src: 'Pics/owl.png' })}`;
+		v.put({ 'cat.png': 'cat', 'dog.png': 'dog', 'Pics/owl.png': 'owl', 'open.md': OPEN + shows, 'a.md': `${PRIVATE}![[cat.png]] ![[dog.png]] ![[owl.png]]\n` });
+		expect(get()).toEqual(both('Pics/owl.png', 'cat.png'));
+		// (An access without Private files gets neither the note then, nor what it shows.)
+		const kept = (...paths: string[]) => ({ basia: paths, access: [] });
+		for (const text of [TWICE + shows, `${TWICE}${shows}x`, `${TWICE}![[dog.png]]\n${shows}`]) {
+			v.write('open.md', text);
+			expect(get()).toEqual(kept('Pics/owl.png', 'cat.png'));
+			v.wait();
+			v.restart();
+			expect(get()).toEqual(kept('Pics/owl.png', 'cat.png'));
+		}
+		// What it doesn't name any more goes, and comes back only as in any open note.
+		v.write('open.md', `${TWICE}![](./cat.png)\n`);
+		expect(get()).toEqual(kept('cat.png'));
+		v.write('open.md', `${TWICE}${shows}`);
+		v.wait();
+		expect(get()).toEqual(kept('cat.png'));
+		v.write('open.md', OPEN + shows);
+		v.wait();
+		expect(get()).toEqual(both('Pics/owl.png', 'cat.png'));
+	});
+});
+
+test('a picture with a `#` in its name is as closed as the note that shows it', () => {
+	for (const text of [drawing({ ...box, type: 'image', src: 'Pics/a #1.png' }), '![](Pics/a%20%231.png)\n']) {
+		const v = updatedVault();
+		const get = readers(v);
+		v.put({ 'Pics/a #1.png': 'a', 'a.md': PRIVATE + text });
+		expect(get()).toEqual(nobody);
+		v.put({ 'open.md': OPEN + text });
+		expect(get()).toEqual(both('Pics/a #1.png'));
+	}
+});
+
+test('an embed that is called like a sign of ours is only that', () => {
+	for (const name of ['*', '%7C*', '|*', '%7C*%7C', 'x%7C?']) {
+		const v = updatedVault();
+		v.put({ 'a.md': `${PRIVATE}a glob: ![[${name}]] ![](${name})\n` });
+		v.put({ 'new.png': 'new' });
+		expect([name, files(v, v.basia!)]).toEqual([name, ['new.png']]);
+	}
 });
 
 describe('files that a note shows and that can’t be told', () => {

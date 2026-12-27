@@ -1,6 +1,5 @@
 import { canvasFacts } from './canvas';
 import { Acc, MdRun, result } from './markdown';
-import { SHOWS_ANY } from './shows';
 import { CANVAS_MAX, START, type FileFacts, type ParseError, type ParserState, type Result } from './state';
 
 export interface FactsReader {
@@ -86,7 +85,7 @@ export function createFactsReader(path: string, start: ParserState = START): Fac
 				if (st.failed) {
 					st.canvas = null;
 					const acc = new Acc();
-					acc.shows.add(SHOWS_ANY);
+					acc.shows.any();
 					return { facts: result(st, acc), endState: structuredClone(st) };
 				}
 				const text = parts.join('');

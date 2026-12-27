@@ -21,7 +21,7 @@ import type { Sql } from './sql';
 
 	→ KEY: by the file's name alone, wherever it is, and by anything that could be an embed: one too many only waits for its owner.
 	→ NOTE: of some notes not every file they show can be told (metadata's SHOWS_ANY). While one is closed to somebody, a new attachment of
-	  its owner's waits too. (Only a new one: what others have by now they keep.)
+	  its owner's waits too.
 */
 
 /** What a device is told of an edit that it then puts aside: the others it sends again. */
