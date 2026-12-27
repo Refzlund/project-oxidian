@@ -101,6 +101,8 @@ type OnFail = (from: string, name: string, error: unknown) => void
  *   (no partner, or nothing to move)
  */
 export async function followRename(app: PairApp, file: { path: string; extension: string; name: string }, oldPath: string, say: (message: string) => void): Promise<'moved' | 'taken' | 'failed' | 'none'> {
+	// (It was moved here for its other half: that is where it is, or on its way on by now, and follows by itself.)
+	if (underWay.get(file) === file.path) return 'none'
 	const there = { path: file.path, extension: file.extension, name: file.name }
 	const hasMovedOn = () => file.path !== there.path
 	let failed = false
@@ -119,17 +121,34 @@ export async function followRename(app: PairApp, file: { path: string; extension
 	return [next, left, result].find((one) => one !== 'none') ?? 'none'
 }
 
+/**
+ * Partners on their way because of a rename, and where to.
+ * → KEY: such a move takes nothing along itself, and is made once. With the first half renamed back meanwhile, each would else move the
+ *   other after it for ever.
+ */
+const underWay = new WeakMap<object, string>()
+
+/** Moves a partner to its name beside the file it follows. */
+async function moved(app: PairApp, partner: TFile, to: string) {
+	underWay.set(partner, to)
+	try {
+		await app.fileManager.renameFile(partner, to)
+	} finally {
+		underWay.delete(partner)
+	}
+}
+
 /** Moves the one partner whose name goes with the file's (`partnerMove`). */
 async function movePartner(app: PairApp, file: { path: string; extension: string }, oldPath: string, say: (message: string) => void, onFail: OnFail): Promise<'moved' | 'taken' | 'failed' | 'none'> {
 	const move = partnerMove(file, oldPath)
 	const partner = move ? app.vault.getFileByPath(move.from) : null
-	if (!move || !partner || move.from === move.to) return 'none'
+	if (!move || !partner || move.from === move.to || underWay.has(partner)) return 'none'
 	if (app.vault.getAbstractFileByPath(move.to)) {
 		say(`“${partner.name}” stayed where it was: “${move.to}” is taken.`)
 		return 'taken'
 	}
 	try {
-		await app.fileManager.renameFile(partner, move.to)
+		await moved(app, partner, move.to)
 		return 'moved'
 	} catch (error) {
 		onFail(move.from, partner.name, error)
@@ -143,14 +162,14 @@ async function movePartner(app: PairApp, file: { path: string; extension: string
  */
 async function followParts(app: PairApp, file: { path: string }, oldPath: string, say: (message: string) => void, onFail: OnFail): Promise<void> {
 	for (const [key, part] of companionFiles(app.vault, oldPath)) {
-		if (key === mainPart) continue
+		if (key === mainPart || underWay.has(part)) continue
 		const to = partPath(file.path, key)
 		if (app.vault.getAbstractFileByPath(to)) {
 			say(`“${part.name}” stayed where it was: “${to}” is taken.`)
 			continue
 		}
 		try {
-			await app.fileManager.renameFile(part, to)
+			await moved(app, part, to)
 		} catch (error) {
 			onFail(part.path, part.name, error)
 		}

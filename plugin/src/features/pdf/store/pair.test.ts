@@ -79,6 +79,49 @@ test.each(['there by then', 'gone by then, with its folder'])('a PDF renamed aga
 	expect(said).toEqual([])
 })
 
+/** A vault as Obsidian's: files keep their object, every rename is an event that `followRename` hears, and moving one takes a while. */
+function livingVault(paths: string[]) {
+	const at = (path: string) => ({ path, name: path.split('/').pop()!, extension: path.split('.').pop()! })
+	const files = new Map(paths.map((path) => [path, at(path)]))
+	const said: string[] = []
+	let moves = 0
+	const rename = (from: string, to: string) => {
+		const file = files.get(from)
+		if (!file || files.has(to)) throw new Error(`${from} can’t go to ${to}`)
+		files.delete(from)
+		files.set(to, Object.assign(file, at(to)))
+		// (One that never ends is ended.)
+		if (moves++ < 30) void followRename(app, file, from, (m) => said.push(m))
+	}
+	const app = {
+		vault: { getFiles: () => [...files.values()], getFileByPath: (path: string) => files.get(path) ?? null, getAbstractFileByPath: (path: string) => files.get(path) ?? null },
+		fileManager: { renameFile: async (file: { path: string }, to: string) => (await Bun.sleep(10), rename(file.path, to)) }
+	} as never
+	return { rename, said, moves: () => moves, paths: () => [...files.keys()].sort() }
+}
+
+test('a PDF renamed and back at once stays there with its note, and nothing goes to and fro', async () => {
+	const { rename, said, moves, paths } = livingVault(['A/Paper.pdf', 'A/Paper.pdf.annotations.md'])
+	rename('A/Paper.pdf', 'B/Paper.pdf')
+	await Bun.sleep(3)
+	rename('B/Paper.pdf', 'A/Paper.pdf')
+	await Bun.sleep(150)
+	expect(paths()).toEqual(['A/Paper.pdf', 'A/Paper.pdf.annotations.md'])
+	expect(moves()).toBe(4)
+	expect(said).toEqual([])
+})
+
+test('a PDF renamed again between its notes’ moves: all are with it, and nobody is told of a failure', async () => {
+	const notes = ['.annotations.md', '.annotations 51-100.md', '.annotations 101-150.md']
+	const { rename, said, paths } = livingVault(['A/Paper.pdf', ...notes.map((end) => `A/Paper.pdf${end}`)])
+	rename('A/Paper.pdf', 'B/Paper.pdf')
+	await Bun.sleep(25)
+	rename('B/Paper.pdf', 'C/Paper.pdf')
+	await Bun.sleep(200)
+	expect(paths()).toEqual(['C/Paper.pdf', ...notes.map((end) => `C/Paper.pdf${end}`)].sort())
+	expect(said).toEqual([])
+})
+
 test('a partner whose new name is taken stays, and the person is told; a failed move is told too', async () => {
 	const taken = fakeApp(['New.pdf', 'Paper.pdf.annotations.md', 'New.pdf.annotations.md'])
 	const said: string[] = []
