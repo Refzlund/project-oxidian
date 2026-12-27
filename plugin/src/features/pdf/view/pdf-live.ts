@@ -234,6 +234,10 @@ export class PdfLive {
 		this.#store?.liveSent(text)
 	}
 
+	liveUnread(): boolean {
+		return this.#store?.liveUnread() ?? false
+	}
+
 	liveFailing(failing: boolean): void {
 		this.#store?.liveFailing(failing)
 		// (Someone who may only read has nothing to save.)
@@ -257,8 +261,8 @@ export class PdfLive {
 		const presence = this.#presence?.answered ? this.#presence : null
 		const companion = this.#companion
 		let link: LiveLink | null = null
-		// (A PDF with no annotations note bound has no properties to wait for.)
-		const propertiesWait = (): PropertiesWait => (this.#companion ? propertiesWaitOf(this.#companion) : null)
+		// (With no annotations note bound, only one that changed is waited for: it's let go of to be read, or isn't bound yet.)
+		const propertiesWait = (): PropertiesWait => (this.#companion ? propertiesWaitOf(this.#companion) : this.liveUnread() ? 'unread' : null)
 		if (presence) link = { changed: () => this.#companion?.changed(), awareness: presence.awareness, readOnly: companion ? companion.readOnly : presence.level === 'read', propertiesWait }
 		else if (companion) link = companion
 		// The store refuses changes too (the pop-up, the sidebar, the PDF's tools: not only the editor), while it

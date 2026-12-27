@@ -379,6 +379,73 @@ describe('a PDF companion note bound live', () => {
 			})
 		})
 
+		test('a note deleted while its change couldn’t be read, or was being read, isn’t waited for any more', async () => {
+			await quietly(async () => {
+				for (const during of [false, true]) {
+					const { a, b } = await pair()
+					const files = a.vault.app.vault
+					const read = files.read
+					let fail = () => {}
+					files.read = async () => new Promise((_, reject) => (fail = () => reject(new Error('put in by a test'))))
+					a.vault.put(notePath, a.vault.text(notePath)!.replace(/^---\n/, '---\ntag: one\n'))
+					await Bun.sleep(5)
+					if (!during) {
+						fail()
+						await Bun.sleep(5)
+					}
+					expect(a.store.liveUnread()).toBe(true)
+					a.vault.remove(notePath)
+					if (during) fail()
+					await Bun.sleep(5)
+					expect(a.store.liveUnread()).toBe(false)
+					files.read = read
+					await a.store.close(source)
+					await b.store.close(source)
+				}
+			})
+		})
+
+		test('the store says that the note’s file changed until it has read it, also where reading it fails: then until a save has met it', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair()
+				const files = a.vault.app.vault
+				const read = files.read
+				const elsewhere = (tag: string) => a.vault.put(notePath, a.vault.text(notePath)!.replace(/^---\n(tag: .*\n)?/, `---\ntag: ${tag}\n`))
+				expect(a.store.liveUnread()).toBe(false)
+				let release = () => {}
+				files.read = async (file) => (await new Promise<void>((done) => (release = done)), read(file))
+				elsewhere('one')
+				expect(a.store.liveUnread()).toBe(true)
+				await Bun.sleep(5)
+				expect(a.store.liveUnread()).toBe(true)
+				files.read = read
+				release()
+				await until(() => !a.store.liveUnread())
+				expect(a.store.liveText()).toStartWith('---\ntag: one\n')
+
+				// (Read after all, with nothing saved here.)
+				files.read = async () => Promise.reject(new Error('put in by a test'))
+				elsewhere('three')
+				await Bun.sleep(5)
+				expect(a.store.liveUnread()).toBe(true)
+				files.read = read
+				elsewhere('four')
+				await until(() => !a.store.liveUnread())
+				expect(a.store.liveText()).toStartWith('---\ntag: four\n')
+
+				files.read = async () => Promise.reject(new Error('put in by a test'))
+				elsewhere('two')
+				await Bun.sleep(5)
+				expect(a.store.liveUnread()).toBe(true)
+				a.store.add(stroke('hers1', 1))
+				await until(() => !a.store.liveUnread())
+				expect(a.store.liveText()).toStartWith('---\ntag: two\n')
+				files.read = read
+				await a.store.close(source)
+				await b.store.close(source)
+			})
+		})
+
 		test('a comment written while the view throws is kept, beside what the others changed meanwhile', async () => {
 			await quietly(async () => {
 				const { a, b } = await pair()

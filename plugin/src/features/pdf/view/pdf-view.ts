@@ -1360,7 +1360,7 @@ export class PdfEditor extends Component {
 }
 
 /** The PDF view: a pane showing one PDF after another in the editor (`PdfEditor`). */
-export class PdfView extends FileView implements FallbackView, LiveHost {
+export class PdfView extends FileView implements FallbackView, LiveHost, Required<Pick<LiveHost, 'liveUnread'>> {
 	releasedTo: string | null = null
 	navigation = true
 	#editor: PdfEditor
@@ -1482,6 +1482,10 @@ export class PdfView extends FileView implements FallbackView, LiveHost {
 
 	liveSent(text: string): void {
 		this.#editor.live.liveSent(text)
+	}
+
+	liveUnread(): boolean {
+		return this.#editor.live.liveUnread()
 	}
 
 	liveFailing(failing: boolean): void {

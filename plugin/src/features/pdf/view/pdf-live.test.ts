@@ -55,12 +55,14 @@ function fakePresence(level: 'read' | 'edit' = 'edit') {
 function fakeStore(done: string[]) {
 	const store = {
 		reader: false,
+		unread: false,
 		liveFile: () => 'Paper.pdf.annotations.md',
 		onLiveFile: () => () => {},
 		flush: async () => void done.push('flush'),
 		attachLive: (link: LiveLink | null, was?: LiveLink | null) => void done.push(link ? 'attach' : `detach:${was ? 'link' : 'none'}`),
 		setReader: (_who: object, reader: boolean) => void (store.reader = reader),
 		liveText: () => '',
+		liveUnread: () => store.unread,
 		liveIncoming: () => false,
 		liveSent: () => {}
 	}
@@ -136,9 +138,9 @@ describe('the link the editor gets', () => {
 		expect(session.live!.awareness).toBe(room.presence.awareness)
 	})
 
-	test('what is in hand waits for the annotations note’s properties while that is bound, and for nothing without one', async () => {
+	test('what is in hand waits for the annotations note’s properties while that is bound, and without one only while its file isn’t read', async () => {
 		const room = fakePresence()
-		const { live, session } = rig(room.presence)
+		const { live, session, store } = rig(room.presence)
 		await Bun.sleep(0)
 		room.answer()
 		expect(propertiesWaitOf(session.live!)).toBeNull()
@@ -152,6 +154,20 @@ describe('the link the editor gets', () => {
 		expect(propertiesWaitOf(session.live!)).toBe('unsent')
 		live.liveAttach(null)
 		expect(propertiesWaitOf(session.live!)).toBeNull()
+		// (Let go of because its file changed, or not bound yet as it does.)
+		store.unread = true
+		expect(propertiesWaitOf(session.live!)).toBe('unread')
+		store.unread = false
+		expect(propertiesWaitOf(session.live!)).toBeNull()
+	})
+
+	test('the annotations note’s file changed and isn’t read yet: said as the store says it', async () => {
+		const { live, store } = rig(null)
+		expect(live.liveUnread()).toBe(false)
+		store.unread = true
+		expect(live.liveUnread()).toBe(true)
+		await live.closed()
+		expect(live.liveUnread()).toBe(false)
 	})
 
 	test('read-only: the companion note’s level while bound, the PDF’s otherwise', async () => {

@@ -298,6 +298,9 @@ export class CompanionStore {
 	#saving = false
 	/** Taking another device's text in (`liveIncoming`): what changes meanwhile isn't sent back to it. */
 	#takingLive = false
+	/** How many changes of the main note's file are still to be looked at (`#diskChanged`), and whether one couldn't be taken in. */
+	#toRead = 0
+	#isUnread = false
 	/** Hear `liveFile` change (`onLiveFile`), and what they were last told. */
 	#liveFileListeners = new Set<() => void>()
 	#toldLiveFile: string | null = null
@@ -791,6 +794,11 @@ export class CompanionStore {
 		this.#recovering = failing
 	}
 
+	/** Whether the main note's file changed and isn't taken in yet (`LiveHost.liveUnread`). */
+	liveUnread(): boolean {
+		return this.#toRead > 0 || this.#isUnread
+	}
+
 	/** Whether the main note as written here holds changes the live document lacks. */
 	get unsent(): boolean {
 		return this.#agreedLive !== null && this.noteText !== this.#agreedLive
@@ -1059,7 +1067,11 @@ export class CompanionStore {
 
 	#diskChanged(file: TAbstractFile): void {
 		// (A change while the constructor is still reading, a download it asked for: `#load` reads the file after it.)
-		if (this.#keyOf(file) === null || this.#closed || !this.ready) return
+		const changed = this.#keyOf(file)
+		if (changed === null || this.#closed || !this.ready) return
+		const isMain = changed === mainPart
+		if (isMain) this.#toRead++
+		let isTaken = false
 		void this.ready.then(async () => {
 			const key = this.#keyOf(file)
 			if (key === null) return
@@ -1080,12 +1092,18 @@ export class CompanionStore {
 					this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion, agreed: companion })
 				}
 			} else this.#take(key, file as TFile, text)
+			if (key === mainPart) this.#isUnread = false
+			isTaken = true
 			this.#announceLiveFile()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
 			if (arrived && !this.#missing.size) await this.#checkVersion()
 		}).catch((error: unknown) => {
 			// (Not taken in: the next save finds it in the file, and merges it before it writes.)
+			// (Gone meanwhile, it isn't waited for.)
+			if (isMain && !isTaken && this.app.vault.getFileByPath(file.path) === file) this.#isUnread = true
 			console.error(`[Oxidian] PDFs: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
+		}).finally(() => {
+			if (isMain) this.#toRead--
 		})
 	}
 
@@ -1141,6 +1159,8 @@ export class CompanionStore {
 		this.#notes.delete(key)
 		this.#staleParts.delete(key)
 		this.exists = this.#notes.has(mainPart)
+		// (Nothing is left to be read of it.)
+		if (key === mainPart) this.#isUnread = false
 		this.#announceText()
 		// Its annotations went with it, but for what unsaved changes here touched: those are kept and saved (merged as
 		// any change elsewhere is). The header stays, so new annotations keep the page numbering and the PDF version.
@@ -1313,6 +1333,7 @@ export class CompanionStore {
 		})
 		if (stale || this.#notes.get(key) !== known) return replaced
 		if (theirs !== null) return theirs
+		if (key === mainPart) this.#isUnread = false
 		known.text = written
 		known.companion = note
 		this.#dropUnwritten(companion, note)
