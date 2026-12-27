@@ -252,6 +252,57 @@ test('whoever asks often, but not all the time, has each answer within a few sec
 	expect(Math.max(...waited)).toBeLessThanOrEqual(5)
 }, 60_000)
 
+test('a new question is answered within seconds, also while many others wait for files that are not there yet', async () => {
+	// Ten programs each wait for a file, and for the next one as soon as they give it up. Now and then somebody asks about a closed folder.
+	await fs.mkdir(join(vault, 'Closed'))
+	const put = async (id: string, content: unknown) => {
+		await ask(id, content)
+		// (The file's own time is the real one: the clock may not run away from it.)
+		const now = new Date(began + later)
+		await fs.utimes(join(folder(), `${id}.ask.json`), now, now)
+	}
+	const waited: number[] = []
+	for (let turn = 0; turn < 600; turn++) {
+		if (turn % 6 === 0) await put(`file${(turn / 6) % 10}`, { paths: [`Work/${turn}.md`] })
+		if (turn % 100 === 99) {
+			await put('folder', { paths: ['Closed/'], others: true })
+			waited.push(await untilDone('folder'))
+			await fs.rm(join(folder(), 'folder.ask.json'))
+		}
+		await tick()
+	}
+	expect(waited.filter((ms) => ms > 6000)).toEqual([])
+}, 120_000)
+
+for (const waits of [false, true])
+	test(`whoever asks about a closed folder all the time waits longer and longer${waits ? ', also while another program waits for a file' : ''}`, async () => {
+		await fs.mkdir(join(vault, 'Closed'))
+		const put = async (id: string, content: unknown) => {
+			await ask(id, content)
+			const now = new Date(began + later)
+			await fs.utimes(join(folder(), `${id}.ask.json`), now, now)
+		}
+		let answers = 0
+		let repeats = 0
+		at = () => (repeats++, { state: 'waiting' })
+		await put('folder', { paths: ['Closed/'], others: true })
+		for (let turn = 0; turn < 900; turn++) {
+			if (waits && turn % 5 === 0) await put(`file${(turn / 5) % 10}`, { paths: [`Work/${turn}.md`] })
+			if ((await answer('folder'))?.done) {
+				answers++
+				await fs.rm(join(folder(), 'folder.ask.json'))
+				await tick()
+				await put('folder', { paths: ['Closed/'], others: true })
+			}
+			await tick()
+		}
+		expect(answers).toBeGreaterThan(50)
+		// (By the test's clock that is 17 to 20 minutes: some 13 a minute for first answers, as many for what is asked again, and what goes free at first.)
+		expect(seen.length).toBeLessThan(330)
+		expect(seen.length + repeats).toBeLessThan(waits ? 600 : 330)
+		if (waits) expect(repeats).toBeGreaterThan(50)
+	}, 120_000)
+
 test('an answer that is not the last is renewed, also while a large file is being read', async () => {
 	await ask('q1', { paths: ['film.mp4'] })
 	await tick()

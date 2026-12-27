@@ -184,8 +184,13 @@ export class Asks {
 	private lastLook: Look | null = null
 	/** Whole looks: a program that puts one question after the other gets some 160 an hour... */
 	private readonly looks = new Pace(2_000, 2, 10_000, 20)
-	/** ...and requests to the server: some 750 an hour, where 100,000 requests a day are free. */
-	private readonly requests = new Pace(250, 20, 3_000, 120)
+	/**
+	 * ...and to the server: some 750 times an hour for the first answer to a question, and as often for all that is asked again. (Whether a folder is closed
+	 * takes four requests, so programs that ask all day long use most of the 100,000 that are free.)
+	 * → KEY: never one for both. Files that aren't there yet are asked about again and again, and a few programs that wait for some used up what there was: a
+	 *   new question, answered at once by itself, then waited for minutes.
+	 */
+	private readonly requests = { first: new Pace(250, 20, 3_000, 120), again: new Pace(250, 20, 3_000, 120) }
 	/** By path: when a file was last read for a question, and how long that took (`rests`). */
 	private readonly reads = new Map<string, { at: number; took: number }>()
 	/** Answers are written one after the other: never an older one over a newer. */
@@ -305,14 +310,16 @@ export class Asks {
 	private async answer(id: string, asked: Asked): Promise<void> {
 		const { now } = this.ports
 		const open = asked.last ? [] : asked.paths.filter((path) => !isLast(asked.files.get(path)!))
-		if (!asked.last && now() >= asked.next && !this.rests(open) && this.requests.mayGo(now())) {
+		// (Once for all of this answer: what comes out of it makes it one that is asked again, and what it took would count there.)
+		const pace = asked.tries || asked.look ? this.requests.again : this.requests.first
+		if (!asked.last && now() >= asked.next && !this.rests(open) && pace.mayGo(now())) {
 			const { look } = asked
-			const found = await this.find(open)
+			const found = await this.find(open, pace)
 			const lookedMeanwhile = asked.look !== look
 			const by = look ?? (await this.recentLook(found))
 			for (const [path, is] of found) asked.files.set(path, by || isSure(path, is) ? is : { state: 'waiting' })
 			asked.look ??= by
-			const next = await this.see(asked)
+			const next = await this.see(asked, pace)
 			if (next === 'look' && !lookedMeanwhile) asked.look = null
 			asked.looked ||= next === 'device'
 			asked.last = next === 'nothing'
@@ -366,7 +373,7 @@ export class Asks {
 	}
 
 	/** What the answers for some paths are now. */
-	private async find(paths: string[]): Promise<Map<string, FileAnswer>> {
+	private async find(paths: string[], pace: Pace): Promise<Map<string, FileAnswer>> {
 		const { disk, engine, now, starting } = this.ports
 		const files = new Map(paths.map((path): [string, FileAnswer] => [path, { state: 'refused', reason: 'bad-path' }]))
 		const inside = paths.filter((path) => isInside(path.replace(/\/$/, '')))
@@ -383,7 +390,7 @@ export class Asks {
 			else names.push(path)
 		}
 		if (!names.length) return files
-		this.requests.went(now())
+		pace.went(now())
 		for (const [path, found] of await sync.atServer(names, (path) => this.timed(path))) files.set(path, found)
 		return files
 	}
@@ -398,7 +405,7 @@ export class Asks {
 	 * @returns what the question waits for: `files`, those that haven't settled; `look`, one at everything; `device`, something here that is still to be
 	 *   sent, moved or decided; or `nothing`: this was the last word
 	 */
-	private async see(asked: Asked): Promise<'files' | 'look' | 'device' | 'nothing'> {
+	private async see(asked: Asked, pace: Pace): Promise<'files' | 'look' | 'device' | 'nothing'> {
 		const { paths, files, others, agents, look, sought } = asked
 		const { engine, now } = this.ports
 		const settled = [...files.values()].every(isLast)
@@ -417,7 +424,7 @@ export class Asks {
 		let isSaid = false
 		const seeEarly = async (some: string[]) => {
 			for (const path of some) sought.add(path)
-			const says = await sync.othersSee(await this.itself(some, files))
+			const says = await sync.othersSee(await this.itself(some, files, pace))
 			isSaid = paths.every((path) => says.get(path) === false || (says.get(path) === true && isSynced(path)))
 			if (isSaid) {
 				for (const path of paths) others!.set(path, says.get(path)!)
@@ -436,7 +443,7 @@ export class Asks {
 		if (!settled || !isRecent) {
 			// (Another look says no more while something waits here: first it's asked whether that is over.)
 			const early = settled ? (others && (asked.waits || asked.mayBeClosed) ? paths : []) : unseen().filter((path) => isSynced(path) && !sought.has(path))
-			const waits = early.length > 0 && this.requests.mayGo(now()) && (await seeEarly(early))
+			const waits = early.length > 0 && pace.mayGo(now()) && (await seeEarly(early))
 			if (!settled) return 'files'
 			if (isSaid && !agents) return 'nothing'
 			if (!isSaid && unseen().length) return asked.waits && waits ? 'device' : 'look'
@@ -444,7 +451,7 @@ export class Asks {
 
 		const isKnown = isRecent || isSaid
 		const rest = others ? paths.filter((path) => !fresh.has(path)) : []
-		const all = await this.itself(agents ? paths : rest, files)
+		const all = await this.itself(agents ? paths : rest, files, pace)
 		if (!all.length) {
 			// (None is the place it names any more.)
 			for (const path of rest) others!.set(path, 'unknown')
@@ -466,7 +473,7 @@ export class Asks {
 	}
 
 	/** Those of some paths that are the place they name, for the server to be asked about: that counts as a request. */
-	private async itself(paths: readonly string[], files: ReadonlyMap<string, FileAnswer>): Promise<AskedPath[]> {
+	private async itself(paths: readonly string[], files: ReadonlyMap<string, FileAnswer>, pace: Pace): Promise<AskedPath[]> {
 		const asked: AskedPath[] = []
 		for (const path of paths) {
 			const is = files.get(path)!
@@ -474,7 +481,7 @@ export class Asks {
 			// (Through a link it lies somewhere else in the vault too, or outside it, where others may see it.)
 			if (await this.ports.disk.isItself(path.replace(/\/$/, ''))) asked.push({ path, folder: is.state === 'folder' || path.endsWith('/') })
 		}
-		if (asked.length) this.requests.went(this.ports.now())
+		if (asked.length) pace.went(this.ports.now())
 		return asked
 	}
 
