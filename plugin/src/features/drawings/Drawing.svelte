@@ -1299,6 +1299,7 @@
 		if (!added.length) return
 		if (gesture) cancelGesture()
 		if (editing) finishEditing()
+		if (renaming) finishRename()
 		const made = added.map((el) => hostCreated(el))
 		commit([...elements, ...made])
 		if (options?.select) selected = new Set(made.map((el) => el.id))
@@ -1309,6 +1310,7 @@
 		if (!ids.length || readOnly) return
 		if (gesture) cancelGesture()
 		if (editing) finishEditing()
+		if (renaming) finishRename()
 		const changed = update(elements, new Set(ids), change)
 		commit(changed)
 		selected = new Set(changed.flatMap((el) => (selected.has(el.id) ? [el.id] : [])))

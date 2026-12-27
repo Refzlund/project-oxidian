@@ -811,6 +811,21 @@ describe('what somebody else changes while it is in hand here', () => {
 		editor.done()
 	})
 
+	test('a bend they put into the arrow of a box dragged here stays, let go or undone', async () => {
+		const bend = (editor: Awaited<ReturnType<typeof shared>>) => editor.changes('l', { points: [[0, 0, 0], [140, 90, 0], [280, 0, 0]] })
+		const after = await shared([box('a', 100), box('b', 400), arrow])
+		await drag(after, [120, 120], [160, 150])
+		await bend(after)
+		await after.undo()
+		expect((after.get('l') as { points: number[][] }).points).toHaveLength(3)
+		after.done()
+
+		const during = await shared([box('a', 100), box('b', 400), arrow])
+		await drag(during, [120, 120], [160, 150], () => bend(during))
+		expect((during.get('l') as { points: number[][] }).points).toHaveLength(3)
+		during.done()
+	})
+
 	/** A map of three ideas, sized as its device measures text. */
 	const mapOf = (measure: typeof estimateText) => {
 		let map: DrawingElement[] = [newRoot('root', { x: 500, y: 500 }, measure)]
@@ -1027,6 +1042,16 @@ describe('what somebody else changes while it is in hand here', () => {
 		await undo()
 		expect(ids()).toEqual(['b'])
 		done()
+	})
+
+	test('a frame’s name open as they delete the frame, and something put in from outside: the frame isn’t saved again', async () => {
+		const editor = await shared([box('f', 100, { type: 'frame', name: 'Old name' }), box('b', 500)])
+		await naming(editor)
+		await editor.deletes('f')
+		await editor.next()
+		expect(editor.ids()).toEqual(['b', 'next'])
+		expect(editor.target.querySelector('input.oxidian-drawing-rename')).toBeNull()
+		editor.done()
 	})
 
 	test.each([['left as it was', false], ['typed in', true]])('a frame’s name open, %s, as they rename it', async (_, typed) => {

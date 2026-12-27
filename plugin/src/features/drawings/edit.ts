@@ -65,14 +65,20 @@ export const copiedElements = (elements: readonly DrawingElement[], ids: Readonl
 
 /**
  * @description What a move snaps with: the boxes of the shapes moving, and those of the shapes standing still
- *   to line up with. Pins are neither (a pin carried in a frame, or one standing still, is no edge). Nor is a line on
- *   something that moves: it comes along, and a shape brought back to where it was would be drawn to its own arrow's end beside it.
+ *   to line up with. Pins are neither (a pin carried in a frame, or one standing still, is no edge). Nor is
+ *   the end of a line that is on something: a shape brought back to where it was would be drawn to its own arrow's end beside it. Of
+ *   a line on something that moves, only its bends and a loose end stand still.
  * @param ids - what's moving (`movingIds`)
  */
 export function moveSnapping(before: readonly DrawingElement[], ids: ReadonlySet<string>): { moving: DrawingElement[]; others: Rect[] } {
 	const shapes = canvasElements(before)
-	const comesAlong = (el: DrawingElement) => isPath(el) && [el.start, el.end].some((on) => on && ids.has(on.id))
-	return { moving: shapes.filter((el) => ids.has(el.id)), others: shapes.filter((el) => !ids.has(el.id) && !comesAlong(el)).map(boundsOf) }
+	const comesAlong = (on: { id: string } | undefined) => !!on && ids.has(on.id)
+	const still = (el: DrawingElement): Rect[] => {
+		if (!isPath(el) || !(comesAlong(el.start) || comesAlong(el.end))) return [boundsOf(el)]
+		const points = absolutePoints(el)
+		return points.slice(el.start ? 1 : 0, el.end ? -1 : undefined).map((p) => ({ ...p, w: 0, h: 0 }))
+	}
+	return { moving: shapes.filter((el) => ids.has(el.id)), others: shapes.flatMap((el) => (ids.has(el.id) ? [] : still(el))) }
 }
 
 /**
