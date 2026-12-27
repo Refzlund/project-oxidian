@@ -67,6 +67,7 @@ import { SyncProgressNotice, SyncStatusBar } from './status'
 import { heldNotice, mayGoOn, standOf, triedAgain, type Held, type SyncStand } from './stand'
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
+import { registerPrivateEmbeds } from './private-embeds/register'
 import { registerAgents, type AgentsFeature } from './agents/register'
 import { personColor } from '../../shared/person-color'
 import { offerSelfUpdates } from './self-update'
@@ -1554,6 +1555,7 @@ export function registerSync(plugin: OxidianPlugin): SyncController {
 	controller.onDemand = new OnDemand(plugin, controller)
 	controller.onDemand.register()
 	controller.sharing = registerSharing(plugin, controller)
+	registerPrivateEmbeds(plugin, controller)
 	controller.agents = registerAgents(plugin, controller)
 	plugin.register(() => void controller.stop())
 	return controller

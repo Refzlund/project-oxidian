@@ -8849,3 +8849,39 @@ button.oxidian-comments-card:hover {
 	border-radius: var(--radius-m);
 	box-shadow: var(--shadow-s);
 }
+
+/* "Embed is private or missing" (`sync/private-embeds`): an embed whose file isn't on this device. What Obsidian put
+   into it stays in the page, hidden; bare text of it too (`font-size: 0`). The label has the only frame, and a click does nothing. */
+.internal-embed.oxidian-embed-private {
+	padding: 0;
+	font-size: 0;
+	background: none;
+	border: none;
+	cursor: default;
+}
+
+.internal-embed.oxidian-embed-private > :not(.oxidian-embed-private-label) {
+	display: none;
+}
+
+.oxidian-embed-private-label {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-4-1);
+	padding: var(--size-2-1) var(--size-4-2);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	background: var(--background-secondary);
+	border: 1px dashed var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	cursor: default;
+}
+
+.oxidian-embed-private-label-icon {
+	display: inline-flex;
+}
+
+.oxidian-embed-private-label-icon svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
