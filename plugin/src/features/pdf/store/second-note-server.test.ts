@@ -293,7 +293,7 @@ describe('the answer to her first save got lost', () => {
 	test('with that save forgotten here, nothing is lost, and she is told of the two', async () => {
 		await lostAnswer(noteWith(typed('b1', 'H'), stroke('b2')), async () => {
 			const now = noteWith(typed('b1', 'Hello, this is what I meant'), stroke('b3'))
-			await basia.store.set(`sent:${note}`, { text: now, before: [] })
+			await basia.store.set(`sent:${note}`, { text: now, next: 1 })
 			basia.fs.put(note, now)
 		})
 		expect(basia.events.filter(({ type }) => type === 'conflict')).toHaveLength(1)
