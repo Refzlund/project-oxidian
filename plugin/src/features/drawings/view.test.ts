@@ -807,12 +807,27 @@ describe('two people in one drawing, live', () => {
 		expect(shapes(b).r1.text).toBe(shown)
 		const lost = shown === 'Mine' ? 'Hers' : 'Mine'
 		expect(notices.slice(from)).toEqual([`Oxidian: Two people changed one shape in “Sketch” at the same moment. The other is shown: ${shown}\nThis one isn’t: ${lost}`])
-		// The next change takes the other line out, and nothing more is said.
-		a.session.edit((els) => els.map((e) => ({ ...e, x: 5 })))
-		await Bun.sleep(80)
-		expect(a.ytext.toString()).not.toContain(lost)
-		expect(b.ytext.toString()).toBe(a.ytext.toString())
-		expect(notices.slice(from)).toHaveLength(1)
+		// The next change takes the other line out. Theirs says no more; the other one's, that they did.
+		for (const { person, told } of shown === 'Mine' ? [{ person: b, told: 1 }, { person: a, told: 1 }] : [{ person: a, told: 1 }, { person: b, told: 1 }]) {
+			person.session.edit((els) => els.map((e) => ({ ...e, x: e.x + 5 })))
+			await Bun.sleep(80)
+			expect(a.ytext.toString()).not.toContain(lost)
+			expect(b.ytext.toString()).toBe(a.ytext.toString())
+			expect(notices.slice(from)).toHaveLength(told)
+		}
+	})
+
+	test('a second drawing further down in the note, with the same shape in it, stays as it is', async () => {
+		const copy = drawingBlock({ version: 1, elements: [{ ...rect, x: 2 }] })
+		const { a, b, offline, online } = await pair(noteText([rect], `\nBefore\n\n${copy}\n`), 1)
+		for (let x = 1; x <= 5; x++) {
+			offline()
+			for (const [p, to] of [[a, x], [b, -x]] as const) p.session.edit((els) => els.map((e) => ({ ...e, x: to })))
+			await Bun.sleep(0)
+			online()
+			await Bun.sleep(5)
+			expect(a.ytext.toString().split('Before')[1].trim()).toBe(copy)
+		}
 	})
 
 	test("this person's own save coming back from the disk doesn't undo a change that arrived live meanwhile", async () => {

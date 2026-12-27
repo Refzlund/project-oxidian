@@ -2,7 +2,8 @@ import { onValuesArrived } from '../../shared/values-arrived'
 import { debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
-import { drawingProperty, findDrawingBlocks, otherVersions, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { drawingProperty, findDrawingBlocks, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { LostWords, type HiddenWords } from './lost-words'
 import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { recordOf } from '@oxidian/notes'
 import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
@@ -41,6 +42,19 @@ export { drawingViewType }
 export interface ViewModes {
 	/** Opens the leaf's note as Markdown, and remembers that for this leaf. */
 	openAsMarkdown(leaf: WorkspaceLeaf): void
+}
+
+/** The hidden words told of as a drawing was opened, by its path: opened again before they go, it says them no second time. */
+const toldAtOpening = new Set<string>()
+
+/** Those of `words` that weren't told of as the drawing at `path` was opened before. */
+function notToldYet(path: string | null, words: readonly HiddenWords[]): HiddenWords[] {
+	return words.filter(({ id, hidden }) => {
+		const name = JSON.stringify([path, id, hidden])
+		if (toldAtOpening.has(name)) return false
+		toldAtOpening.add(name)
+		return true
+	})
 }
 
 /**
@@ -82,8 +96,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#late = false
 	/** Its live binding threw, and nothing of it is sent until that works again (`liveFailing`). */
 	#recovering = false
-	/** Words that lost to others written at the same moment, and were told of (`#tellOfOthers`). */
-	#told = new Set<string>()
+	/** Words that lost to others written at the same moment, to tell of. */
+	readonly #lostWords = new LostWords()
 	/** The note's text as last read from or written to disk (the base for a real outside edit while bound live). */
 	#diskText = ''
 	/** What the file holds after a save, as far as this view knows, where that isn't just what was to be saved (`writeData`). */
@@ -224,7 +238,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#session.file = this.file?.path ?? null
 		this.#session.path = this.#session.file
 		this.#session.drawing = readDrawingNote(data).drawing
-		this.#tellOfOthers(this.#session.drawing)
+		this.#tellOfWords(notToldYet(this.#session.file, this.#lostWords.opened(this.#session.drawing)))
 		// (Once the note is known: its comments follow the path, `comment-host.ts`.)
 		this.#textChanged()
 		this.#computeValues()
@@ -336,20 +350,12 @@ export class DrawingView extends TextFileView implements LiveHost {
 		sheetNotice(copy === undefined ? lost : `${lost} ${copyOffer(true)}`, { copy })
 	}
 
-	/**
-	 * Two people wrote words in one shape at the same moment: the drawing shows one of the two, and the other goes with the next
-	 * change. Said once, with the words to copy, to whoever had them on the screen, and to whoever opens the drawing before they go.
-	 * @param had - the drawing as it was here till now; null as it is opened
-	 */
-	#tellOfOthers(drawing: ParsedDrawing, had: ParsedDrawing | null = null) {
-		for (const el of drawing.elements)
-			for (const { text: lost } of otherVersions(el)) {
-				if (!lost?.trim() || lost === el.text || this.#told.has(`${el.id} ${lost}`)) continue
-				if (had && had.elements.find((one) => one.id === el.id)?.text !== lost) continue
-				this.#told.add(`${el.id} ${lost}`)
-				const kept = el.text?.trim() ? `The other is shown: ${el.text}` : 'It is shown without words.'
-				sheetNotice(`Two people changed one shape in “${this.file?.basename ?? 'this drawing'}” at the same moment. ${kept}\nThis one isn’t: ${lost}`, { copy: lost })
-			}
+	/** Tells of words that lost to others written at the same moment, with them to copy (`lost-words.ts`). */
+	#tellOfWords(words: readonly HiddenWords[]) {
+		for (const { shown, hidden } of words) {
+			const kept = shown.trim() ? `The other is shown: ${shown}` : 'It is shown without words.'
+			sheetNotice(`Two people changed one shape in “${this.file?.basename ?? 'this drawing'}” at the same moment. ${kept}\nThis one isn’t: ${hidden}`, { copy: hidden })
+		}
 	}
 
 	/** Why comments can't be written into this note now, or null (`CommentHost.cannotWrite`). */
@@ -458,8 +464,10 @@ export class DrawingView extends TextFileView implements LiveHost {
 	/** Writes the drawing into the note's text, when it changed here. */
 	#writeData() {
 		if (!this.#unwritten) return
-		this.data = writeDrawingNote(this.data, this.#unwritten)
+		const drawing = this.#unwritten
+		this.data = writeDrawingNote(this.data, drawing)
 		this.#unwritten = null
+		this.#tellOfWords(this.#lostWords.changed(drawing))
 	}
 
 	// ── Bound live (LiveHost) ──
@@ -662,7 +670,6 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#takeIn(text: string) {
 		const ours = readDrawingNote(this.data).drawing
 		const theirs = readDrawingNote(text).drawing
-		this.#tellOfOthers(theirs, ours)
 		const same = (a: ParsedDrawing, b: ParsedDrawing) => serializeDrawing(a) === serializeDrawing(b)
 		let next = theirs
 		let data = text
@@ -678,6 +685,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		if (!same(next, ours)) this.#session.drawing = next
 		this.data = data
 		this.#onDisk = text
+		this.#tellOfWords(this.#lostWords.arrived(theirs, next))
 		if (this.#pending) this.requestSave()
 		this.#textChanged()
 		this.#computeValues()

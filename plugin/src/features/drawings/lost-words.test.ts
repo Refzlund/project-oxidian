@@ -1,0 +1,80 @@
+import { describe, expect, test } from 'bun:test'
+import { parseDrawing } from './format'
+import { LostWords } from './lost-words'
+
+/** A drawing whose block has a line for each of `lines`, all of the shape r1 but those that say another. */
+const drawing = (...lines: { text?: string; x?: number; id?: string }[]) => parseDrawing(lines.map((line) => JSON.stringify({ id: 'r1', type: 'rectangle', x: 0, y: 0, w: 10, h: 10, ...line })).join('\n'))
+const start = drawing({ text: 'Start' })
+const words = (told: { hidden: string }[]) => told.map(({ hidden }) => hidden)
+
+/** One person's drawing, opened at `start`, changed here to `mine` (or not at all). */
+function person(mine?: ReturnType<typeof drawing>) {
+	const lost = new LostWords()
+	expect(lost.opened(start)).toEqual([])
+	if (mine) expect(lost.changed(mine)).toEqual([])
+	/** Another version arrives, and is shown. */
+	const arrives = (theirs: ReturnType<typeof drawing>) => words(lost.arrived(theirs, theirs))
+	return { lost, arrives, changes: (to: ReturnType<typeof drawing>) => words(lost.changed(to)) }
+}
+
+describe('words that lost to others', () => {
+	const both = drawing({ text: 'Hers' }, { text: 'Mine' })
+
+	test('told at once to whoever wrote them, once', () => {
+		const { arrives, changes } = person(drawing({ text: 'Mine' }))
+		expect(arrives(both)).toEqual(['Mine'])
+		expect(arrives(drawing({ text: 'Hers' }, { text: 'Mine' }, { id: 'r2' }))).toEqual([])
+		expect(changes(drawing({ text: 'Hers', x: 5 }))).toEqual([])
+	})
+
+	test('told to whoever takes them out, if nobody was told here', () => {
+		const { arrives, changes } = person(drawing({ text: 'Hers' }))
+		expect(arrives(both)).toEqual([])
+		expect(changes(drawing({ text: 'Hers', x: 5 }))).toEqual(['Mine'])
+		expect(changes(drawing({ text: 'Hers', x: 6 }))).toEqual([])
+	})
+
+	test('a third person, whichever of the two came first', () => {
+		for (const first of ['Hers', 'Mine']) {
+			const { arrives, changes } = person()
+			expect(arrives(drawing({ text: first }))).toEqual([])
+			expect(arrives(both)).toEqual([])
+			expect(changes(drawing({ text: 'Hers', x: 5 }))).toEqual(['Mine'])
+		}
+		// (Seen here, and back to what was said before.)
+		const { arrives } = person()
+		arrives(drawing({ text: 'New' }))
+		expect(arrives(drawing({ text: 'Start', x: 5 }, { text: 'New' }))).toEqual(['New'])
+	})
+
+	test('a line that only moved the shape has no words that are lost', () => {
+		const after = drawing({ text: 'New' }, { text: 'Start', x: 5 })
+		for (const mine of [undefined, drawing({ text: 'New' }), drawing({ text: 'Start', x: 5 })]) {
+			const { arrives, changes } = person(mine)
+			expect(arrives(after)).toEqual([])
+			expect(changes(drawing({ text: 'New', x: 6 }))).toEqual([])
+		}
+		// Again and again, while another person writes on.
+		const { arrives, changes } = person()
+		for (let i = 1; i <= 4; i++) {
+			expect(changes(drawing({ text: i === 1 ? 'Start' : `Draft ${i - 1}`, x: i }))).toEqual([])
+			expect(arrives(drawing({ text: `Draft ${i}` }, { text: i === 1 ? 'Start' : `Draft ${i - 1}`, x: i }))).toEqual([])
+		}
+	})
+
+	test('the same words lost again are told again; others’ later words are no loss', () => {
+		const { lost, arrives } = person(drawing({ text: 'Mine' }))
+		expect(arrives(both)).toEqual(['Mine'])
+		arrives(drawing({ text: 'Hers' }))
+		lost.changed(drawing({ text: 'Mine' }))
+		expect(arrives(both)).toEqual(['Mine'])
+
+		const other = person(drawing({ text: 'Mine' }))
+		expect(other.arrives(drawing({ text: 'Later' }))).toEqual([])
+		expect(other.arrives(drawing({ text: 'Later', x: 5 }, { text: 'Later' }))).toEqual([])
+	})
+
+	test('opened, a drawing tells all it hides', () => {
+		expect(new LostWords().opened(drawing({ text: 'One' }, { text: 'Two' }, { text: ' ' }, { text: 'One', x: 5 }))).toEqual([{ id: 'r1', shown: 'One', hidden: 'Two' }])
+	})
+})
