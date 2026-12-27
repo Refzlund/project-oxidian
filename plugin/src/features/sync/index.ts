@@ -231,6 +231,10 @@ export class SyncController {
 		// Back on the network, or back in front (a phone unlocked, a laptop woken): reconnect and catch up now, rather
 		// than at the end of the socket's backoff (up to 30 s) or at the next rescan.
 		plugin.registerDomEvent(window, 'online', () => this.nudge())
+		// Obsidian closing: its own event where it says so, and the window's for a window that just goes.
+		// (Not a phone's app put away: that comes back, and its connection says the rest.)
+		plugin.registerEvent(app.workspace.on('quit', () => this.engine?.goingAway()))
+		plugin.registerDomEvent(window, 'pagehide', () => this.engine?.goingAway())
 		// (The main window's document: the app is in front when it is.)
 		const doc = window.document
 		plugin.registerDomEvent(doc, 'visibilitychange', () => {

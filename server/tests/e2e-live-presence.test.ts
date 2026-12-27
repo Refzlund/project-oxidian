@@ -49,6 +49,27 @@ describe("a PDF's presence", () => {
 		a.close();
 	});
 
+	test('someone whose app goes is gone for the others at once, in every file, and there again if it stayed', async () => {
+		const path = 'Papers/Plan.md';
+		laptop.fs.put(path, 'a plan\n');
+		await world.settle();
+		const [a, b] = [(await laptop.engine.openPresence('Papers/Paper.pdf'))!, (await basia.engine.openPresence('Papers/Paper.pdf'))!];
+		const [noteA, noteB] = [(await laptop.engine.openNote(path))!, (await basia.engine.openNote(path))!];
+		await until(() => a.answered && b.answered && !!noteA.answered && !!noteB.answered);
+		a.awareness.setLocalStateField('place', { kind: 'pdf', at: [1, 1, 1], selected: [] });
+		noteA.awareness.setLocalStateField('cursor', { at: 1 });
+		await until(() => sees(b, 'Arthur', (s) => !!s.place) && sees(noteB, 'Arthur', (s) => !!s.cursor));
+
+		noteA.text.insert(0, 'My last word. ');
+		laptop.engine.goingAway();
+		await until(() => !sees(b, 'Arthur', () => true) && !sees(noteB, 'Arthur', () => true), 1000);
+		expect(noteB.text.toString()).toStartWith('My last word. ');
+
+		a.awareness.setLocalStateField('place', { kind: 'pdf', at: [1, 2, 2], selected: [] });
+		await until(() => sees(b, 'Arthur', (s) => !!s.place));
+		for (const open of [a, b, noteA, noteB]) open.close();
+	});
+
 	test('the PDF still syncs as a file while its presence is open', async () => {
 		const a = (await laptop.engine.openPresence('Papers/Paper.pdf'))!;
 		const b = (await basia.engine.openPresence('Papers/Paper.pdf'))!;

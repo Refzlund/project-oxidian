@@ -966,6 +966,19 @@ export class NoteDocs {
 		for (const live of this.live.values()) live.awareness.setLocalStateField('user', presence);
 	}
 
+	/**
+	 * The app is going, with no time for anything but what is sent right now: every open file's last edits, and that this
+	 * person isn't in it any more. Nobody else tells the others: they would show the cursor until they stop hearing of it,
+	 * 30 seconds later.
+	 * → NOTE: said without changing anything here. If the app stays after all, the next move of the cursor shows it again.
+	 */
+	goingAway(): void {
+		for (const [fileId, { awareness, opened }] of this.live) {
+			this.sendNow(fileId);
+			if (opened) this.conn.send(encodeFrame({ type: FRAME.awareness, file: fileId, payload: encodeAwarenessUpdate(awareness, [awareness.clientID], new Map()) }));
+		}
+	}
+
 	isLive(fileId: string): boolean {
 		return !!this.live.get(fileId)?.opened;
 	}

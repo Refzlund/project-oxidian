@@ -91,6 +91,35 @@ test("a file's create event tells the engine its size as made; a change event do
 	})
 })
 
+test('Obsidian closing tells the engine, by its own event and by its window going; put away or in front again, it doesn’t', async () => {
+	const { plugin } = obsidianPlugin()
+	const heard = new Map<string, () => void>()
+	const on = (name: string, fn: () => void) => (heard.set(name, fn), {})
+	const registerDomEvent = (_: unknown, name: string, fn: () => void) => void heard.set(name, fn)
+	const world = globalThis as { document?: unknown }
+	// (Only where no other test file has put one there.)
+	const hadDocument = 'document' in globalThis
+	if (!hadDocument) world.document = { visibilityState: 'hidden' }
+	let gone = 0
+	const listens = { ...plugin, registerDomEvent, app: { ...plugin.app, workspace: { ...plugin.app.workspace, on } } }
+	try {
+		await listening(listens, () => ({ goingAway: () => void gone++, nudge() {} }), async () => {
+			heard.get('visibilitychange')!()
+			heard.get('online')!()
+			expect(gone).toBe(0)
+			heard.get('quit')!()
+			expect(gone).toBe(1)
+			heard.get('pagehide')!()
+			expect(gone).toBe(2)
+		})
+		// (Without sync there is nobody to tell.)
+		heard.get('quit')!()
+		expect(gone).toBe(2)
+	} finally {
+		if (!hadDocument) delete world.document
+	}
+})
+
 test('as a delete is told of, it’s known whether Obsidian does it or another program, or that nobody can say', async () => {
 	const { plugin, fire } = obsidianPlugin()
 	const told: [string, DeletedBy | null][] = []

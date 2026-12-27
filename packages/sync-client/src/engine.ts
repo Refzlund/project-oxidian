@@ -1456,6 +1456,14 @@ export class SyncEngine {
 		await this.ports.store.set(JOIN_CHOICES_FOR, this.ports.device.deviceId);
 	}
 
+	/**
+	 * The app is about to go: tells the others now that this person is in no file any more (`NoteDocs.goingAway`).
+	 * → NOTE: there is no time left to ask whose folder this is (`ownFolder`): nothing is read from it, and an engine that has left it says nothing.
+	 */
+	goingAway(): void {
+		if (this.started && !this.folderLeft) this.notes.goingAway();
+	}
+
 	async stop(): Promise<void> {
 		if (this.started && this.toldGone.size) this.queueTask(() => this.judgeGone({ last: true }));
 		this.started = false;
