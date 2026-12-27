@@ -120,6 +120,9 @@ export function parseDrawing(source: string): ParsedDrawing {
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
+/** (An element of a kind that has no points may have anything there: a newer version's, or a mistake.) */
+const isPointList = (value: unknown): value is number[][] => Array.isArray(value) && value.every((p) => Array.isArray(p) && p.every((n) => typeof n === 'number'));
+
 /** Rounds coordinates so files stay small and stable. The same object when they are already. */
 function tidy(el: DrawingElement): DrawingElement {
 	const given = el as unknown as Record<string, unknown>;
@@ -128,8 +131,8 @@ function tidy(el: DrawingElement): DrawingElement {
 		const value = given[key];
 		if (typeof value === 'number' && round(value) !== value) (out ??= { ...given })[key] = round(value);
 	}
-	if (Array.isArray(given.points)) {
-		const points = given.points as number[][];
+	if (isPointList(given.points)) {
+		const points = given.points;
 		if (points.some((p) => p.some((n) => round(n) !== n))) (out ??= { ...given }).points = points.map((p) => p.map(round));
 	}
 	if ((out ?? given).angle === 0) delete (out ??= { ...given }).angle;

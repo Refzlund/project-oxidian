@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { type HostStep, bringToFront, canvasElements, commentsFromClipboard, copiedElements, copies, copiesWithPins, drawnElements, eraseElements, frameNamed, withoutLocked, fromClipboard, moveSnapping, selectableIds, group, History, moveBy, movingIds, relocateHeld, remove, reroute, selectionFor, TextEditStep, toClipboard, ungroup, update, type AttachTargets } from './edit'
+import { asSaved } from '@oxidian/drawing/format'
 import { absolutePoints, attachableAt, targetShape, withTargetsBelow } from './geometry'
 import { mergeDrawings } from './merge'
 import type { BoxElement, CommentElement, Drawing, DrawingElement, PathElement } from './model'
@@ -27,6 +28,17 @@ describe('editing', () => {
 		const free = moveBy(els, new Set(['x']), 5, 5)[2] as PathElement
 		expect(free.start).toBeUndefined()
 		expect(free.end).toBeUndefined()
+	})
+
+	test('an arrow stays as it was saved until what it is on moves', () => {
+		// (Shapes at places finer than are written: worked out from the written ones, the arrow would be a hair beside.)
+		for (let n = 0; n < 200; n++) {
+			const at = 300 + n * 1.3337
+			const saved = asSaved(reroute([rect('a', n * 0.7171, 3.3333), rect('b', at, at / 3), arrow('x', 'a', 'b')]))
+			expect(reroute(saved)[2]).toBe(saved[2])
+			expect(asSaved(reroute(reroute(saved)))).toEqual(saved)
+			expect(moveBy(saved, new Set(['b']), 0, 1)[2]).not.toEqual(saved[2])
+		}
 	})
 
 	test('deleting a shape lets go of arrows attached to it', () => {

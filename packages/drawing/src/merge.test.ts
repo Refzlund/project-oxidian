@@ -109,6 +109,13 @@ describe("lines a device can't read", () => {
 	});
 });
 
+test('an element with something else than points where others have those is read as it is', () => {
+	for (const points of ['[1,2.345]', '[null]', '[[1,"a"]]', '{}']) {
+		const line = `{"id":"r","type":"rectangle","x":1,"y":2,"w":3,"h":4,"points":${points}}`;
+		expect(serializeDrawing(parseDrawing(line))).toBe(`{"version":1}\n${line}`);
+	}
+});
+
 describe('a stroke with finer numbers than are written', () => {
 	const fine = { id: 's1', type: 'stroke', x: 10.1234, y: 20.4567, w: 30.7071, h: 5.0001, points: [[0, 0, 0.537], [30.7071, 5.0001, 0.612]], size: 4 } as unknown as DrawingElement;
 	/** In a file as another program wrote it. */

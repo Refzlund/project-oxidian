@@ -143,7 +143,21 @@ export function reroute(elements: readonly DrawingElement[], targets?: AttachTar
 		})
 		if (!moved) break
 	}
-	return out
+	return out.map((el, i) => (isPath(el) && isWhereItWas(el, elements[i] as PathElement) ? elements[i] : el))
+}
+
+/**
+ * How far an attached arrow may be from where it is routed to before it is put there (drawing units). A saved drawing's coordinates are
+ * rounded, the shapes' too, so an arrow worked out anew from them comes out a little beside itself: a change that nobody made, and that
+ * would bring the arrow back where somebody else had just deleted it.
+ */
+const routeTolerance = 0.1
+
+/** Whether an arrow routed anew has its ends on the same things, and its points where they were (`routeTolerance`). */
+function isWhereItWas(now: PathElement, was: PathElement): boolean {
+	if (now === was) return true
+	if (now.start !== was.start || now.end !== was.end || now.points.length !== was.points.length) return false
+	return now.points.every(([x, y], i) => Math.abs(now.x + x - was.x - was.points[i][0]) <= routeTolerance && Math.abs(now.y + y - was.y - was.points[i][1]) <= routeTolerance)
 }
 
 /**
