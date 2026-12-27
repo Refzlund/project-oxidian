@@ -66,6 +66,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 mod tree_control;
 
 use crate::failure::{Failure, Result};
+use crate::fault_report::drawing;
 use crate::folder_tree::FolderTree;
 use crate::paint::{Canvas, Palette, Rect, Rgb, blend};
 use crate::join_choices::{Answers, QUIET_DAYS_DEFAULT, Questions};
@@ -297,7 +298,7 @@ pub fn run(work: impl FnOnce(&dyn Ui) -> i32 + Send + 'static) -> i32 {
 
     let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), closing: AtomicBool::new(false) };
     std::thread::spawn(move || {
-        // A panic has already been shown by the panic hook (and ends a release build at once).
+        // A panic has already been told (fault_report.rs), and ends a release build at once.
         let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&shell))).unwrap_or(1);
         shell.post(Update::Finished(code));
     });
@@ -1414,9 +1415,9 @@ unsafe fn blit(dc: HDC, canvas: &Canvas, x: i32, y: i32) {
         ..unsafe { std::mem::zeroed() }
     };
     // SAFETY: the canvas holds width × height 32-bit pixels, as `info` says.
-    unsafe {
+    drawing(|| unsafe {
         SetDIBitsToDevice(dc, x, y, canvas.width as u32, canvas.height as u32, 0, 0, 0, canvas.height as u32, canvas.pixels.as_ptr() as *const _, &info, DIB_RGB_COLORS);
-    }
+    });
 }
 
 /**
@@ -1430,7 +1431,7 @@ unsafe fn blit(dc: HDC, canvas: &Canvas, x: i32, y: i32) {
  * # Safety
  * `dc` is a device context that may be drawn into, with the font to use selected.
  */
-unsafe fn draw_text(dc: HDC, text: &[u16], rect: &mut RECT, flags: u32) {
+pub(crate) unsafe fn draw_text(dc: HDC, text: &[u16], rect: &mut RECT, flags: u32) {
     if text.is_empty() {
         if flags & DT_CALCRECT != 0 {
             (rect.right, rect.bottom) = (rect.left, rect.top);
@@ -1438,7 +1439,7 @@ unsafe fn draw_text(dc: HDC, text: &[u16], rect: &mut RECT, flags: u32) {
         return;
     }
     // SAFETY: the text has at least one letter and is as long as said; without DT_MODIFYSTRING it is only read.
-    unsafe { DrawTextW(dc, text.as_ptr(), text.len() as i32, rect, flags) };
+    drawing(|| unsafe { DrawTextW(dc, text.as_ptr(), text.len() as i32, rect, flags) });
 }
 
 /** What the shapes are drawn with: the colours and scale, the animations' clock, and the moment's state. */

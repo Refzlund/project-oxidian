@@ -622,8 +622,8 @@ fn unattended_answers(questions: &Questions, var: impl Fn(&str) -> Option<String
 }
 
 /**
- * @description The last resort for a panic (a bug): a plain Windows message box, which needs no window of
- *   ours to be working. Unattended, it goes to stderr.
+ * @description The last resort for a fault in setup (fault_report.rs): a plain Windows message box, which needs no
+ *   window of ours to be working. Unattended, it goes to stderr.
  */
 pub fn fatal(text: &str, unattended: bool) {
     if unattended {

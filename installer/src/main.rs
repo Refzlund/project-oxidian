@@ -31,6 +31,7 @@
 
 mod device_keys;
 mod failure;
+mod fault_report;
 mod folder_tree;
 mod http;
 mod join;
@@ -78,7 +79,9 @@ fn main() {
     }
 
     let unattended = places::unattended();
-    std::panic::set_hook(Box::new(move |info| ui::fatal(&format!("Setup stopped unexpectedly. Please tell the person who sent you the link.\n\nDetails: {info}"), unattended)));
+    // RECOVER: without a place for the report the fault is still told; what is wrong with the places, `setup` says.
+    let notes = Places::from_env().ok().map(|places| journal::folder(&places.local_appdata));
+    fault_report::install(unattended, notes);
 
     #[cfg(feature = "screenshots")]
     if let Some(code) = shots::run_from_args() {
