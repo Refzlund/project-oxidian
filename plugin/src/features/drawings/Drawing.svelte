@@ -2798,6 +2798,13 @@
 	// ── Text ───────────────────────────────────────────────────────────────────
 
 	let newTextId: string | null = null
+	/** The text being edited as it was when it was opened: left as that, somebody else's words for it stay. */
+	let openedText = ''
+	/** A text's words as they're kept: one left with none but its rules, as a table emptied by hand, is empty, its rules gone with it. */
+	const wordsKept = (typed: string) => {
+		const text = typed.replace(/\s+$/, '')
+		return hasWords(text) ? text : ''
+	}
 
 	/**
 	 * Starts editing an element's text. `clicked` is where it was clicked (or double-clicked) to edit it, in
@@ -2815,7 +2822,7 @@
 		textStep.begin(id, isNew ? null : elements)
 		newTextId = isNew ? id : null
 		editing = id
-		editText = el.text ?? ''
+		editText = openedText = el.text ?? ''
 		selected = new Set([id])
 		tool = 'select'
 	}
@@ -2853,17 +2860,18 @@
 		const id = editing
 		if (!id) return
 		editing = null
+		// (Left as it was opened: its words are those it has by now, in the size it has.)
+		const left = wordsKept(editText) === wordsKept(openedText)
+		if (left) typedSize = null
 		// (A text sized to its text takes the size it was typed at.)
 		if (typedSize?.id === id) elements = elements.map((x) => (x.id === id ? withTypedSize(x) : x))
 		typedSize = null
-		// (A text left with no words but its rules, as a table emptied by hand, is empty: its rules go with it.)
-		const typed = editText.replace(/\s+$/, '')
-		const text = hasWords(typed) ? typed : ''
 		const el = elements.find((x) => x.id === id)
 		if (!el) {
 			textStep.end(id, 'same')
 			return
 		}
+		const text = wordsKept(left ? (el.text ?? '') : editText)
 		const typedEmbed = embedFromText(el, text)
 		const emptied = el.type === 'text' && !text.trim()
 		// (An existing text left as it was: no undo step, nothing to save. One that becomes an embed changed.)
@@ -3961,11 +3969,13 @@
 
 	let renaming: string | null = $state(null)
 	let renameText = $state('')
+	/** The frame's name as it was when it was opened: left as that, it stays what it is by now. */
+	let openedName = ''
 	function renameFrame(id: string) {
 		const el = elements.find((x) => x.id === id)
 		if (!el) return
 		renaming = id
-		renameText = typeof el.name === 'string' ? el.name : ''
+		renameText = openedName = typeof el.name === 'string' ? el.name : ''
 	}
 	/**
 	 * The name's field takes the focus as it opens, its text selected.
@@ -3979,7 +3989,7 @@
 	function finishRename() {
 		const id = renaming
 		renaming = null
-		if (!id) return
+		if (!id || renameText === openedName) return
 		const typed = renameText.trim()
 		const name = typed.replace(new RegExp(unsafeFrameName.source, 'g'), '').trim()
 		if (name !== typed) {

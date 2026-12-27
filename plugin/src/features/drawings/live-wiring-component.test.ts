@@ -110,6 +110,27 @@ const pointer = (type: string, x: number, y: number) =>
 /** Lets Svelte run its effects (and their cleanups) after an event. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
+/** Makes a session's drawing one the editor follows when it is set, as it does a real session's. */
+async function followedDrawing() {
+	const { createSubscriber } = await import(browserPath('svelte/reactivity', import.meta.dir))
+	return (session: DrawingSession) => {
+		let drawing = session.drawing
+		let changed = () => {}
+		const read = createSubscriber((update: () => void) => void (changed = update)) as () => void
+		Object.defineProperty(session, 'drawing', { get: () => (read(), drawing), set: (next: ParsedDrawing) => ((drawing = next), changed()) })
+	}
+}
+
+/** Presses a key in the editor, or in `on`. */
+const pressKey = (on: Element, key: string) =>
+	void on.dispatchEvent(new (window as unknown as { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+
+/** Puts text in a field, as typing does. */
+function typeIn(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+	field.value = value
+	field.dispatchEvent(new (window as unknown as { Event: typeof Event }).Event('input', { bubbles: true }))
+}
+
 /** The drafts sent while something was in hand (`held`), of the gesture `g`. */
 const heldOf = (sent: readonly (Draft | null)[], g: string) => sent.filter((d) => d?.state === 'held' && (d.body as { g?: string } | null)?.g === g)
 
@@ -223,7 +244,7 @@ describe('a PDF’s pages under the editor', () => {
 
 	/** The editor on a PDF of two pages with a stroke on the second, where a stroke is drawn. */
 	async function drawnOnPage2() {
-		const { createSubscriber } = await import(browserPath('svelte/reactivity', import.meta.dir))
+		const follow = await followedDrawing()
 		let companion: Companion = { ...emptyCompanion(), annotations: [ink('there', 2, 700)] }
 		const opened = {
 			file: { path: 'Paper.pdf' },
@@ -241,11 +262,7 @@ describe('a PDF’s pages under the editor', () => {
 			}
 		} as unknown as OpenedPdf
 		const editor = mounted([], { ownCoordinates: true, created: (el: DrawingElement) => bridge.created(opened, el) }, (session) => {
-			// (The editor follows its drawing, as it does a real session's.)
-			let drawing = session.drawing
-			let changed = () => {}
-			const read = createSubscriber((update: () => void) => void (changed = update)) as () => void
-			Object.defineProperty(session, 'drawing', { get: () => (read(), drawing), set: (next: ParsedDrawing) => ((drawing = next), changed()) })
+			follow(session)
 			session.onChange = (next) => bridge.changed(opened, next)
 		})
 		const layout: ReturnType<EditorBridgeHost['layoutOptions']> = { rotation: 0, mode: 'column', roomToWrite: 0 }
@@ -493,6 +510,119 @@ describe('a PDF’s pages under the editor', () => {
 		expect(ids()).toHaveLength(1)
 		await undo()
 		expect(ids()).toEqual([])
+		done()
+	})
+})
+
+describe('what somebody else changes while it is in hand here', () => {
+	const box = (id: string, x: number, extra: object = {}) => ({ id, type: 'rectangle', x, y: 100, w: 100, h: 60, ...extra }) as unknown as DrawingElement
+	const words = (id: string, extra: object = {}) => ({ id, type: 'text', x: 100, y: 100, w: 100, h: 30, text: 'Old words', fontSize: 20, ...extra }) as unknown as DrawingElement
+	const line = (id: string) => ({ id, type: 'line', x: 100, y: 100, w: 200, h: 0, points: [[0, 0], [200, 0]] }) as unknown as DrawingElement
+
+	/** The editor on a drawing somebody else changes too, with no grid. */
+	async function shared(elements: DrawingElement[]) {
+		const follow = await followedDrawing()
+		const editor = mounted(elements, {}, (session) => {
+			follow(session)
+			const { onChange } = session
+			session.onChange = (next) => {
+				onChange(next)
+				session.drawing = next
+			}
+			session.options.grid = false
+		})
+		const { session, target, canvas } = editor
+		await settle()
+		const drawn = () => session.drawing!.elements
+		const change = async (next: DrawingElement[]) => {
+			session.drawing = { ...session.drawing!, elements: next }
+			await settle()
+		}
+		return {
+			...editor,
+			ids: () => drawn().map((el) => el.id),
+			get: (id: string) => drawn().find((el) => el.id === id),
+			press: (type: string, x: number, y: number, on: Element = canvas) => void on.dispatchEvent(pointer(type, x, y)),
+			/** Somebody else changes some of an element, deletes it, or adds one. */
+			changes: (id: string, fields: object) => change(drawn().map((el) => (el.id === id ? ({ ...el, ...fields } as DrawingElement) : el))),
+			deletes: (id: string) => change(drawn().filter((el) => el.id !== id)),
+			adds: (el: DrawingElement) => change([...drawn(), el]),
+			/** This person does something else, which saves all the editor holds. */
+			next: async () => {
+				session.insert!([box('next', 900)])
+				await settle()
+			},
+			undo: async () => {
+				session.handleShortcut!('z', false)
+				await settle()
+			},
+			/** Selects an element and opens its text. */
+			open: async (id: string) => {
+				session.setTool!('select')
+				session.select!([id])
+				await settle()
+				pressKey(target.querySelector('.oxidian-drawing-editor')!, 'Enter')
+				await settle()
+				return target.querySelector<HTMLTextAreaElement>('textarea.oxidian-drawing-textarea')!
+			}
+		}
+	}
+
+	test.each([['a text', words('t')], ['a label', box('t', 100, { text: 'Old words' })]])('%s open and left as it was: their words stay, and there is nothing to save or undo', async (_, el) => {
+		const { open, changes, saved, get, next, undo, ids, done } = await shared([el])
+		const field = await open('t')
+		await changes('t', { text: 'Their words' })
+		pressKey(field, 'Escape')
+		await settle()
+		expect(saved).toHaveLength(0)
+		await next()
+		expect(get('t')!.text).toBe('Their words')
+		// (One step back takes back `next`, and there is none before it.)
+		await undo()
+		await undo()
+		expect(ids()).toEqual(['t'])
+		expect(get('t')!.text).toBe('Their words')
+		done()
+	})
+
+	test('a text open and typed in: what was typed stands, and undo gives their words', async () => {
+		const { open, changes, get, undo, done } = await shared([words('t')])
+		const field = await open('t')
+		typeIn(field, 'My words')
+		await changes('t', { text: 'Their words' })
+		pressKey(field, 'Escape')
+		await settle()
+		expect(get('t')!.text).toBe('My words')
+		await undo()
+		expect(get('t')!.text).toBe('Their words')
+		done()
+	})
+
+	test.each([['left as it was', false], ['typed in', true]])('a text open as it is deleted and put back somewhere else, %s: it is where they put it', async (_, typed) => {
+		const { open, deletes, adds, next, get, done } = await shared([words('t')])
+		const field = await open('t')
+		if (typed) typeIn(field, 'My words')
+		await deletes('t')
+		await adds(words('t', { x: 400 }))
+		pressKey(field, 'Escape')
+		await settle()
+		await next()
+		expect(get('t')).toMatchObject({ x: 400, text: typed ? 'My words' : 'Old words' })
+		done()
+	})
+
+	test.each([['left as it was', false], ['typed in', true]])('a frame’s name open, %s, as they rename it', async (_, typed) => {
+		const { target, canvas, changes, saved, get, done } = await shared([box('f', 100, { type: 'frame', name: 'Old name' })])
+		canvas.dispatchEvent(new (window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent('dblclick', { clientX: 100, clientY: 130, bubbles: true }))
+		await settle()
+		const field = target.querySelector<HTMLInputElement>('input.oxidian-drawing-rename')!
+		expect(field.value).toBe('Old name')
+		if (typed) typeIn(field, 'My name')
+		await changes('f', { name: 'Their name' })
+		pressKey(field, 'Enter')
+		await settle()
+		expect(get('f')!.name).toBe(typed ? 'My name' : 'Their name')
+		expect(saved).toHaveLength(typed ? 1 : 0)
 		done()
 	})
 })

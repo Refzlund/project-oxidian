@@ -158,8 +158,8 @@ export function rebased(list: readonly DrawingElement[], change: RemoteChange, o
 		if (pinned.has(id) || !change.touched.has(id)) return o
 		const b = change.saved.get(id)
 		const t = change.incoming.get(id)
-		// Added over there (the same id added here too: this side's).
-		if (!b) return o ?? t ?? null
+		// Added over there (the same id added here too: this side's; a text being typed in that they deleted before: put back as theirs).
+		if (!b) return (kept.has(id) ? t : null) ?? o ?? t ?? null
 		// Deleted over there: gone, unless changed here or kept.
 		if (!t) return o && (kept.has(id) || !same(o, b)) ? o : null
 		// Changed over there and deleted here: the change wins, as in sync's merge.
