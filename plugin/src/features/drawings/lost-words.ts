@@ -1,4 +1,4 @@
-import { otherVersions, type ParsedDrawing } from './format'
+import { hasWords, otherVersions, type ParsedDrawing } from './format'
 import type { DrawingElement } from './model'
 
 /*
@@ -21,10 +21,10 @@ export interface HiddenWords {
 	hidden: string
 }
 
-/** Every line's words in `drawing` that its shape doesn't show. */
+/** Every line's words in `drawing` that its shape doesn't show. (Another program can have written anything as a shape's text.) */
 function hiddenIn(drawing: ParsedDrawing): HiddenWords[] {
 	return drawing.elements.flatMap((el) =>
-		otherVersions(el).flatMap(({ text = '' }) => (text.trim() && text !== el.text ? [{ id: el.id, shown: el.text ?? '', hidden: text }] : []))
+		otherVersions(el).flatMap(({ text }) => (hasWords(text) && text !== el.text ? [{ id: el.id, shown: hasWords(el.text) ? el.text : '', hidden: text }] : []))
 	)
 }
 

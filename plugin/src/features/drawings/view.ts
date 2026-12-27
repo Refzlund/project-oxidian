@@ -44,15 +44,16 @@ export interface ViewModes {
 	openAsMarkdown(leaf: WorkspaceLeaf): void
 }
 
-/** The hidden words told of as a drawing was opened, by its path: opened again before they go, it says them no second time. */
-const toldAtOpening = new Set<string>()
+/** The hidden words told of, by the drawing's path: opened again before they go, it says them no second time. */
+const toldBefore = new Set<string>()
+const toldName = (path: string | null, { id, hidden }: HiddenWords) => JSON.stringify([path, id, hidden])
 
-/** Those of `words` that weren't told of as the drawing at `path` was opened before. */
+/** Those of `words` that weren't told of in the drawing at `path` before. */
 function notToldYet(path: string | null, words: readonly HiddenWords[]): HiddenWords[] {
-	return words.filter(({ id, hidden }) => {
-		const name = JSON.stringify([path, id, hidden])
-		if (toldAtOpening.has(name)) return false
-		toldAtOpening.add(name)
+	return words.filter((one) => {
+		const name = toldName(path, one)
+		if (toldBefore.has(name)) return false
+		toldBefore.add(name)
 		return true
 	})
 }
@@ -688,6 +689,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#onDisk = text
 		// (Written over it: a shape changed here takes the words along that others left in it.)
 		const told = this.#lostWords.arrived(theirs, next)
+		for (const one of told) toldBefore.add(toldName(this.#session.file, one))
 		this.#tellOfWords([...told, ...(data === text ? [] : this.#lostWords.wrote(() => readDrawingNote(data).drawing))])
 		if (this.#pending) this.requestSave()
 		this.#textChanged()

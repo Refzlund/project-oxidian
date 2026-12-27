@@ -821,6 +821,22 @@ describe('two people in one drawing, live', () => {
 		}
 	})
 
+	test('words told of as they lost are told no second time when the drawing is opened again', async () => {
+		const { vault, view, session } = await openView({ Again: noteText([{ ...rect, text: 'Start' }]), Other: noteText([rect]) }, 'Again')
+		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		const from = notices.length
+		session.edit((els) => els.map((e) => ({ ...e, text: 'Mine' })))
+		view.liveSent(view.liveText())
+		const both = noteText([{ ...rect, text: 'Hers' }, { ...rect, text: 'Mine' }])
+		view.liveIncoming(both)
+		expect(notices.slice(from).join()).toContain('This one isn’t: Mine')
+		await view.loadFile(vault.file('Other'))
+		vault.outside('Again', both)
+		await view.loadFile(vault.file('Again'))
+		expect(view.liveText()).toBe(both)
+		expect(notices.slice(from)).toHaveLength(1)
+	})
+
 	test('words that go with a change made here before they arrived are told too, and none of another drawing’s', async () => {
 		const { vault, view, session } = await openView({ Sketch: noteText([{ ...rect, text: 'Start' }, pin]), Other: noteText([rect]) }, 'Sketch')
 		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })

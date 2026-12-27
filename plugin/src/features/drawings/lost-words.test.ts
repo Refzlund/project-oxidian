@@ -32,6 +32,12 @@ describe('words that lost to others', () => {
 		expect(changes(drawing({ text: 'Hers', x: 5 }))).toEqual([])
 	})
 
+	test('what another program wrote as words, and isn’t any, is told to nobody', () => {
+		const odd = [null, 5, {}, '', undefined].map((text) => ({ text }) as { text?: string })
+		expect(words(new LostWords().opened(drawing({ text: 'Hers' }, ...odd)))).toEqual([])
+		expect(new LostWords().opened(drawing(odd[0], { text: 'Mine' }))).toEqual([{ id: 'r1', shown: '', hidden: 'Mine' }])
+	})
+
 	test('told to whoever takes them out, if nobody was told here', () => {
 		const { arrives, changes } = person(drawing({ text: 'Hers' }))
 		expect(arrives(both)).toEqual([])
