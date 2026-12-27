@@ -1333,7 +1333,7 @@ export class Sharing implements EmbedAccessHost {
 	private tellPerson(person: string, row: FileRow, has: boolean, was = row.path): void {
 		if (has) this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, person);
 		else this.files.log(row.file_id, 'hidden', was, null, person);
-		this.files.touchClashes(row.file_id, [row.path_key], person);
+		this.files.touchClashes(row.file_id, was, person);
 		if (!this.isNote(row)) this.embedAccess.seen(person, row, has);
 		if (!has) this.agentMade.closes(() => [row.file_id]);
 	}

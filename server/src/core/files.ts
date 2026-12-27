@@ -285,7 +285,9 @@ export class Files {
 		this.hold = hold;
 		this.device = device;
 		this.ownerCloses = null;
-		this.sawFirst = ops.length > 1 ? new Map(ops.flatMap((op) => (op.op === 'delete' ? [[op.fileId, this.seenByAccesses(getFile(this.sql, op.fileId))] as const] : []))) : null;
+		const deletes = ops.length > 1 ? ops.flatMap((op) => (op.op === 'delete' ? [op.fileId] : [])) : [];
+		const accesses = deletes.length ? this.agents.notEnded() : [];
+		this.sawFirst = accesses.length ? new Map(deletes.map((fileId) => [fileId, this.seenByAccesses(getFile(this.sql, fileId), accesses)])) : null;
 		return ops.map((op, i) => {
 			try {
 				return this.sql.tx(() => this.apply(reader, op, notes, facts[i] ?? null));
@@ -385,9 +387,8 @@ export class Files {
 	}
 
 	/** The accesses that see a file, as `delete` keeps them in the log. */
-	private seenByAccesses(row: FileRow | null): string[] {
-		const all = row && !row.deleted ? this.agents.notEnded() : [];
-		if (!all.length) return [];
+	private seenByAccesses(row: FileRow | null, all = this.agents.notEnded()): string[] {
+		if (!all.length || !row || row.deleted) return [];
 		return this.sharing.agentMade.asking(() => all.filter((reader) => this.sharing.level(reader, row!) !== 'hidden').map((reader) => reader.agent.agentId));
 	}
 
@@ -664,11 +665,15 @@ export class Files {
 	/**
 	 * Files sharing a path with this one may now show elsewhere for `person` (this one became visible or hidden to
 	 * them): each gets a log entry for that person only, so their devices fetch where they now see it.
+	 * @param at - where it is, or was for them
 	 */
-	touchClashes(fileId: string, keys: string[], person: string): void {
+	touchClashes(fileId: string, at: string, person: string): void {
 		const row = getFile(this.sql, fileId);
-		const all = row ? [...keys, ...this.clashKeys(row.path, row.scope, row.owner)] : keys;
-		for (const key of new Set(all)) {
+		if (!row) return;
+		const reader = this.sharing.people.readerFor(person);
+		// (Where it is now only for who sees it there.)
+		const paths = reader && this.sharing.level(reader, row) !== 'hidden' ? [at, row.path] : [at];
+		for (const key of new Set(paths.flatMap((path) => this.clashKeys(path, row.scope, row.owner)))) {
 			for (const other of this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0 AND file_id != ?', key, fileId)) {
 				this.log(other.file_id, 'rename', other.path, other.path, person);
 			}
@@ -690,8 +695,8 @@ export class Files {
 			.map((r) => r.person);
 	}
 
-	private tellWitnesses(fileId: string, key: string, people: string[]): void {
-		for (const person of people) this.touchClashes(fileId, [key], person);
+	private tellWitnesses(fileId: string, at: string, people: string[]): void {
+		for (const person of people) this.touchClashes(fileId, at, person);
 	}
 
 	private editable(reader: Reader, fileId: string, base: number): FileRow {
@@ -790,7 +795,7 @@ export class Files {
 		);
 		const stored = getFile(this.sql, fileId)!;
 		this.log(fileId, 'put', stored.path);
-		if (!op.fileId) this.tellWitnesses(fileId, stored.path_key, this.clashWitnesses(stored, stored.path_key));
+		if (!op.fileId) this.tellWitnesses(fileId, stored.path, this.clashWitnesses(stored, stored.path_key));
 		this.afterWrite(reader, stored, 'put', !op.fileId, op);
 		return { ok: true, fileId, version };
 	}
@@ -828,7 +833,7 @@ export class Files {
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 		this.sharing.lastShown.lettingGo(getFile(this.sql, fileId)!, facts.facts, editorOf(reader));
 		this.log(fileId, 'note', op.path);
-		this.tellWitnesses(fileId, key, this.clashWitnesses(getFile(this.sql, fileId)!, key));
+		this.tellWitnesses(fileId, op.path, this.clashWitnesses(getFile(this.sql, fileId)!, key));
 		// Made empty, as its device says, or empty as it arrived: typed after, so held while it's typed.
 		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person, { looked: !!op.mayBe || !!reader.agent, copyOf: op.copyOf });
 		this.arrives(reader, fileId, facts.empty || !!op.madeEmpty, op, !!op.madeEmpty);
@@ -843,14 +848,14 @@ export class Files {
 		this.beforeWrite(reader, this.device, row.path, 'delete', row.file_id);
 		const witnesses = this.clashWitnesses(row, row.path_key);
 		const first = this.sawFirst?.get(row.file_id);
-		const saw = this.seenByAccesses(row).filter((agentId) => !first || first.includes(agentId));
+		const saw = first && !first.length ? [] : this.seenByAccesses(row).filter((agentId) => !first || first.includes(agentId));
 		if (this.mayBeClosed(reader, row.path)) this.sharing.leftClosed.leaves(row, { person: reader.person, device: this.device });
 		this.sharing.lastShown.lettingGo(row, null, editorOf(reader));
 		this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
 		// Its last content is kept for a while too, like any replaced version.
 		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
 		this.log(row.file_id, 'delete', row.path, JSON.stringify(saw));
-		this.tellWitnesses(row.file_id, row.path_key, witnesses);
+		this.tellWitnesses(row.file_id, row.path, witnesses);
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
 		// What it embedded may now be orphaned, which never opens anything up.
 		if (row.kind === 'note' || row.path.toLowerCase().endsWith('.md')) this.sharing.setEmbeds(row.file_id, [], editorOf(reader));
@@ -893,14 +898,15 @@ export class Files {
 		this.sharing.renaming(row);
 		this.sql.run('UPDATE files SET path = ?, path_key = ?, version = version + 1 WHERE file_id = ?', op.to, key, row.file_id);
 		this.log(row.file_id, 'rename', op.to, row.path);
-		if (key !== row.path_key) {
-			this.tellWitnesses(row.file_id, row.path_key, leaving);
-			this.tellWitnesses(row.file_id, key, this.clashWitnesses(getFile(this.sql, row.file_id)!, key));
-		}
 		// A new path can match other rules (by folder, by name), and change which embeds point at it. Whoever loses it by that
 		// is told it left the place they knew, never the new one.
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
 		this.sharing.changed(row.file_id, editorFor(reader, op), false, row.path);
+		// Once it's worked out who sees it where it is now.
+		if (key !== row.path_key) {
+			this.tellWitnesses(row.file_id, row.path, leaving);
+			this.tellWitnesses(row.file_id, op.to, this.clashWitnesses(getFile(this.sql, row.file_id)!, key));
+		}
 		if (heldFrom) this.sharing.leftClosed.moved(row, heldFrom, this.device);
 		if (this.mayBeClosed(reader, op.to)) this.sharing.leftClosed.named(row.file_id, { person: reader.person, device: this.device });
 		this.sharing.embedAccess.arrived(getFile(this.sql, row.file_id)!);

@@ -407,7 +407,7 @@ export class AgentFiles {
 	private fileEntry({ row, path, level }: Seen): AgentListEntry {
 		const note = extensionOf(row.path) === 'md';
 		// A note's row keeps the time it was made: when it changed is in the log.
-		const logged = row.kind === 'note' ? this.host.sql.all<{ at: number | null }>("SELECT MAX(at) AS at FROM log WHERE file_id = ? AND action = 'note'", row.file_id)[0]?.at : null;
+		const logged = row.kind === 'note' ? this.host.sql.all<{ at: number | null }>("SELECT MAX(at) AS at FROM log WHERE file_id = ? AND action = 'note' AND person IS NULL", row.file_id)[0]?.at : null;
 		return { path, kind: note ? 'note' : 'file', level, size: row.size, mtime: Math.max(row.mtime, logged ?? 0) };
 	}
 
