@@ -144,6 +144,8 @@ describe('a long row in one text is no nesting', () => {
 			}
 			expect(refusal(leaf, 'rule')).toBe('a sharing rule cannot depend on the date');
 		}
+		// (The first of several is the one named, as they stand in the text.)
+		expect(refusal('"a".containsAny(one(), two()) || three()', 'rule')).toBe('unknown function "one"');
 		expect(refusal(row('this.a', 'nothing()'), 'rule')).toBe('a sharing rule can only look at the file itself, not "this"');
 	});
 
