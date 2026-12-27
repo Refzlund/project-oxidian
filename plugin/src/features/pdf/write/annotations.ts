@@ -138,7 +138,7 @@ export interface ExportOptions extends PasswordChoice {
 	 * A picture of text the font can't show (PNG), for text boxes: of the size asked for, or with `maxHeight` as much
 	 * taller as its lines need. Undefined when it can't be made, or its lines need more than that.
 	 */
-	pictureText?: (item: { text: string; fontSize: number; color: string; width: number; height: number; maxHeight?: number }) => Promise<Uint8Array | undefined>
+	pictureText?: (item: { text: string; fontSize: number; color: string; align?: 'left' | 'center' | 'right'; width: number; height: number; maxHeight?: number }) => Promise<Uint8Array | undefined>
 	/** The input's password. */
 	password?: string
 	/** Who wrote the annotations (`/T`). */
@@ -867,7 +867,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 		},
 		picture: async (item, maxHeight) => {
 			const [l, b, r, t] = item.rect
-			const png = await options.pictureText?.({ text: item.text, fontSize: item.fontSize, color: item.color, width: r - l, height: t - b, maxHeight })
+			const png = await options.pictureText?.({ text: item.text, fontSize: item.fontSize, color: item.color, align: item.align, width: r - l, height: t - b, maxHeight })
 			return png ? doc.embedPng(png) : undefined
 		},
 		piece: pieceDrawer(doc, pages),

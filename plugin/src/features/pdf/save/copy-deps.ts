@@ -116,7 +116,7 @@ const largestPicture = { pixels: 16_777_216, side: 16_384 }
  * for letters its font doesn't have (`ExportOptions.pictureText`).
  * @returns undefined for a text that needs more than `maxHeight`, or a larger picture than can be drawn
  */
-async function textPicture(item: { text: string; fontSize: number; color: string; width: number; height: number; maxHeight?: number }): Promise<Uint8Array | undefined> {
+async function textPicture(item: Parameters<NonNullable<CopyDeps['textPicture']>>[0]): Promise<Uint8Array | undefined> {
 	const scale = 2
 	const font = `${item.fontSize * scale}px sans-serif`
 	const lineHeight = item.fontSize * scale * 1.2
@@ -135,7 +135,11 @@ async function textPicture(item: { text: string; fontSize: number; color: string
 	ctx.font = font
 	ctx.fillStyle = item.color
 	ctx.textBaseline = 'top'
-	lines.forEach((line, i) => ctx.fillText(line, 0, i * lineHeight))
+	const widths = lines.map((line) => ruler.measureText(line).width)
+	// (One that isn't wrapped is asked for with room to spare on its right: its lines are aligned to its longest.)
+	const room = grows ? width : Math.min(width, Math.max(...widths))
+	const share = { left: 0, center: 0.5, right: 1 }[item.align ?? 'left']
+	lines.forEach((line, i) => ctx.fillText(line, (room - widths[i]) * share, i * lineHeight))
 	return pngOf(canvas)
 }
 

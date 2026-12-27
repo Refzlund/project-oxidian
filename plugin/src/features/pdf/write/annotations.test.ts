@@ -604,13 +604,13 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 	})
 
 	test('a label drawn as a picture is as tall as the picture’s lines, around the shape’s middle', async () => {
-		const asked: { height: number; maxHeight?: number }[] = []
+		const asked: { height: number; maxHeight?: number; align?: string }[] = []
 		const picture = (height: number) => async (item: { height: number; maxHeight?: number }) => (asked.push(item), new Uint8Array(encodePng([new Uint8Array(180 * height * 4).buffer], 180, height, 0)))
 		for (const { rect, background, drawn } of await written(shape('script'), picture(116))) {
 			for (const box of [rect, background!, ...drawn]) expect(rounded(box)).toEqual([100, 501, 190, 559])
 			expect(drawn).toHaveLength(1)
 		}
-		expect(asked[0].height).toBe(15)
+		expect(asked[0]).toMatchObject({ height: 15, align: 'center' })
 		expect(asked[0].maxHeight).toBeGreaterThan(6 * 12 * 1.2)
 		// (One that fits.)
 		for (const { rect, drawn } of await written(shape('script', { text: '漢字' }), picture(30))) for (const box of [rect, ...drawn]) expect(rounded(box)).toEqual([100, 522.5, 190, 537.5])
