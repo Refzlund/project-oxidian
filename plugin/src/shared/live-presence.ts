@@ -52,6 +52,8 @@ export const restAfterMs = 5000
 export const restBeatMs = 5000
 /** A receiver drops a resting draft whose sender it hasn't heard from in this long: two of `restBeatMs`, and some time for a slow line. */
 export const restTimeoutMs = 12_000
+/** How long a device that is there may say nothing of itself: y-protocols renews its state after 15 s, and looks every 3. */
+const saidWithinMs = 18_500
 /** A receiver keeps a dropped draft at most this long while waiting for the change it ended in. */
 export const dropLingerMs = 2000
 /** A sender takes a dropped draft out of its state this long after dropping it (receivers have it by then). */
@@ -300,8 +302,12 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		return [...(draft.steps ?? []), { t: draft.t, json: draft.json }].slice(-maxSamples)
 	}
 
-	/** Whether nobody else is there. Another device of this person's is somebody: it shows this one's pointer too (`peersOf`). */
-	const alone = () => ![...awareness.getStates()].some(([id, state]) => id !== awareness.clientID && !!state)
+	/** Whether nobody else is known to be there. Another device of this person's is somebody: it shows this one's pointer too (`peersOf`). */
+	const nobody = () => ![...awareness.getStates()].some(([id, state]) => id !== awareness.clientID && !!state)
+	/** Until when those not heard from for too long are taken to be there all the same (`onSaidAgain`). */
+	let expectedUntil = -Infinity
+	/** Whether nobody else is there. */
+	const alone = () => nobody() && clock.now() >= expectedUntil
 
 	/**
 	 * Reads what's in hand: a draft opens, changes, or (gone without a drop or a cancel) ends.
@@ -468,17 +474,26 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	}
 
 	/** Whether nobody was there when anyone last came or went. */
-	let wasAlone = alone()
+	let wasAlone = nobody()
 	/** Those who went: for them this one may have gone as well. */
 	const gone = new Set<number>()
+	/** Whether somebody of those wasn't heard from any more, rather than went: it may be this device's own line that was down. */
+	let isUnheard = false
 	// → GOTCHA: not by who is `added`: somebody who went and came back is among the `updated` (y-protocols still knows them).
-	const onCame = ({ added, updated, removed }: Record<'added' | 'updated' | 'removed', number[]>) => {
+	const onCame = ({ added, updated, removed }: Record<'added' | 'updated' | 'removed', number[]>, origin: unknown) => {
 		const before = wasAlone
-		wasAlone = alone()
+		wasAlone = nobody()
+		if (removed.length && origin === 'timeout') isUnheard = true
 		for (const id of removed) gone.add(id)
 		// (Of who went before this view opened, that they are back is told by nobody having been there.)
 		const isBack = updated.filter((id) => gone.delete(id)).length > 0 || (before && !wasAlone && !added.length)
-		if (room.active !== me || (before === wasAlone && !isBack)) return
+		if (room.active !== me) return
+		// → KEY: whoever comes is answered with what stands in the state (`live-notes.ts`, after this): not with something in
+		//   hand from before what it waits for now.
+		if ((added.length || isBack) && waitsFor()) {
+			endHeld()
+			open = null
+		} else if (before === wasAlone && !isBack) return
 		// (Nothing else answers who is back: all of it is said again, though nothing of it is new.)
 		if (isBack) sentPlace = ''
 		// (What is in hand goes to the first who comes, as it is by then; the last one gone, it is taken out.)
@@ -486,6 +501,34 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		else sendNow()
 	}
 	awareness.on('change', onCame)
+
+	/** What this device said last of itself. */
+	let said = awareness.getLocalState()
+	/**
+	 * This device's state is said again as it stands: the note is open again after its line was down (or a while has
+	 * passed). Two things may have changed that nothing told of.
+	 * → KEY: before it goes out (that's after the current task): what is in hand in it is from before the line broke, when
+	 *   what it waits for now may not have been there yet.
+	 * → NOTE: those not heard from meanwhile may never have missed this device, and then don't answer. They are taken to be
+	 *   there until each has said so by itself, which a device does every 15 seconds.
+	 */
+	const onSaidAgain = ({ updated }: Record<'updated', number[]>) => {
+		if (!updated.includes(awareness.clientID)) return
+		const now = awareness.getLocalState()
+		const isAgain = now === said
+		said = now
+		if (!isAgain || room.active !== me) return
+		const expects = isUnheard && nobody()
+		isUnheard = false
+		if (expects) expectedUntil = clock.now() + saidWithinMs
+		const waits = !!waitsFor()
+		if (waits) {
+			endHeld()
+			open = null
+		}
+		if (waits || expects) sendNow()
+	}
+	awareness.on('update', onSaidAgain)
 
 	return {
 		changed: () => sendNow(),
@@ -519,6 +562,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 			endHeld()
 			left = true
 			awareness.off('change', onCame)
+			awareness.off('update', onSaidAgain)
 			stopTimer?.()
 			stopTimer = null
 			samples = []

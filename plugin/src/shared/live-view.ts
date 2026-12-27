@@ -46,7 +46,7 @@ export interface LiveLink {
 	covers?(mark: DraftMark): boolean | null
 	/**
 	 * What this device's own change of the note's properties waits for, if there may be one: `unread`: the note's file
-	 * changed and the view hasn't taken that in; `unsent`: the server hasn't said that it has them. Null when there is
+	 * changed and the view hasn't taken that in; `unsent`: the server hasn't said that it has them, or the note isn't open there now. Null when there is
 	 * none. What a view shares beside the note comes after them: nothing in hand goes to the others while this is
 	 * `unsent`, and nothing new while it is `unread`. Optional: read it with `propertiesWaitOf`, which has a link without it
 	 * wait for good.

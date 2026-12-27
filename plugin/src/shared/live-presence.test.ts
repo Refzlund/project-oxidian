@@ -397,6 +397,70 @@ describe('sending: nobody else there', () => {
 		expect(seen(two, one)).toMatchObject({ [DRAFT_FIELD]: { state: 'held', body: { text: 'typed meanwhile' } } })
 	})
 
+	test('its line was down, and the other, not heard from meanwhile, never missed it: shown again at once, not only as the other says it is there', () => {
+		const { own, theirs, sent, clock, source, publisher, comes } = publishing()
+		source.body = { text: 'a' }
+		publisher.nudge()
+		clock.advance(packetMs)
+		removeAwarenessStates(own, [theirs.clientID], 'timeout')
+		clock.advance(1000)
+		expect(drafts(sent).at(-1)).toBeNull()
+		source.body = { text: 'ab' }
+		publisher.nudge()
+		sent.length = 0
+		// (As sync does on opening the note again. The other says nothing: to it, nothing happened.)
+		own.setLocalState(own.getLocalState())
+		expect(drafts(sent).at(-1)).toMatchObject({ state: 'held', body: { text: 'ab' } })
+		clock.advance(15_000)
+		expect(drafts(sent).at(-1)).toMatchObject({ body: { text: 'ab' } })
+		comes()
+		clock.advance(30_000)
+		expect(drafts(sent).at(-1)).toMatchObject({ body: { text: 'ab' } })
+	})
+
+	test('one who said they went is not taken to be there as the state is said again', () => {
+		const { own, sent, clock, source, publisher, goes } = publishing()
+		source.body = { text: 'a' }
+		publisher.nudge()
+		goes()
+		sent.length = 0
+		own.setLocalState(own.getLocalState())
+		clock.advance(1000)
+		expect(drafts(sent)).toEqual([null])
+	})
+
+	test('one not heard from who really went: it stops again within a while, for good', () => {
+		const { own, theirs, sent, clock, source, publisher } = publishing()
+		source.body = { text: 'a' }
+		publisher.nudge()
+		removeAwarenessStates(own, [theirs.clientID], 'timeout')
+		own.setLocalState(own.getLocalState())
+		clock.advance(20_000)
+		expect(drafts(sent).at(-1)).toBeNull()
+		sent.length = 0
+		for (let i = 0; i < 4; i++) {
+			// (Renewed every 15 seconds.)
+			own.setLocalState(own.getLocalState())
+			clock.advance(15_000)
+		}
+		expect(drafts(sent)).toEqual([null, null, null, null])
+	})
+
+	test('a view opened beside one that writes: nothing of it goes as the state is said again', () => {
+		const { own, sent, source, publisher, clock } = publishing()
+		source.body = { text: 'a' }
+		publisher.nudge()
+		const beside = presencePublisher(own, { kind: 'test', place: () => null, draft: () => ({ text: 'beside' }), waitsFor: () => 'unread' }, clock)
+		sent.length = 0
+		own.setLocalState(own.getLocalState())
+		expect(drafts(sent)).toMatchObject([{ body: { text: 'a' } }])
+		beside.leave()
+		publisher.leave()
+		sent.length = 0
+		own.setLocalState(own.getLocalState())
+		expect(sent).toHaveLength(1)
+	})
+
 	test('after it left the note, nobody who comes is sent anything', () => {
 		const { sent, publisher, move, comes } = publishing({ others: false })
 		move([1, 1])
@@ -408,6 +472,49 @@ describe('sending: nobody else there', () => {
 })
 
 describe('sending: what is in hand comes after the note’s own properties', () => {
+	test.each([['unread', true], ['unread', false], ['unsent', true]] as const)('somebody comes while it waits (%s; somebody there already: %s): nothing in hand stands in what they are answered with', (wait, there) => {
+		const { own, sent, clock, source, publisher, theirs } = publishing()
+		source.body = { text: 'a' }
+		publisher.nudge()
+		clock.advance(packetMs)
+		// (Not heard from, and taken to be there: what is in hand goes on.)
+		if (!there) {
+			removeAwarenessStates(own, [theirs.clientID], 'timeout')
+			own.setLocalState(own.getLocalState())
+			clock.advance(packetMs)
+		}
+		expect(own.getLocalState()![DRAFT_FIELD]).toMatchObject({ body: { text: 'a' } })
+		source.waitsFor = wait
+		/** What the answer to who came would have in it: given as `update` comes, after `change`. */
+		let answer: unknown
+		own.on('update', ({ added }: { added: number[] }) => added.length && (answer = own.getLocalState()![DRAFT_FIELD]))
+		somebodyComes(own)
+		expect(answer).toBeNull()
+		sent.length = 0
+		clock.advance(1000)
+		expect(sent).toEqual([])
+		source.waitsFor = null
+		publisher.nudge()
+		clock.advance(packetMs)
+		expect(own.getLocalState()![DRAFT_FIELD]).toMatchObject({ body: { text: 'a' } })
+	})
+
+	test.each(['unread', 'unsent'] as const)('the state said again while it waits (%s), before anything else asked: nothing in hand is in it', async (wait) => {
+		const { own, clock, source, publisher } = publishing()
+		source.body = { text: 'a' }
+		publisher.nudge()
+		clock.advance(packetMs)
+		source.waitsFor = wait
+		// (As sync says it on opening the note again: what stands in it goes out after the current task.)
+		own.setLocalState(own.getLocalState())
+		expect(own.getLocalState()![DRAFT_FIELD]).toBeNull()
+		await Promise.resolve()
+		expect(own.getLocalState()![DRAFT_FIELD]).toBeNull()
+		source.waitsFor = null
+		clock.advance(packetMs)
+		expect(own.getLocalState()![DRAFT_FIELD]).toMatchObject({ body: { text: 'a' } })
+	})
+
 	test('unsent: it doesn’t go, what they were sent of it is taken away, and it goes on by itself once they are there', () => {
 		const { sent, clock, source, publisher } = publishing()
 		source.body = { text: 'a' }
