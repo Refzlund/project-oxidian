@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import type { DrawingElement } from '@oxidian/drawing/model'
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -199,6 +200,16 @@ describe('redacted copies, by words', () => {
 		const thread: ExportComment = { ...comment('c', 300, 320, 'It was a grey'), replies: [{ text: 'heron, then', time: '2026-01-05T11:00:00Z' }] }
 		const { notes } = await buildCopy(base, companion([marked]), options({ comments: [thread] }), deps)
 		expect(notes).toEqual(['Page 1: a comment is left out: its words repeat a redacted phrase'])
+	}, 60_000)
+
+	test('the names of who wrote a comment and its answers', async () => {
+		const marked = { ...mark([72, 100, 200, 120]), text: 'Grey Heron' } as Annotation
+		const thread: ExportComment = { ...comment('c', 300, 320, 'Looks right'), author: 'grey heron', replies: [{ text: 'Yes', time: '2026-01-05T11:00:00Z', author: 'Robin' }, { text: 'Good', time: '2026-01-05T12:00:00Z', author: 'Grey  Heron' }] }
+		const { notes, bytes } = await buildCopy(base, companion([marked]), options({ comments: [thread] }), deps)
+		expect(notes).toEqual(['Page 1: a comment’s author is left out: the name repeats a redacted phrase'])
+		const annots = (await PDFDocument.load(bytes!)).getPage(0).node.lookup(PDFName.of('Annots'), PDFArray)
+		const names = Array.from({ length: annots.size() }, (_, i) => annots.lookup(i, PDFDict)).filter((a) => a.lookup(PDFName.of('Subtype'), PDFName).decodeText() === 'Text').map((a) => a.lookupMaybe(PDFName.of('T'), PDFHexString)?.decodeText())
+		expect(names).toEqual([undefined, 'Robin', undefined])
 	}, 60_000)
 
 	test('short words and numbers', async () => {

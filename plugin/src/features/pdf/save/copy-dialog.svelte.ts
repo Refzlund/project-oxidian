@@ -142,7 +142,8 @@ export class CopyDialogModel {
 			try {
 				const result = await buildCopy(bytes, store.companion, options, runtime.deps)
 				const summary = result.redactionReport ? checkSummary(result.redactionReport.check) : { passed: [], failed: [] }
-				const notes = [...runtime.notes, ...(result.bytes ? textNotes(this.kind, runtime.texts(result.leftOut)) : []), ...result.notes]
+				// (Once each: the dialog tells them apart by their words.)
+				const notes = [...new Set([...runtime.notes, ...(result.bytes ? textNotes(this.kind, runtime.texts(result.leftOut)) : []), ...result.notes, ...(result.redactionReport?.check.notes ?? [])])]
 				const problems = result.redactionReport?.finishProblems ?? []
 				if (!result.bytes) {
 					if (problems.length) summary.failed.push({ title: 'The finished copy', problems })

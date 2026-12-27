@@ -33,8 +33,9 @@ import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type P
 import { readEncryption } from './load'
 import { pieceItems } from './pieces'
 import { pictureEngine, saveRedactedCopy, type RedactEngine, type RedactionArea } from './redact'
-import { squeeze, type RedactionCheck, type RenderArea } from './redact-check'
+import type { RedactionCheck, RenderArea } from './redact-check'
 import type { RenderPage } from './render'
+import { comparedWith, repeats, type Compared } from './same-words'
 import { addedUnder, itemsUnder, markedPlaces, type Place } from './under-marks'
 
 /*
@@ -224,37 +225,18 @@ function wordsOf(item: ExportItem): string[] {
 	return []
 }
 
-/** The fewest letters and digits compared: fewer occur by chance in nearly any words (the check skips them too). */
-const leastCompared = 3
-
-/** The fewest letters and digits a number in a phrase has to be looked for by itself. */
-const leastNumber = 4
-
-/** A redacted phrase as words are compared with it (`repeats`). */
-interface Compared {
-	whole: string
-	numbers: string[]
-}
-
-/** The numbers in a phrase, squeezed: words with a digit, those side by side as one (`1234 5678 9012`). */
-function numbersIn(phrase: string): string[] {
-	const words = phrase.split(/\s+/).map((word) => (/\p{N}/u.test(word) ? squeeze(word) : ' '))
-	return words.join('').split(' ').filter((number) => number.length >= leastNumber)
-}
-
-/**
- * Whether words repeat what a redacted phrase says: they hold it, are part of it themselves, or hold a number it has.
- * Compared as letters and digits alone, whatever their case, spaces and lines.
- */
-function repeats(words: string[], phrases: Compared[]): boolean {
-	const said = [...words, words.join('')].map(squeeze).filter((each) => each.length >= leastCompared)
-	return said.some((each) => phrases.some(({ whole, numbers }) => each.includes(whole) || whole.includes(each) || numbers.some((number) => each.includes(number))))
+/** A comment without the names of who wrote it and its answers, where they repeat a redacted phrase. */
+function unnamed(item: ExportItem & { kind: 'comment' }, phrases: Compared[]): ExportItem & { kind: 'comment' } {
+	const isKept = (author?: string) => !author || !repeats([author], phrases)
+	if ([item, ...(item.replies ?? [])].every(({ author }) => isKept(author))) return item
+	const named = <T extends { author?: string }>(each: T): T => (isKept(each.author) ? each : { ...each, author: undefined })
+	return { ...named(item), replies: item.replies?.map(named) }
 }
 
 /** Leaves out what may not follow a redaction, each with a note: why is in the file's notes. */
 async function afterRedaction(plan: CopyPlan, { mode }: CopyOptions, { font }: CopyDeps): Promise<ExportItem[]> {
 	const under = await itemsUnder(plan.items, plan.places, { mode, font })
-	const phrases = [...new Set(plan.phrases)].map((phrase) => ({ whole: squeeze(phrase), numbers: numbersIn(phrase) })).filter(({ whole }) => whole.length >= leastCompared)
+	const phrases = [...new Set(plan.phrases)].map(comparedWith).filter((phrase) => phrase !== null)
 	const why = (item: ExportItem): string | null => {
 		if (item.kind === 'field') return 'a redacted copy has no form fields'
 		if (under.has(item.id)) return 'it’s under or around a mark for redaction'
@@ -264,15 +246,19 @@ async function afterRedaction(plan: CopyPlan, { mode }: CopyOptions, { font }: C
 	// (Handwriting is many strokes: said once for each kind on a page.)
 	const said = new Map<string, { name: string; reason: string; count: number }>()
 	const kept: ExportItem[] = []
+	const leave = (name: string, reason: string) => {
+		const key = `${name}\n${reason}`
+		said.set(key, { name, reason, count: (said.get(key)?.count ?? 0) + 1 })
+	}
 	for (const item of plan.items) {
 		const reason = why(item)
-		if (reason === null) kept.push(item)
-		// (A label left out with its shape: the shape's note says it.)
-		else if (!labels.has(item.id)) {
-			const name = describeItem(item)
-			const key = `${name}\n${reason}`
-			said.set(key, { name, reason, count: (said.get(key)?.count ?? 0) + 1 })
+		if (reason === null) {
+			const written = item.kind === 'comment' ? unnamed(item, phrases) : item
+			if (written !== item) leave(`${describeItem(item)}’s author`, 'the name repeats a redacted phrase')
+			kept.push(written)
 		}
+		// (A label left out with its shape: the shape's note says it.)
+		else if (!labels.has(item.id)) leave(describeItem(item), reason)
 	}
 	for (const { name, reason, count } of said.values()) plan.notes.push(leftOutNote(count > 1 ? `${name} (${count} of them)` : name, reason))
 	return kept

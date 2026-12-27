@@ -282,6 +282,12 @@ describe('a copy with redactions', () => {
 	}, 60_000)
 })
 
+test('the dialog says each note once, with what the check couldn’t look for', async () => {
+	const { copy } = await view([box('a', 'One', 500, { angle: 30 }), box('b', 'Two', 300, { angle: 30 }), { id: 'r', type: 'redaction', page: 1, map: 0, rects: [[400, 100, 440, 120]], text: 'QX' } as unknown as Annotation])
+	const { notes } = await copy('annotated')
+	expect(notes).toEqual(['Page 1: a text box is written upright', '"QX" is too short to search the file for; only its marked area was checked'])
+})
+
 test('a copy that fails its last check is said to have failed it', async () => {
 	const { copy } = await view([box('a', 'By {{author}}')])
 	foundLast = ['Page 1: something']
