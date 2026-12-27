@@ -723,7 +723,8 @@ export class SyncController {
 				console.warn('Oxidian: sync started over for this folder', reset)
 				// (It stays: Obsidian may still be starting, and a notice of a few seconds is gone before anybody reads it.)
 				new Notice(startedOverText(reset), 0)
-			})
+			}),
+			engine.on('kept-aside', ({ path, copy }) => new Notice(`Sync: ${path} was to leave this device. What was in it isn't in the vault, so it's kept in ${copy}.`, 0))
 		]
 		try {
 			await engine.start()

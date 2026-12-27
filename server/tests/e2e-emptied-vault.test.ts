@@ -666,12 +666,17 @@ test('a stand-in that another program has open is changed elsewhere: all else go
 	expect([pc.fs.text('Later/a.md'), pc.engine.placeholders().length, pc.engine.progress.state]).toEqual(['---\nrating: 1\n---\n', 1, 'idle']);
 }, 60_000);
 
-test("a file was to leave this device when Obsidian ended, and its folder can't be looked at now: sync starts, and the file goes at a start when it can be", async () => {
+test("a file was to leave this device when an older Oxidian ended, and its folder can't be looked at now: sync starts, and the file goes at a start when it can be", async () => {
 	const others = inFolder('Others', 6);
-	await vault(others);
+	await vault(others, { 'Stick/Left.md': 'from the vault' });
+	const file = pc.fs.files.get('Stick/Left.md')!;
+	const { fileId } = (await ports().store.get('tree:Stick/Left.md')) as { fileId: string };
+	await pc.engine.setDeviceMode('Stick', 'skip');
 	let end = () => {};
 	await closed(async () => {
-		pc.fs.put('Stick/Left.md', 'from the vault');
+		// As that one left it: off the list of files, and still there.
+		pc.fs.files.set('Stick/Left.md', file);
+		await ports().store.set('device-to-remove', [fileId]);
 		await ports().store.set('device-removing', ['Stick/Left.md']);
 		end = hide('Stick');
 		await elsewhere([others[0]]);
@@ -679,7 +684,9 @@ test("a file was to leave this device when Obsidian ended, and its folder can't 
 	await world.settle();
 	expect([pc.fs.text(others[0]), pc.fs.text('Stick/Left.md')]).toEqual(['theirs', 'from the vault']);
 	await closed(() => end());
+	await world.settle();
 	expect([pc.fs.text('Stick/Left.md'), await ports().store.get('device-removing')]).toEqual([undefined, undefined]);
+	expect(laptop.fs.text('Stick/Left.md')).toBe('from the vault');
 }, 60_000);
 
 test('files that are asked about, whose folder then goes out of sight: still asked, and a yes deletes none of them there', async () => {

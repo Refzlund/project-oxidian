@@ -8,7 +8,7 @@ import { atServer, type AskedAlong, type AtServer, type ByteHash, type InTheWay 
 import { Api } from './api';
 import { diskState, sameAsSynced, standsForText, syncBlob, uploadTogether } from './blob-sync';
 import { Connection, type ConnectionHandlers } from './connection';
-import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, deleteRefused, freePath, mayDelete, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP, sendDelete } from './context';
+import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, deleteRefused, freePath, mayDelete, moveToUnsaved, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP, sendDelete } from './context';
 import { Emitter, type EngineEvents } from './events';
 import { isContent, renamedAndGone } from './deleted-there';
 import { MadeHere } from './made-here';
@@ -78,6 +78,8 @@ const TO_REMOVE = 'device-to-remove';
 const TO_FETCH = 'device-to-fetch';
 /** Store key: the files (paths) that a version before this one was removing by choice as it ended. It took their records out first. */
 const REMOVING = 'device-removing';
+/** So many files are looked at together before they are removed: one after the other, thousands of them take a phone many seconds. */
+const REMOVED_AT_ONCE = 50;
 /** A file that the disk doesn't let go of is tried again at the next pass, then after a minute, two, four and so on, and at last once in so long. */
 const LOCKED_LONGEST_MS = 60 * 60_000;
 /** Store keys: when each file was last used here (file id → ms), placeholders to download, notes whose frontmatter changed. */
@@ -191,8 +193,8 @@ const EXACT_FOLDERS = 'exact-folders';
  */
 const RESCOPE = 'rescope-owed';
 /**
- * Store key: server changes to files `Ports.ignored` left alone ([file id, its path there]). The log is read past them, so
- * a file no longer ignored is asked for by this list.
+ * Store key: server changes to files left alone for then ([file id, its path there]), see `leaveIgnored`. The log is read past them, so
+ * one that no longer is left alone is asked for by this list.
  */
 const IGNORED_CHANGES = 'ignored-changes';
 /**
@@ -882,7 +884,7 @@ export class SyncEngine {
 			exclusions: ports.exclusions ?? [],
 			deviceFiles: deviceFilesOf(ports.configDir ?? '.obsidian', ports.deviceFiles),
 			gitRepos: [],
-			ignored: ports.ignored,
+			ignored: (path) => this.leftovers.has(path) || !!ports.ignored?.(path),
 			leaving: this.leaving,
 			isExact: (path) => this.foldersNow.exact.some((folder) => within(path, folder)),
 			learnFolders: () => this.readFolders(),
@@ -1059,7 +1061,7 @@ export class SyncEngine {
 			this.standInsFrom = new Map((await this.placeholderMoves()).map((m) => [m.fileId, m.from]));
 			await this.movesUnheard();
 			this.quietDays = (await this.ports.store.get<number>(DEMAND_DAYS)) ?? LIMITS.demandDays;
-			await this.finishRemoving();
+			await this.findLeftovers();
 			this.ctx.conflictLog = (await this.ports.store.get<{ path: string; at: number }[]>('conflict-log')) ?? [];
 			await this.markFreed();
 			await this.settleSwaps();
@@ -6582,18 +6584,21 @@ export class SyncEngine {
 		const done = new Map<string, StaysFor | null>();
 		const left: string[] = [];
 		const listed = [...this.toLeave];
-		for (const fileId of listed) {
+		const seen = new Map<string, Stat | null>();
+		for (const [i, fileId] of listed.entries()) {
+			if (i % REMOVED_AT_ONCE === 0) await this.seenTogether(listed.slice(i, i + REMOVED_AT_ONCE), seen);
 			const rec = this.recordOf(fileId);
 			if (!rec || modeFor(asItWent(rec).path, this.modes) !== 'skip') {
 				done.set(fileId, null);
-				if (!rec && this.halfForgotten.has(fileId)) left.push(fileId);
+				// (Of what an earlier version left behind, these ids may tell which files it was: `settleLeftovers`.)
+				if (!rec && (this.halfForgotten.has(fileId) || this.leftovers.size)) left.push(fileId);
 				continue;
 			}
 			let why: StaysFor | 'missing' | null;
 			if (this.isTriedLater(fileId)) why = 'locked';
 			else {
 				try {
-					why = this.tree.leftFile(fileId) ? 'missing' : await this.removeByChoice(rec.path);
+					why = this.tree.leftFile(fileId) ? 'missing' : await this.removeByChoice(rec.path, seen.get(rec.path));
 				} catch {
 					// RECOVER: one that can't be sent or read right now is tried again on the next pass.
 					why = 'unsent';
@@ -6609,6 +6614,14 @@ export class SyncEngine {
 		}
 		if (left.length < listed.length) await this.setToLeave(left);
 		return done;
+	}
+
+	/** Looks at files (ids) that are to be removed next, all at once. What can't be looked at isn't in `seen` then. */
+	private async seenTogether(fileIds: readonly string[], seen: Map<string, Stat | null>): Promise<void> {
+		seen.clear();
+		const paths = fileIds.flatMap((fileId) => (this.isTriedLater(fileId) ? [] : (this.tree.byFile(fileId)?.path ?? [])));
+		const found = await Promise.allSettled(paths.map((path) => this.ports.fs.stat(path)));
+		for (const [i, there] of found.entries()) if (there.status === 'fulfilled') seen.set(paths[i], there.value);
 	}
 
 	/** Files to leave this device (ids) that the disk didn't let go of: when each was tried last, and how long it waits from then on (`LOCKED_LONGEST_MS`). */
@@ -6889,21 +6902,25 @@ export class SyncEngine {
 	 * nothing to remove, and why that is so is still to be seen (`notChosen`).
 	 * → KEY: the file goes before its record. Ended in between, it's a missing one of those that were to leave (`TO_REMOVE`), and is only
 	 *   forgotten. The other way round, it would be found as a file nobody knows.
+	 * → KEY: only the file that was looked at goes, not one saved since: it doesn't go to the trash, so nothing else would have what was saved. That
+	 *   goes up first, and the file leaves later.
+	 * @param before - what was there a moment ago; undefined: that couldn't be told
 	 */
-	private async removeByChoice(path: string): Promise<StaysFor | 'missing' | null> {
+	private async removeByChoice(path: string, before: Stat | null | undefined): Promise<StaysFor | 'missing' | null> {
 		let rec = this.tree.get(path);
 		if (!rec) return null;
 		if (await this.staysWithGit(path)) {
 			await this.forget(rec);
 			return null;
 		}
-		const before = await this.ports.fs.stat(path);
+		if (before === undefined) return 'locked';
 		// Only a file that may have changed is looked at (one request per file otherwise, thousands for photos).
 		// → KEY: a file that's gone from an agent's folder is only forgotten here: `rm -rf` and then "not on this machine"
 		//   must never delete it in the vault, past the brake that counts deletes.
 		const forgotten = !before && !!this.ports.deleteBrake;
 		if (!before && !forgotten) return this.ctx.held.has(rec.fileId) ? 'open' : this.movedAway(path) ? 'unsent' : 'missing';
-		if (!forgotten && (!before || !unchanged(rec, before) || this.progressOf.failed.has(path))) await this.look(path);
+		const isLooked = !!before && (!unchanged(rec, before) || this.progressOf.failed.has(path));
+		if (isLooked) await this.look(path);
 		// A note's edits travel through the live-note layer, a moment after `look`: wait for them to be sent, or a
 		// change made just before the switch would be dropped with the note.
 		await this.notes.idle();
@@ -6913,7 +6930,7 @@ export class SyncEngine {
 		// (Words the server just refused count as sent, yet they are only here until `refusedNote` has put them aside.)
 		if (rec.kind === 'note' && (this.notes.unsent(rec.fileId) || this.refusing.has(rec.fileId))) return 'unsent';
 		if (this.progressOf.failed.has(path)) return 'unsent';
-		const stat = await this.ports.fs.stat(path);
+		const stat = isLooked ? await this.ports.fs.stat(path) : before;
 		if (!stat && !forgotten) return 'missing';
 		if (stat && this.owed.has(rec.fileId)) return 'unsent';
 		if (stat && !unchanged(rec, stat)) {
@@ -6921,8 +6938,11 @@ export class SyncEngine {
 			if (!same) return 'unsent';
 		}
 		try {
-			if (stat) await this.ports.fs.remove(path, false);
-			else {
+			if (stat) {
+				const now = await this.ports.fs.stat(path);
+				if (!sameStat(now, stat)) return now ? 'unsent' : 'missing';
+				await this.ports.fs.remove(path, false);
+			} else {
 				// (Moved out of there before it was dropped, it's still that file.)
 				if (this.gone) await this.gone.comesBack([rec]);
 				this.ctx.refused.delete(path);
@@ -6937,24 +6957,70 @@ export class SyncEngine {
 	}
 
 	/**
-	 * Finishes the removals that a version before this one left behind (`REMOVING`): their records are gone, so the files left are this device's
-	 * to drop. One that can't be looked at now waits for the next start, and doesn't keep sync from starting.
+	 * Files (paths) that a version before this one was removing as it ended (`REMOVING`), whose records it had taken out already. Until it's settled
+	 * what each is (`settleLeftovers`) it's as if they weren't there. Taken for new ones, they would come back for everyone as they were then.
 	 */
-	private async finishRemoving(): Promise<void> {
-		const paths = (await this.ports.store.get<string[]>(REMOVING)) ?? [];
+	private readonly leftovers = new Set<string>();
+	/** What the server has those at that this device had by then and knows no more (their hashes). Null: it hasn't said so yet. */
+	private hashesThere: Promise<ReadonlySet<string>> | null = null;
+
+	/** Finds them, as the engine loads. (One that is known again since is as any other that is to leave.) */
+	private async findLeftovers(): Promise<void> {
+		this.leftovers.clear();
+		this.hashesThere = null;
+		const paths = await this.listed(REMOVING);
 		if (!paths.length) return;
-		const left: string[] = [];
-		for (const path of paths) {
-			if (this.tree.get(path) || (await this.isGone(path))) continue;
-			if (await this.mayBeGone(path)) left.push(path);
-			else if (!(await this.staysWithGit(path))) await this.ports.fs.remove(path, false);
+		await this.setToLeave([...this.toLeave, ...paths.flatMap((path) => this.tree.get(path)?.fileId ?? [])], true);
+		for (const path of paths) if (!this.tree.get(path)) this.leftovers.add(path);
+	}
+
+	/**
+	 * @description Removes those of them that hold nothing more than this device had synced, or than the server has. Any other was changed since, or is
+	 *   another file. Which one can't be told for sure, so it isn't sent: it's kept in `.oxidian/unsaved/`, and the person is told.
+	 * → NOTE: what can't be settled now, for want of a connection or as another program has it open, is by a later pass.
+	 */
+	private async settleLeftovers(): Promise<void> {
+		if (!(await this.listed(REMOVING)).length) return;
+		const fileIds = new Set([...this.toLeave].filter((fileId) => !this.recordOf(fileId)));
+		for (const path of [...this.leftovers]) {
+			try {
+				const stat = await this.ports.fs.stat(path);
+				if (stat && !(await this.staysWithGit(path))) {
+					const { hash } = await this.ctx.transfers.hashFile(path);
+					if (!(await this.holdsNoMoreThan(fileIds, path, stat, hash))) this.events.emit('kept-aside', { path, copy: await moveToUnsaved(this.ctx, path, hash, stat) });
+					else if (sameStat(await this.ports.fs.stat(path), stat)) await this.ports.fs.remove(path, false);
+					else continue;
+				}
+				this.leftovers.delete(path);
+			} catch {
+				// RECOVER: as above.
+			}
 		}
-		if (left.length) await this.ports.store.set(REMOVING, left);
+		// (Out of reach, it's asked again by the next pass, and not for each of them.)
+		await this.hashesThere?.catch(() => (this.hashesThere = null));
+		if (this.leftovers.size) await this.ports.store.set(REMOVING, [...this.leftovers]);
 		else await this.ports.store.delete(REMOVING);
+	}
+
+	/** Whether a file is one of these (ids) as this device last had it, or its stand-in, or as the server has it. */
+	private async holdsNoMoreThan(fileIds: ReadonlySet<string>, path: string, { size }: Stat, hash: string): Promise<boolean> {
+		// (So is the stand-in of any file but a note. And in one with nothing in it nothing is lost.)
+		if (!size) return true;
+		const text = size <= BASE_TEXT_MAX ? await this.ports.fs.readText(path) : null;
+		for (const fileId of text === null ? [] : fileIds) {
+			const was = (await this.ports.store.get<string>(`text:${fileId}`)) ?? (await this.ports.store.get<string>(`base:${fileId}`));
+			if (was !== undefined && (text === was || text === frontmatterBlock(was))) return true;
+		}
+		const is = [hash, ...(text === null ? [] : [await textHash(text)])];
+		// → KEY: asked once for all of them, and not again. Each by itself, a large folder was thousands of requests, and one file that stays open in a
+		//   program had them made again by every pass. (Changed there since, what it was then is as much the vault's.)
+		const there = await (this.hashesThere ??= this.api.snapshot().then(({ files }) => new Set(files.filter((f) => fileIds.has(f.fileId)).map((f) => f.hash))));
+		return is.some((hash) => there.has(hash));
 	}
 
 	/** What a pass does for this device's choices: removals and downloads still waiting. */
 	private async catchUpDeviceModes(): Promise<void> {
+		await this.settleLeftovers();
 		if (this.toLeave.size) await this.removePending();
 		if ((await this.toFetch()).length || (await this.listed(TAKE_BACK)).length) await this.fetchPending();
 		if ((await this.listed(TO_DOWNLOAD)).length) await this.downloadPending();
@@ -8535,9 +8601,12 @@ export class SyncEngine {
 		await this.applyEntries(fresh.map((file) => ({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file }) as LogEntry), count);
 	}
 
-	/** Remembers a server change to a file an agent's machine leaves alone, for when it no longer does (`leftAlone`). */
+	/**
+	 * Remembers a server change to a file that is left alone for now, for when it no longer is: on an agent's machine (`leftAlone`), or as it's at the
+	 * place of one that an earlier version left behind (`leftovers`).
+	 */
 	private leaveIgnored(file: FileMeta): void {
-		if (!this.ports.ignored || !this.leftAlone(file.path)) return;
+		if (!this.leftovers.has(file.path) && !(this.ports.ignored && this.leftAlone(file.path))) return;
 		const here = this.tree.byFile(file.fileId);
 		if (!here && (file.deleted || modeFor(file.path, this.modes) === 'skip')) return;
 		if (this.ignoredChanges.get(file.fileId) === file.path) return;
@@ -8595,7 +8664,7 @@ export class SyncEngine {
 	private async takeUnignored(): Promise<void> {
 		for (const [fileId, path] of [...this.ignoredChanges]) {
 			if (!this.started) break;
-			if (this.leftAlone(path) || this.leftAloneIds.has(fileId)) continue;
+			if (this.leftovers.has(path) || this.leftAlone(path) || this.leftAloneIds.has(fileId)) continue;
 			try {
 				// (Null: gone from the vault, or from what this workspace may see. The log told of that.)
 				const file = await this.fileById(fileId);

@@ -67,6 +67,11 @@ export interface EngineEvents {
 	 * demand, and it was moved away, for the whole file to come down there.
 	 */
 	unsaved: { path: string; copy: string; deleted?: boolean; closed?: boolean; standIn?: boolean };
+	/**
+	 * What was at the place of a file that an older version was removing from this device as it ended, and that neither this device nor the server had
+	 * like that: it's kept on this device only.
+	 */
+	'kept-aside': { path: string; copy: string };
 	/** The server's change was written to (or removed from) this device's disk: for apps to pick it up. */
 	'remote-file': { path: string; deleted: boolean };
 	/** A note made on this device is now on the server and can be edited live. */
