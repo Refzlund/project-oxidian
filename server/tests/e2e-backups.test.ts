@@ -263,7 +263,7 @@ describe('by its name, whatever is in it and whatever its device says', () => {
 
 	const KINDS = ['md', 'csv', 'xlsx'];
 	const NAMED = KINDS.flatMap((kind) => [[`In/a.${kind}`, `In/a.${kind}.bak`], [`In/b.${kind}`, `In/b.old.${kind}`]].map(([a, backup]) => ({ kind, a, backup, tag: `${kind}-${a[3]}` })));
-	const theirs = () => Object.fromEntries(NAMED.map(({ kind, a, tag }) => [a, { text: wordsOf(kind, tag), by: 'mark' as const }]));
+	const theirs = (some = NAMED) => Object.fromEntries(some.map(({ kind, a, tag }) => [a, { text: wordsOf(kind, tag), by: 'mark' as const }]));
 	/** A program copies each file beside itself, and writes on in it. */
 	async function save(n: number, tags = (tag: string) => tag, some = NAMED): Promise<void> {
 		for (const { a, backup } of some) write(backup, text(a)!);
@@ -300,28 +300,31 @@ describe('by its name, whatever is in it and whatever its device says', () => {
 			for (const { kind, backup, tag } of some) expect(text(backup, laptop)).toBe(wordsOf(kind, tag, undefined, 2));
 		});
 
-	test('its file is deleted, and another one gets that name: what is shared stays as it was, and nothing of the other one is in it', async () => {
-		await start({ 'x.md': 'x\n' }, theirs());
-		await save(1);
-		const backups = NAMED.map(({ backup }) => backup).sort();
-		await share(...backups);
-		const shared = sent();
-		expect(shared).toEqual(NAMED.map(({ tag }) => `plum ${tag}-0`).sort());
-		for (const { a } of NAMED) remove(a);
-		await back(2);
-		world.server.advance(3 * 24 * 60 * 60_000);
-		await world.settle(2);
-		expect(has()).toEqual([...backups, 'x.md'].sort());
-		await laptop.engine.api.setPathSetting('folder', 'In', 'hidden');
-		for (const { kind, a, tag } of NAMED) write(a, wordsOf(kind, `other-${tag}`));
-		await back(2);
-		for (const { a } of NAMED) await laptop.engine.api.setPathSetting('file', (await idOf(a))!, 'hidden');
-		await laptop.engine.api.setPathSetting('folder', 'In', null);
-		await back(2);
-		for (const n of [1, 2]) await save(n, (tag) => `other-${tag}`);
-		expect(sent()).toEqual(shared);
-		expect(await waits()).toEqual(backups);
-	});
+	// (Kind by kind: once five files went within a minute, a device waits seconds before it tells of any, `MANY_GO` in engine.ts.)
+	for (const kind of KINDS)
+		test(`its file is deleted, and another one gets that name: what is shared stays as it was, and nothing of the other one is in it (${kind})`, async () => {
+			const some = NAMED.filter((named) => named.kind === kind);
+			await start({ 'x.md': 'x\n' }, theirs(some));
+			await save(1, undefined, some);
+			const backups = some.map(({ backup }) => backup).sort();
+			await share(...backups);
+			const shared = sent();
+			expect(shared).toEqual(some.map(({ tag }) => `plum ${tag}-0`).sort());
+			for (const { a } of some) remove(a);
+			await back(2);
+			world.server.advance(3 * 24 * 60 * 60_000);
+			await world.settle(2);
+			expect(has()).toEqual([...backups, 'x.md'].sort());
+			await laptop.engine.api.setPathSetting('folder', 'In', 'hidden');
+			for (const { a, tag } of some) write(a, wordsOf(kind, `other-${tag}`));
+			await back(2);
+			for (const { a } of some) await laptop.engine.api.setPathSetting('file', (await idOf(a))!, 'hidden');
+			await laptop.engine.api.setPathSetting('folder', 'In', null);
+			await back(2);
+			for (const n of [1, 2]) await save(n, (tag) => `other-${tag}`, some);
+			expect(sent()).toEqual(shared);
+			expect(await waits()).toEqual(backups);
+		});
 
 	test('a new file that is given such a name waits as if it had been made there', async () => {
 		await start({ 'In/open.md': 'open\n' }, theirs());
