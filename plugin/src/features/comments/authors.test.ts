@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { Person } from '@oxidian/protocol'
-import { authorLook, colorFromId, commentAuthor, LOCAL_AUTHOR, luminance } from './authors'
+import { colorFromId, luminance } from '../../shared/person-color'
+import { authorLook, commentAuthor, LOCAL_AUTHOR } from './authors'
 
 const person = (personId: string, name: string, extra: Partial<Person> = {}): Person => ({ personId, name, admin: false, removed: false, ...extra })
 const people = [person('p-arthur', 'Arthur', { color: '#FF0000' }), person('p-basia', 'Basia'), person('p-gone', 'Carl', { removed: true, color: '#00aa00' })]

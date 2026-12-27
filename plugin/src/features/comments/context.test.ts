@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import type { Person } from '@oxidian/protocol'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
-import { colorFromId, type SyncIdentity } from './authors'
+import { colorFromId } from '../../shared/person-color'
+import type { SyncIdentity } from './authors'
 import type { CommentsContext as Context, CommentsPorts } from './context.svelte'
 
 /*
