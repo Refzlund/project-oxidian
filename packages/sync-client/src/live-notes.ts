@@ -32,6 +32,10 @@ const DOC = 'doc:';
 const noteOf = (key: string) => (key.startsWith(DOC) ? fileOfKey(key.slice(DOC.length)) : null);
 /** How soon a write the store refused is tried again, and how long that wait may grow. */
 const [FIRST_RETRY_MS, LAST_RETRY_MS] = [1000, 60_000];
+/** How many times in a row a note that is started over is opened again at once (`NoteDocs.openAgain`), and the longest wait after that. */
+const [OPENINGS_AT_ONCE, LONGEST_OPENING_WAIT_MS] = [5, 60_000];
+/** Started over this long after its last opening went out, a note is in no such row. */
+const OPENINGS_APART_MS = 10_000;
 
 export interface LiveNote {
 	fileId: string;
@@ -1028,6 +1032,7 @@ export class NoteDocs {
 		let live = this.live.get(fileId);
 		if (!live) live = this.startLive(fileId);
 		live.refs++;
+		this.waitNoMore(fileId);
 		// The level (read-only or not) comes with "opened"; the editor shouldn't bind before it knows.
 		if (this.conn.connected) await live.ready;
 		const entry = live;
@@ -1056,6 +1061,7 @@ export class NoteDocs {
 			entry.awareness.destroy();
 			entry.presence.destroy();
 			this.live.delete(fileId);
+			this.forgetOpenings(fileId);
 			this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
 			this.dirty.add(fileId);
 			this.scheduleFlush();
@@ -1195,6 +1201,7 @@ export class NoteDocs {
 				entry.awareness.destroy();
 				entry.presence.destroy();
 				this.live.delete(fileId);
+				this.forgetOpenings(fileId);
 				this.conn.send(JSON.stringify({ t: 'close', file: fileId }));
 			}
 		};
@@ -1206,6 +1213,7 @@ export class NoteDocs {
 			live.opened = false;
 			this.sendOpen(fileId);
 		}
+		for (const fileId of [...this.openings.keys()]) this.forgetOpenings(fileId);
 	}
 
 	/**
@@ -1324,7 +1332,10 @@ export class NoteDocs {
 			const levelWas = live.level;
 			live.level = msg.level;
 			live.opened = true;
-			if (msg.level !== levelWas) for (const fn of [...live.levelChanged]) fn();
+			if (msg.level !== levelWas) {
+				this.waitNoMore(msg.file);
+				for (const fn of [...live.levelChanged]) fn();
+			}
 			this.leveled(msg.file, msg.level);
 			live.settle();
 			if (!leftOut) this.sent(msg.file);
@@ -1383,7 +1394,7 @@ export class NoteDocs {
 		if (keep && this.asGiven.has(fileId)) {
 			const text = this.textHere(fileId);
 			if (text !== null) await keep(text, text);
-			if (this.live.get(fileId)?.opened === false) this.sendOpen(fileId);
+			if (this.live.get(fileId)?.opened === false) this.openAgain(fileId);
 			return;
 		}
 		if (stays) this.stillHere(fileId);
@@ -1427,7 +1438,7 @@ export class NoteDocs {
 		const live = this.live.get(fileId);
 		if (live) {
 			live.opened = false;
-			this.sendOpen(fileId);
+			this.openAgain(fileId);
 			for (const fn of [...live.layoutChanged]) fn();
 		}
 	}
@@ -1493,6 +1504,8 @@ export class NoteDocs {
 		if (sameLayout(old, layout)) return;
 
 		this.layouts.set(fileId, layout);
+		// (Another note, as the server sees it: its opening waits for nothing that came before.)
+		this.forgetOpenings(fileId);
 		// (Through the queue, behind the new segments' documents: refused by the store, it's reported and tried again there.)
 		this.keep(`layout:${fileId}`, () => this.layouts.get(fileId));
 		const removed = old.keys.filter((key) => !layout.keys.includes(key));
@@ -1614,6 +1627,7 @@ export class NoteDocs {
 	async drop(fileId: string, reason: 'hidden' | 'deleted' = 'deleted'): Promise<void> {
 		this.letGo(fileId, reason);
 		this.live.delete(fileId);
+		this.forgetOpenings(fileId);
 		const layout = await this.layoutOf(fileId);
 		for (const key of layout.keys) {
 			this.docs.get(key)?.destroy();
@@ -1772,6 +1786,7 @@ export class NoteDocs {
 		this.cancelRetry = null;
 		this.sendTimers.clear();
 		this.layoutChecks.clear();
+		for (const fileId of [...this.openings.keys()]) this.forgetOpenings(fileId);
 		// Gathered for a socket that is gone: the next start's catch-up sends them.
 		for (const fileId of this.outgoing.keys()) this.dirty.add(fileId);
 		this.outgoing.clear();
@@ -1852,8 +1867,9 @@ export class NoteDocs {
 				.finally(() => (this.markingHttp = null));
 			return;
 		}
-		// (A presence alone carries no edits, and an older server never answers one: it holds up no mark.)
-		for (const live of this.live.values()) if (!live.opened && !live.presenceOnly) return;
+		// (A presence alone carries no edits, and an older server never answers one: it holds up no mark. Nor does a note whose opening
+		// waits: it was just started over from the server's copy, and what is written in it since goes over HTTP.)
+		for (const [fileId, live] of this.live) if (!live.opened && !live.presenceOnly && !this.openings.get(fileId)?.cancel) return;
 		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
 			this.markOnSocket = true;
 			this.markSent = this.made;
@@ -1875,8 +1891,51 @@ export class NoteDocs {
 		console.error('[Oxidian] Sync: telling the server which edits it has failed.', error);
 	}
 
+	/**
+	 * Each note's openings after it was started over (`openAgain`): how many close after one another, when the last one went out, and, while
+	 * the next one waits, what cancels it.
+	 */
+	private readonly openings = new Map<string, { n: number; at: number; cancel?: () => void }>();
+
+	/**
+	 * @description Opens a note that is open here once more, as it was started over from the server's copy (`reset`). At once, as a rule.
+	 *   But that opening can be refused too, or what is written in the note right after it, as fast as the server answers: after a few in a
+	 *   row each one waits, a second and then twice as long each time, up to a minute. Meanwhile the note is whole, and edits go over HTTP.
+	 * → KEY: for nothing else. Whatever opens the note for another reason (a new connection, new segments, the person: `waitNoMore`) goes at
+	 *   once, and takes the place of the one that waits.
+	 */
+	private openAgain(fileId: string): void {
+		const last = this.openings.get(fileId);
+		if (last?.cancel || this.stopped) return;
+		const n = last && this.clock.now() - last.at < OPENINGS_APART_MS ? last.n + 1 : 1;
+		const open = () => {
+			this.openings.set(fileId, { n, at: this.clock.now() });
+			this.sendOpen(fileId);
+		};
+		if (n <= OPENINGS_AT_ONCE) return open();
+		const wait = Math.min(1000 * 2 ** (n - OPENINGS_AT_ONCE - 1), LONGEST_OPENING_WAIT_MS);
+		this.openings.set(fileId, { n, at: this.clock.now(), cancel: this.clock.after(wait, open) });
+	}
+
+	/** The note is closed, another one to the server, or all are opened anew: no opening of it waits, and the next one begins a new row. */
+	private forgetOpenings(fileId: string): void {
+		this.openings.get(fileId)?.cancel?.();
+		this.openings.delete(fileId);
+	}
+
+	/** The person opened the note, or may do something else with it now: an opening of it that waits goes out, and later ones begin a new row. */
+	private waitNoMore(fileId: string): void {
+		if (this.openings.get(fileId)?.cancel) this.sendOpen(fileId);
+		this.openings.delete(fileId);
+	}
+
 	/** "Open", with this device's state vector of every segment it has. */
 	private sendOpen(fileId: string): void {
+		const waits = this.openings.get(fileId);
+		if (waits?.cancel) {
+			waits.cancel();
+			this.openings.set(fileId, { n: waits.n, at: this.clock.now() });
+		}
 		if (this.live.get(fileId)?.presenceOnly) {
 			this.conn.send(JSON.stringify({ t: 'open', file: fileId, sv: toBase64(Y.encodeStateVector(new Y.Doc())), presence: true }));
 			return;

@@ -1300,6 +1300,214 @@ describe('a note started again from the server (`reset`)', () => {
 		});
 });
 
+describe('a note that the server refuses again and again', () => {
+	/** `n1` open over a socket, on a clock moved by hand, where the server refuses what this device has, or the opening itself. */
+	async function refusedAtEachOpening() {
+		let now = 0;
+		let timers: { at: number; fn: () => void }[] = [];
+		const clock = {
+			now: () => now,
+			after: (ms: number, fn: () => void) => {
+				const timer = { at: now + ms, fn };
+				timers.push(timer);
+				return () => void (timers = timers.filter((t) => t !== timer));
+			}
+		};
+		const state = () => ({ update: toBase64(Y.encodeStateAsUpdate(new Y.Doc())), sv: toBase64(Y.encodeStateVector(new Y.Doc())) });
+		const server = { layout: { layout: 0, keys: ['n1'] }, isGone: false, answers: Promise.resolve() };
+		const api = {
+			noteState: async (key: string) => {
+				if (server.isGone) throw new SyncError('network');
+				await server.answers;
+				if (key.startsWith('n1') && !server.layout.keys.includes(key)) throw new SyncError('old-epoch', 409);
+				return state();
+			},
+			noteLayout: async () => server.layout,
+			proposeLayout: async () => Promise.reject(new SyncError('conflict', 409)),
+			noteUpdate: async () => {}
+		};
+		const sent: { t: string }[] = [];
+		const conn = { connected: true, send: (data: string | Uint8Array) => (typeof data === 'string' && sent.push(JSON.parse(data)), true) };
+		const notes = new NoteDocs(api as unknown as Api, new MemoryStore(), conn as unknown as Connection, clock, () => {}, { name: 'd', color: '#000' });
+		notes.refused = (fileId) =>
+			void notes
+				.reset(fileId, () => {})
+				.catch(() => {})
+				.finally(() => notes.settled(fileId));
+		const count = (t: string) => sent.filter((m) => m.t === t).length;
+		let isAnswered = false;
+		const answer = (level: 'read' | 'edit' = 'read') => {
+			const { layout, keys } = server.layout;
+			isAnswered = true;
+			notes.handle({ t: 'opened', file: 'n1', keys, layout, level, ...state(), ...(keys.length > 1 ? { svs: Object.fromEntries(keys.map((key) => [key, state().sv])) } : {}) } as never);
+		};
+		const write = async () => textOf(await notes.doc(server.layout.keys[0])).insert(0, 'x');
+		/** What was written since the note was opened is refused; and with no answer to its last opening yet, that is. */
+		const refuse = async () => {
+			if (isAnswered) await write();
+			isAnswered = false;
+			notes.handle({ t: 'error', file: 'n1', code: 'forbidden' } as never);
+			await Bun.sleep(1);
+		};
+		/** Lets `ms` pass, with what is due in it. */
+		const pass = async (ms: number) => {
+			for (const end = now + ms; ; ) {
+				const next = timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at)[0];
+				now = next?.at ?? end;
+				if (!next) break;
+				timers = timers.filter((t) => t !== next);
+				next.fn();
+			}
+			await Bun.sleep(1);
+		};
+		const opening = notes.open('n1');
+		await Bun.sleep(1);
+		answer();
+		const note = await opening;
+		return { notes, note, server, count, opens: () => count('open'), answer, write, refuse, pass };
+	}
+	/** The same, up to where its next opening waits: for a second. */
+	async function waiting() {
+		const s = await refusedAtEachOpening();
+		for (let i = 0; i < 6; i++) {
+			await s.refuse();
+			// (Written in at each of the first, and the openings themselves refused after that.)
+			if (i < 3) s.answer();
+		}
+		// (Refused once more meanwhile, over HTTP: it waits already.)
+		await s.refuse();
+		expect(s.opens()).toBe(1 + 5);
+		return { ...s, before: s.opens() };
+	}
+
+	test('after a few in a row each opening waits, longer each time, up to a minute; the note is whole meanwhile', async () => {
+		const s = await waiting();
+		for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60]) {
+			const before = s.opens();
+			expect(s.note.ready?.()).toBe(true);
+			await s.pass(seconds * 1000 - 1);
+			expect([seconds, s.opens() - before]).toEqual([seconds, 0]);
+			await s.pass(1);
+			expect([seconds, s.opens() - before]).toEqual([seconds, 1]);
+			await s.refuse();
+		}
+	});
+
+	test('refused now and then: opened at once each time', async () => {
+		const s = await refusedAtEachOpening();
+		for (let i = 0; i < 20; i++) {
+			await s.pass(10_000);
+			const before = s.opens();
+			await s.refuse();
+			expect(s.opens() - before).toBe(1);
+			if (i % 2) s.answer();
+		}
+	});
+
+	for (const [what, act] of [
+		['a new connection', (s) => s.notes.reopenAll()],
+		['the person opens it, in another pane', (s) => void s.notes.open('n1')],
+		['the person closes it and opens it again', (s) => (s.note.close(), void s.notes.open('n1'))],
+		[
+			'new segments',
+			(s) => {
+				s.server.layout = { layout: 1, keys: ['n1~1', 'n1~2'] };
+				s.notes.handle({ t: 'layout', file: 'n1', ...s.server.layout } as never);
+			}
+		],
+		// (The answer to an opening that went out before the note was started over.)
+		['the person may edit it now', (s) => s.answer('edit')]
+	] as [string, (s: Awaited<ReturnType<typeof waiting>>) => void][])
+		test(`${what}: opened at once, once, and what waited is over`, async () => {
+			const s = await waiting();
+			act(s);
+			await Bun.sleep(1);
+			expect(s.opens() - s.before).toBe(1);
+			s.answer('edit');
+			await s.pass(120_000);
+			expect(s.opens() - s.before).toBe(1);
+			expect(s.note.level === 'edit' || what.includes('closes')).toBe(true);
+
+			// And those before it count no more. (New segments are the server's doing: refused on them too, it is the same row.)
+			if (what === 'new segments') return;
+			const again = await waiting();
+			act(again);
+			await Bun.sleep(1);
+			for (let i = 1; i <= 5; i++) {
+				await again.refuse();
+				expect(again.opens() - again.before).toBe(1 + i);
+			}
+		});
+
+	test('started over with new segments while it waits: opened at once, once', async () => {
+		const s = await waiting();
+		await s.write();
+		s.server.layout = { layout: 1, keys: ['n1~1', 'n1~2'] };
+		await s.refuse();
+		expect(s.opens() - s.before).toBe(1);
+		await s.pass(120_000);
+		expect(s.opens() - s.before).toBe(1);
+	});
+
+	test('an opening that went out and has no answer yet holds up what this device tells of its edits', async () => {
+		const s = await refusedAtEachOpening();
+		await s.refuse();
+		expect(s.opens()).toBe(2);
+		s.notes.markAfterCommit();
+		await s.pass(5000);
+		expect(s.count('mark')).toBe(0);
+		s.answer();
+		await s.pass(5000);
+		expect(s.count('mark')).toBe(1);
+	});
+
+	test("the server's copy can't be had: nothing is opened or waits, and once it can, the note is opened at once", async () => {
+		const s = await refusedAtEachOpening();
+		await s.write();
+		s.server.isGone = true;
+		for (let i = 0; i < 20; i++) await s.refuse();
+		expect(s.opens()).toBe(1);
+		s.server.isGone = false;
+		await s.refuse();
+		expect(s.opens()).toBe(2);
+	});
+
+	test('while it waits, what is written in other notes is told of, and what is written in it goes over HTTP', async () => {
+		const s = await waiting();
+		textOf(await s.notes.doc('n2')).insert(0, 'words');
+		s.note.text.insert(0, 'more');
+		expect(s.notes.notSent('n1')).toBe(true);
+		await s.pass(300);
+		await s.pass(300);
+		expect([s.opens() - s.before, s.notes.notSent('n1'), s.count('mark')]).toEqual([0, false, 1]);
+	});
+
+	for (const [what, end] of [
+		['sync stops', (s) => s.notes.stop()],
+		['the note is closed', (s) => s.note.close()],
+		['the note goes', (s) => s.notes.drop('n1')]
+	] as [string, (s: Awaited<ReturnType<typeof waiting>>) => unknown][])
+		test(`${what} while it waits: nothing waits any more, and nothing of it is opened`, async () => {
+			const s = await waiting();
+			await end(s);
+			expect((Reflect.get(s.notes, 'openings') as Map<string, unknown>).size).toBe(0);
+			await s.pass(120_000);
+			expect(s.opens()).toBe(s.before);
+		});
+
+	test('sync stops while the server is asked for its copy: the note is not opened again after that', async () => {
+		const s = await refusedAtEachOpening();
+		let answer = () => {};
+		s.server.answers = new Promise((resolve) => (answer = resolve));
+		await s.refuse();
+		await s.notes.stop();
+		answer();
+		await Bun.sleep(1);
+		expect(s.opens()).toBe(1);
+	});
+
+});
+
 describe("an opening's callbacks", () => {
 	/** The server's answer to opening `fileId` in one segment, with the person's `level`. */
 	const opened = (fileId: string, level: 'read' | 'edit') =>
