@@ -22,6 +22,7 @@
 import { PDFArray, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFHexString, PDFName, PDFNumber, PDFOptionList, PDFRadioGroup, PDFRef, PDFString, PDFTextField, rgb, StandardFonts, type PDFFont, type PDFImage, type PDFPage } from '@cantoo/pdf-lib'
 import type { BookmarkAnnotation, CoverAnnotation, FieldAnnotation, HighlightAnnotation, PageNumber, TextMarkStyle, UserPoint, UserRect } from '../core/types'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
+import { pictureOnly, uprightMatrix } from './jpeg'
 import { openForWrite } from './load'
 import { readOutline, remapOutline, wrapPageContent, writeOutline, type OutlineToWrite } from './objects'
 import { moveAnnotations, type StayedBehind } from './piece-annotations'
@@ -544,8 +545,10 @@ export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<
 
 	if (item.kind === 'image') {
 		images.Img = await ctx.images(item.bytes)
+		// (A PDF doesn't read how a JPEG says it's turned, as the view does.)
+		const upright = uprightMatrix(item.bytes)
 		const [l, b, r, t] = item.rect
-		return { ops: `q ${state(false)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Img Do Q`, bounds: item.rect, states, fonts, images }
+		return { ops: `q ${state(false)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm ${upright ? `${upright.map(num).join(' ')} cm ` : ''}/Img Do Q`, bounds: item.rect, states, fonts, images }
 	}
 
 	if (item.kind === 'piece') {
@@ -882,7 +885,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 		images: async (data) => {
 			let image = imageCache.get(data)
 			if (!image) {
-				image = data[0] === 0x89 ? await doc.embedPng(data) : await doc.embedJpg(data)
+				image = data[0] === 0x89 ? await doc.embedPng(data) : await doc.embedJpg(pictureOnly(data))
 				imageCache.set(data, image)
 			}
 			return image

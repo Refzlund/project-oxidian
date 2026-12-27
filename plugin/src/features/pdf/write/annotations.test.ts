@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFStream, PDFString, type PDFNumber, type PDFWidgetAnnotation } from '@cantoo/pdf-lib'
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFStream, PDFString, type PDFNumber, type PDFWidgetAnnotation } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,7 @@ import type { UserRect } from '../core/types'
 import { companionToExport, exportAnnotations, wrapText, type ExportItem, type ExportOptions } from './annotations'
 import { drawingItems, type DrawingItemDeps, type PlacedElement } from './drawing-items'
 import { contains, identity, safeDecode, walkContent, walkPage, type ContentEvent } from './content'
+import { exifSegment, quarters, segment, withSegments } from './jpeg-in-tests'
 import { readEncryption } from './load'
 import { fieldsOf, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
 
@@ -659,6 +660,42 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 		expect(asked[0].maxHeight).toBeGreaterThan(6 * 12 * 1.2)
 		// (One that fits.)
 		for (const { rect, drawn } of await written(shape('script', { text: '漢字' }), picture(30))) for (const box of [rect, ...drawn]) expect(rounded(box)).toEqual([100, 522.5, 190, 537.5])
+	})
+})
+
+describe('photos', () => {
+	/** What a photo with a segment more looks like in a copy: its quarters, row by row, and the file's bytes of it. */
+	async function inCopy(bytes: Uint8Array, mode: 'editable' | 'flatten') {
+		const blank = await PDFDocument.create()
+		blank.addPage([100, 100])
+		const copy = (await exportAnnotations(await blank.save(), [{ kind: 'image', id: 'p', page: 1, rect: [20, 30, 80, 70], bytes }], { mode })).bytes
+		const { width, data } = await renderer.renderPage(copy, 1, 72)
+		const names = { red: [255, 0, 0], green: [0, 200, 0], blue: [0, 0, 255], yellow: [255, 255, 0], white: [255, 255, 255] }
+		const at = (x: number, y: number) => {
+			const from = (y * width + x) * (data.length / (width * 100))
+			return Object.entries(names).find(([, colour]) => colour.every((v, i) => Math.abs(v - data[from + i]) < 30))?.[0]
+		}
+		const doc = await PDFDocument.load(copy)
+		const pictures = doc.context.enumerateIndirectObjects().flatMap(([, object]) => (object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype')) === PDFName.of('Image') ? [object.contents] : []))
+		return { seen: [at(24, 34), at(75, 34), at(24, 65), at(75, 65)].join(' '), around: [at(15, 50), at(85, 50), at(50, 25), at(50, 75)].join(' '), pictures }
+	}
+
+	test('one that says how it’s turned is seen as the view shows it', async () => {
+		// (As a browser draws each.)
+		const seen = ['red green blue yellow', 'green red yellow blue', 'yellow blue green red', 'blue yellow red green', 'red blue green yellow', 'blue red yellow green', 'yellow green blue red', 'green yellow red blue']
+		for (const mode of ['editable', 'flatten'] as const) {
+			for (const [i, expected] of seen.entries()) {
+				const { seen, around } = await inCopy(withSegments(quarters, exifSegment(i + 1)), mode)
+				expect({ orientation: i + 1, seen, around }).toEqual({ orientation: i + 1, seen: expected, around: 'white white white white' })
+			}
+		}
+	})
+
+	test('its picture is in the file as it was, with nothing but the picture', async () => {
+		for (const mode of ['editable', 'flatten'] as const) {
+			const { pictures } = await inCopy(withSegments(quarters, exifSegment(1), segment(0xfe, 'A comment')), mode)
+			expect(pictures.map((bytes) => new Uint8Array(bytes))).toEqual([quarters])
+		}
 	})
 })
 
