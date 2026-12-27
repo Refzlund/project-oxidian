@@ -821,6 +821,24 @@ describe('two people in one drawing, live', () => {
 		}
 	})
 
+	test('words that go with a change made here before they arrived are told too, and none of another drawing’s', async () => {
+		const { vault, view, session } = await openView({ Sketch: noteText([{ ...rect, text: 'Start' }, pin]), Other: noteText([rect]) }, 'Sketch')
+		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		const both = noteText([{ ...rect, text: 'Hers' }, { ...rect, text: 'His' }, pin])
+		let from = notices.length
+		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, x: 77 } : e)))
+		view.liveIncoming(both)
+		expect(view.liveText()).not.toContain('His')
+		expect(notices.slice(from).join()).toContain('This one isn’t: His')
+
+		view.liveSent(view.liveText())
+		view.liveIncoming(both)
+		from = notices.length
+		await view.loadFile(vault.file('Other'))
+		session.edit((els) => els.map((e) => ({ ...e, x: 5 })))
+		expect(notices.slice(from)).toEqual([])
+	})
+
 	test('a second drawing further down in the note, with the same shape in it, stays as it is', async () => {
 		const copy = drawingBlock({ version: 1, elements: [{ ...rect, x: 2 }] })
 		const { a, b, offline, online } = await pair(noteText([rect], `\nBefore\n\n${copy}\n`), 1)

@@ -7,10 +7,11 @@ import { isElement, type DrawingElement } from './model';
 	Two people who change one shape at the same moment each leave a line of it in the note. Everybody sees the first. The others stay
 	where they are until somebody changes that very shape: then all of its lines go, and one new line stands for them.
 
-	→ KEY: so nobody touches a line of a shape they didn't change, not even to tidy up. Two who tidied at once each kept another line and
+	→ KEY: so changing another shape touches no line of it, not even to tidy up. Two who tidied at once each kept another line and
 	  took the other's out, and the shape was gone. And a line written anew as a tidy-up brought back what somebody else had just deleted
 	  or moved on.
-	→ KEY: they keep their place among the lines too: a line that is moved is taken out and written anew.
+	→ KEY: they keep their place among the lines too: a line that is moved is taken out and written anew. So to bring a shape to the front
+	  is to change it: written there all together, its lines were twice as many each time two people did so at once.
 */
 
 /** The lines that a block's `elements` are written as, with those that aren't shown and stay (see above). */
@@ -39,8 +40,7 @@ export function linesOver(elements: readonly DrawingElement[], lineOf: (element:
 	}
 	if (!stays.size) return lines;
 
-	// Each after the last shown one before it that is where it was. A shape brought to the front takes its own along: left behind, one of
-	// them would be the first, and shown.
+	// Each after the last shown one before it that is where it was. Those of a shape that is moved among the others go.
 	const inOrder = longestRising([...slots.keys()].flatMap((id) => shown.get(id) ?? []));
 	const slotAt = new Map([...shown].filter(([, at]) => inOrder.has(at)).map(([id, at]) => [at, slots.get(id)!]));
 	const after = new Map<number, string[]>();
@@ -48,9 +48,8 @@ export function linesOver(elements: readonly DrawingElement[], lineOf: (element:
 	had.forEach((line, at) => {
 		last = slotAt.get(at) ?? last;
 		const id = stays.get(at);
-		if (id === undefined) return;
-		const slot = inOrder.has(shown.get(id)!) ? last : slots.get(id)!;
-		after.set(slot, [...(after.get(slot) ?? []), line]);
+		if (id === undefined || !inOrder.has(shown.get(id)!)) return;
+		after.set(last, [...(after.get(last) ?? []), line]);
 	});
 	return lines.flatMap((line, slot) => [line, ...(after.get(slot) ?? [])]);
 }

@@ -295,10 +295,13 @@ function toWholeLines(from: string, c: TextChange): TextChange {
 	const end = c.at + c.remove;
 	const start = c.at === 0 ? 0 : from.lastIndexOf('\n', c.at - 1) + 1;
 	// Whole lines already (an insert or removal of complete lines at a line start): nothing to widen.
-	const endsLine = end === from.length || (end > start && from[end - 1] === '\n') || (c.remove === 0 && c.insert.endsWith('\n'));
+	// (What is put in without its line ending goes on in the line after it, an empty one mostly. That line goes along: taken out by
+	// somebody else at that moment, it would leave the one after it on this very line.)
+	const goesOn = c.insert !== '' && !c.insert.endsWith('\n');
+	const endsLine = end === from.length || (end > start && from[end - 1] === '\n' && !goesOn) || (c.remove === 0 && c.insert.endsWith('\n'));
 	if (start === c.at && endsLine) return c;
 	const next = from.indexOf('\n', end);
-	const stop = end > c.at && from[end - 1] === '\n' ? end : next === -1 ? from.length : next + 1;
+	const stop = end > c.at && from[end - 1] === '\n' && !goesOn ? end : next === -1 ? from.length : next + 1;
 	return { at: start, remove: stop - start, insert: from.slice(start, c.at) + c.insert + from.slice(end, stop) };
 }
 

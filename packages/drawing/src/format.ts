@@ -273,13 +273,15 @@ export function readDrawingNote(text: string): { drawing: ParsedDrawing; block: 
  */
 export function writeDrawingNote(text: string, drawing: ParsedDrawing, over = text): string {
 	const block = findDrawingBlocks(text)[0];
-	// (With the line endings the block has. Else every line changed: two people's first changes at once then left two whole blocks.)
-	const inItsLines = (written: string) => (block && text.slice(block.from, block.to).includes('\r\n') ? written.replace(/\r?\n/g, '\r\n') : written);
-	const blockText = inItsLines(drawingBlock(drawing, (over === text ? block : findDrawingBlocks(over)[0])?.source));
-	const section = inItsLines(textSection(drawing));
 	textSectionPattern.lastIndex = 0;
 	const hasSection = textSectionPattern.test(text);
 	textSectionPattern.lastIndex = 0;
+	// → GOTCHA: a note without a text section keeps its Windows line endings: with every line changed, two people's first changes at once
+	//   left two whole blocks, and shapes were gone. One with a section gets plain ones, as an older plugin writes it: beside one of
+	//   those, a line written with the others put itself outside the block.
+	const inItsLines = (written: string) => (!hasSection && block && text.slice(block.from, block.to).includes('\r\n') ? written.replace(/\r?\n/g, '\r\n') : written);
+	const blockText = inItsLines(drawingBlock(drawing, (over === text ? block : findDrawingBlocks(over)[0])?.source));
+	const section = textSection(drawing);
 
 	let out: string;
 	if (block) {
@@ -298,7 +300,7 @@ export function writeDrawingNote(text: string, drawing: ParsedDrawing, over = te
 	// No section yet: put it right after the block.
 	const at = findDrawingBlocks(out)[0];
 	const after = out.slice(at.to);
-	return out.slice(0, at.to) + '\n\n' + section + (after.startsWith('\n') ? after : after ? '\n' + after : '\n');
+	return out.slice(0, at.to) + inItsLines(`\n\n${section}`) + (/^\r?\n/.test(after) ? after : inItsLines('\n') + after);
 }
 
 /**

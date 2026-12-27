@@ -11,10 +11,15 @@ const words = (told: { hidden: string }[]) => told.map(({ hidden }) => hidden)
 function person(mine?: ReturnType<typeof drawing>) {
 	const lost = new LostWords()
 	expect(lost.opened(start)).toEqual([])
-	if (mine) expect(lost.changed(mine)).toEqual([])
+	/** A change made here, and what the note has then. */
+	const changes = (to: ReturnType<typeof drawing>, note = to) => {
+		lost.changed(to)
+		return words(lost.wrote(() => note))
+	}
+	if (mine) expect(changes(mine)).toEqual([])
 	/** Another version arrives, and is shown. */
 	const arrives = (theirs: ReturnType<typeof drawing>) => words(lost.arrived(theirs, theirs))
-	return { lost, arrives, changes: (to: ReturnType<typeof drawing>) => words(lost.changed(to)) }
+	return { lost, arrives, changes }
 }
 
 describe('words that lost to others', () => {
@@ -32,6 +37,17 @@ describe('words that lost to others', () => {
 		expect(arrives(both)).toEqual([])
 		expect(changes(drawing({ text: 'Hers', x: 5 }))).toEqual(['Mine'])
 		expect(changes(drawing({ text: 'Hers', x: 6 }))).toEqual([])
+	})
+
+	test('not told while the note still has them, nor once the shape says them', () => {
+		const { lost, arrives, changes } = person(drawing({ text: 'Hers' }))
+		arrives(both)
+		// (Another shape moved; this one's place not rounded yet.)
+		expect(changes(drawing({ text: 'Hers', x: 0.0001 }, { id: 'r2' }), drawing({ text: 'Hers' }, { text: 'Mine' }, { id: 'r2' }))).toEqual([])
+		expect(changes(drawing({ text: 'Mine' }))).toEqual([])
+		arrives(both)
+		expect(lost.opened(drawing({ id: 'r3' }))).toEqual([])
+		expect(changes(drawing({ id: 'r3', x: 5 }))).toEqual([])
 	})
 
 	test('a third person, whichever of the two came first', () => {
@@ -63,10 +79,10 @@ describe('words that lost to others', () => {
 	})
 
 	test('the same words lost again are told again; others’ later words are no loss', () => {
-		const { lost, arrives } = person(drawing({ text: 'Mine' }))
+		const { changes, arrives } = person(drawing({ text: 'Mine' }))
 		expect(arrives(both)).toEqual(['Mine'])
 		arrives(drawing({ text: 'Hers' }))
-		lost.changed(drawing({ text: 'Mine' }))
+		changes(drawing({ text: 'Mine' }))
 		expect(arrives(both)).toEqual(['Mine'])
 
 		const other = person(drawing({ text: 'Mine' }))

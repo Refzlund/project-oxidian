@@ -31,11 +31,11 @@ describe('a shape with a line of each of those who changed it at the same moment
 		expect(after(text, (shapes) => shapes.filter(({ id }) => id !== 'a'))).toEqual([b, c]);
 	});
 
-	test('brought to the front or passed by, it shows the same one, and the lines of the others stay in their order', () => {
+	test('brought to the front, it shows the same one, in one line; passed by, its lines stay in their order', () => {
 		const front = (id: string) => (shapes: DrawingElement[]) => [...shapes.filter((el) => el.id !== id), ...shapes.filter((el) => el.id === id)];
-		expect(after(note(a, a2, b, c), front('a'))).toEqual([b, c, a, a2]);
+		expect(after(note(a, a2, b, c), front('a'))).toEqual([b, c, a]);
 		expect(after(note(a, a2, b, c), front('b'))).toEqual([a, a2, c, b]);
-		// (The same as moving `c` back, which takes no other line out.)
+		// (The same as moving `c` back, which takes no line of `a` out.)
 		expect(after(note(a, b, a2, c), front('b'))).toEqual([a, c, b, a2]);
 	});
 

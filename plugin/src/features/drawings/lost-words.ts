@@ -39,35 +39,38 @@ export class LostWords {
 	#wrote = new Map<string, string>()
 	/** What a shape said as it was last changed here in another way: a line of this person's has those words, though not as theirs. */
 	#moved = new Map<string, string>()
-	/** Hidden words that nobody here was told of: they go with the next change of their shape made here. */
+	/** Hidden words that nobody here was told of: they go with the next change of their shape. */
 	#going: HiddenWords[] = []
 	/** The hidden words told of, while the note has them. */
 	#told = new Map<string, HiddenWords>()
 
 	/** A drawing was opened: all that is hidden in it is told of. */
 	opened(drawing: ParsedDrawing): HiddenWords[] {
-		for (const kept of [this.#now, this.#before, this.#wrote, this.#moved]) kept.clear()
-		this.#told.clear()
+		for (const kept of [this.#now, this.#before, this.#wrote, this.#moved, this.#told]) kept.clear()
+		this.#going = []
 		this.#see(drawing)
 		return this.#tell(hiddenIn(drawing))
 	}
 
-	/** The drawing was changed here. Tells of the words that went with that, if nobody here was told of them. */
-	changed(drawing: ParsedDrawing): HiddenWords[] {
-		const went = this.#rewritten(drawing)
+	/** The drawing was changed here. */
+	changed(drawing: ParsedDrawing) {
 		this.#see(drawing, true)
-		const going = this.#going.filter(({ id }) => went.has(id))
-		this.#going = this.#going.filter(({ id }) => !went.has(id))
-		for (const one of [...this.#told.values()]) if (went.has(one.id)) this.#told.delete(nameOf(one))
-		return going
 	}
 
-	/** The shapes with hidden words that are changed, or gone, in `drawing`. */
-	#rewritten(drawing: ParsedDrawing): Set<string> {
-		const ids = new Set([...this.#going, ...this.#told.values()].map(({ id }) => id))
-		if (!ids.size) return ids
-		for (const el of drawing.elements) if (ids.has(el.id) && JSON.stringify(el) === JSON.stringify(this.#now.get(el.id))) ids.delete(el.id)
-		return ids
+	/**
+	 * The note was written here. Tells of the words that went with that, if nobody here was told of them.
+	 * @param read - gives the drawing as the note has it now (read only while words are hidden in it)
+	 */
+	wrote(read: () => ParsedDrawing): HiddenWords[] {
+		if (!this.#going.length && !this.#told.size) return []
+		const drawing = read()
+		const there = new Set(hiddenIn(drawing).map(nameOf))
+		const says = new Map(drawing.elements.map(({ id, text }) => [id, text]))
+		const went = this.#going.filter((one) => !there.has(nameOf(one)))
+		this.#going = this.#going.filter((one) => there.has(nameOf(one)))
+		for (const name of [...this.#told.keys()]) if (!there.has(name)) this.#told.delete(name)
+		// (Written again here, they are shown.)
+		return went.filter(({ id, hidden }) => says.get(id) !== hidden)
 	}
 
 	/**

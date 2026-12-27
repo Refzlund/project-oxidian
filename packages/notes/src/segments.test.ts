@@ -209,6 +209,15 @@ test('every changed run applies exactly, whatever the texts (randomised)', () =>
 	}
 });
 
+test('a line written whole takes the empty line along that it ends with, so nothing lands behind it', () => {
+	const { a, b, exchange } = pair('```\nold\n\nwords\n');
+	setSegmentsText([a], '```\nnew\nwords\n', 'view', true);
+	setSegmentsText([b], '```\nold\nwords\n', 'view', true);
+	exchange();
+	expect(a.toString()).toBe(b.toString());
+	expect(a.toString()).not.toContain('newwords');
+});
+
 test('lines too different to diff cheaply still apply, as one replacement', () => {
 	const from = Array.from({ length: 1500 }, (_, i) => `old ${i}\n`).join('');
 	const to = Array.from({ length: 1500 }, (_, i) => `new ${i}\n`).join('');

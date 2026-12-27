@@ -467,7 +467,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 		const drawing = this.#unwritten
 		this.data = writeDrawingNote(this.data, drawing)
 		this.#unwritten = null
-		this.#tellOfWords(this.#lostWords.changed(drawing))
+		this.#lostWords.changed(drawing)
+		this.#tellOfWords(this.#lostWords.wrote(() => readDrawingNote(this.data).drawing))
 	}
 
 	// ── Bound live (LiveHost) ──
@@ -685,7 +686,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 		if (!same(next, ours)) this.#session.drawing = next
 		this.data = data
 		this.#onDisk = text
-		this.#tellOfWords(this.#lostWords.arrived(theirs, next))
+		// (Written over it: a shape changed here takes the words along that others left in it.)
+		const told = this.#lostWords.arrived(theirs, next)
+		this.#tellOfWords([...told, ...(data === text ? [] : this.#lostWords.wrote(() => readDrawingNote(data).drawing))])
 		if (this.#pending) this.requestSave()
 		this.#textChanged()
 		this.#computeValues()
