@@ -33,11 +33,11 @@ const { imagesAction } = await import('./actions')
 const { openPreview, registerAnnotationPainter, renderPage } = await import('./pdfjs-pages')
 const { annotationPainter } = await import('./painter')
 
-/** A canvas holding the words drawn on it. */
+/** A canvas holding the words drawn on it; a letter is 8 wide. */
 function wordsCanvas() {
 	const words: string[] = []
 	const canvas = { width: 0, height: 0, ownerDocument: doc, words, toBlob: (done: (blob: Blob) => void) => done(new Blob([words.join('\n')])), getContext: () => context }
-	const context = { canvas, fillRect() {}, save() {}, restore() {}, drawImage: (picture: { words: string[] }) => void words.push(...picture.words) }
+	const context = { canvas, font: '', measureText: (text: string) => ({ width: text.length * 8 }), fillRect() {}, save() {}, restore() {}, drawImage: (picture: { words: string[] }) => void words.push(...picture.words) }
 	return canvas
 }
 /** The markup behind each address made for a picture. */
@@ -80,7 +80,7 @@ let unregister = () => {}
 afterEach(() => unregister())
 
 /** A text box; each further down its page than the last by its `y` (which counts up from the page's foot). */
-const box = (id: string, text: string, y = 500, page = 1) => ({ id, type: 'text', page, map: 0, x: 72, y, w: 200, h: 20, text }) as unknown as Annotation
+const box = (id: string, text: string, y = 500, page = 1, more: object = {}) => ({ id, type: 'text', page, map: 0, x: 72, y, w: 200, h: 20, text, ...more }) as unknown as Annotation
 
 /** A vault with `Paper.pdf` of three pages holding these annotations, and the painter registered as the plugin does. */
 function vault(annotations: Annotation[]) {
@@ -119,6 +119,7 @@ function vault(annotations: Annotation[]) {
 	return {
 		v,
 		service,
+		properties,
 		/** Values that weren't ready have arrived. */
 		arrive() {
 			service.invalidate()
@@ -153,6 +154,20 @@ describe('text boxes and shape labels in the pictures of pages', () => {
 		expect(await preview(1)).toEqual(shown)
 		expect(await preview(3)).toEqual(['Also 40'])
 		expect(notices).toEqual([])
+	})
+
+	test('one longer than what was typed is written in the lines it has in its box, a turned one about their middle', async () => {
+		const long = 'Ada of the many names that are longer than a box'
+		const laidOut = spyOn(doc.defaultView!.HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(56)
+		try {
+			const { pictures, properties } = vault([box('a', 'By {{author}}', 500, 1, { angle: 90, h: 28 }), box('b', 'By {{author}}', 500, 2, { autoSize: true })])
+			properties[companionPathFor('Paper.pdf')] = { author: long }
+			expect(await pictures(1, 2)).toEqual([['By Ada of the many names', 'that are longer than a', 'box'], [`By ${long}`]])
+			const svg = await [...markup.values()].at(-2)!.text()
+			expect(svg).toContain('rotate(90 172 292)')
+		} finally {
+			laidOut.mockRestore()
+		}
 	})
 
 	test('so does a text on the only page that has one', async () => {

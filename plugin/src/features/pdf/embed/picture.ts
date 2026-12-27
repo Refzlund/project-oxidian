@@ -99,6 +99,9 @@ export class PagePicture {
 	/** The density last drawn at (device pixels per point), so a resize that changes nothing renders nothing. */
 	#drawnAt = 0
 	#renders = 0
+	/** How the text boxes that show values are given the size of their text (`OverlayOptions.fits`), and what hears it change. */
+	#fits = new Map<Element, () => void>()
+	#textSizes: ResizeObserver | null = null
 	#destroyed = false
 
 	constructor(
@@ -285,6 +288,7 @@ export class PagePicture {
 			filter: this.options.filter(look),
 			imageUrl: (src) => this.options.imageUrl(src),
 			text: this.options.text,
+			fits: (shown, fit) => this.#fits.set(shown, fit),
 			piece: (el, holders) => {
 				const source = marks.pieces?.get(el.id)
 				if (source) this.#pieces.push(new EmbedPiece(el, source, holders, this.doc, (page) => factsOf(this.lib, page), this.options.maxPixels / 2))
@@ -295,6 +299,9 @@ export class PagePicture {
 		this.#lookOfPieces(look)
 		if (!this.#marks) return
 		this.el.appendChild(this.#marks)
+		// (An embed may be drawn before it is on screen: its texts have a size once they are.)
+		if (this.#fits.size) this.#textSizes = new ResizeObserver((changed) => changed.forEach(({ target }) => this.#fits.get(target)?.()))
+		for (const shown of this.#fits.keys()) this.#textSizes?.observe(shown)
 		const group = this.#marks.querySelector<SVGGElement>('.oxidian-pdf-embed-comments')
 		if (group) this.#commentsCleanup = this.options.comments?.(group) ?? null
 	}
@@ -305,6 +312,9 @@ export class PagePicture {
 		this.#commentsCleanup?.()
 		this.#commentsCleanup = null
 		for (const piece of this.#pieces.splice(0)) piece.destroy()
+		this.#textSizes?.disconnect()
+		this.#textSizes = null
+		this.#fits.clear()
 		this.#marks?.remove()
 		this.#marks = null
 	}

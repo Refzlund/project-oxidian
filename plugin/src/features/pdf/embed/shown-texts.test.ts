@@ -199,6 +199,37 @@ const typed = [box('a', 'By {{author}}', 700), box('set', '**$price = 40**', 650
 const shown = ['By Ada', '**$price = 40**', 'Price: 40 kr', '$price * 2 = 80', '3', 'Total 1250, 6 * 7 = 42']
 
 describe('an embedded PDF shows the values of its text boxes and shape labels', () => {
+	test('a turned box turns about the middle of its value’s lines, once they are on screen', async () => {
+		const observers: { tell(): void; seen: Element[] }[] = []
+		const { ResizeObserver: before } = globals
+		globals.ResizeObserver = class {
+			seen: Element[] = []
+			constructor(private report: (entries: { target: Element }[]) => void) {
+				observers.push(this)
+			}
+			observe = (target: Element) => void this.seen.push(target)
+			disconnect = () => void (this.seen = [])
+			tell = () => this.report(this.seen.map((target) => ({ target })))
+		}
+		try {
+			const { embed, write } = vault([box('a', 'By {{author}}', 500, { angle: 90 }), box('b', 'As typed', 400, { angle: 90 })])
+			const { containerEl } = await embed()
+			const shown = containerEl.querySelector('.oxidian-pdf-embed-text')!
+			const turned = () => shown.closest('g')!.getAttribute('transform')
+			expect(turned()).toBe('rotate(90 172 282)')
+			// (Three lines, where one was typed.)
+			Object.defineProperties(shown, { offsetWidth: { value: 200 }, offsetHeight: { value: 84 } })
+			const hearing = observers.find(({ seen }) => seen.includes(shown))!
+			expect(hearing.seen).toEqual([shown])
+			hearing.tell()
+			expect(turned()).toBe('rotate(90 172 314)')
+			await write([box('b', 'As typed')])
+			expect(hearing.seen).toEqual([])
+		} finally {
+			globals.ResizeObserver = before
+		}
+	})
+
 	test('a page, a region, a whole PDF, and a part of it in a drawing or a spreadsheet', async () => {
 		const { embed, part } = vault(typed)
 		for (const subpath of ['#page=1', '#page=1&rect=0,0,612,792', '#page=1-2', '']) expect([subpath, (await embed(subpath)).texts()]).toEqual([subpath, shown])

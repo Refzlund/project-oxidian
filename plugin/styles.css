@@ -7299,7 +7299,7 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	height: 100%;
 	overflow: hidden;
 	font-family: var(--font-text);
-	line-height: 1.3;
+	line-height: 1.4;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
@@ -7310,6 +7310,12 @@ body.oxidian-hide-pdf-companions .nav-file:has(> .nav-file-title[data-path*='.pd
 	height: auto;
 	overflow: visible;
 	white-space: pre;
+}
+
+/* A text box of fixed width that shows a value: as tall as its lines, which may be more than its box was made for. */
+.oxidian-pdf-embed-text.is-tall {
+	height: auto;
+	overflow: visible;
 }
 
 .oxidian-pdf-embed-text.is-center {

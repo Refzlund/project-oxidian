@@ -11,7 +11,7 @@ import { closedPathD } from '../../drawings/polygon'
 import { strokePath } from '../../drawings/pen'
 import { isLayered, paintInk } from '../../drawings/stroke-ink'
 import { textLook } from '../../drawings/text-color'
-import { isAutoSized } from '../../drawings/text-size'
+import { fittedSize, isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
 import type { TextElement } from '../text-values/shown'
 import type { PageMarks } from './layers'
@@ -49,6 +49,12 @@ export interface OverlayOptions {
 	imageUrl(src: string): string | null
 	/** What a text box or shape label says, its `{{variables}}` and answers worked out; without it, its text as typed. */
 	text?(el: TextElement): string
+	/**
+	 * Hears of each text box that shows something else than was typed, whose stored size is another text's.
+	 * @param shown - its text as laid out: as wide as the box, or as its longest line, and as tall as its lines
+	 * @param fit - gives the box the size of the text; to be called once that is laid out, and when its size changes
+	 */
+	fits?(shown: HTMLElement, fit: () => void): void
 	/**
 	 * Draws a moved part of a page into the divs over its place (`embed/pieces.ts`; `group` holds the one that is
 	 * blended). Without it, moved parts are left out (a picture made of the marks alone has none of the PDF).
@@ -172,16 +178,34 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 		// A text box sized to its text was measured as the editor renders it (Markdown, maths typeset, its font):
 		// its source, shown here, is laid out a line per line, never wrapped or cut at that size.
 		const unwrapped = isAutoSized(el)
-		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height), ...(unwrapped ? { overflow: 'visible' } : {}) }, g)
+		const shown = options.text?.(el) ?? el.text
+		// One that shows a value may need more lines than its box was made for: it is as tall as they are, as in the view.
+		const valued = el.type === 'text' && shown !== el.text
+		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height), ...(unwrapped || valued ? { overflow: 'visible' } : {}) }, g)
 		const div = doc.createElement('div')
-		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}${unwrapped ? ' is-auto' : ''}`
+		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}${unwrapped ? ' is-auto' : valued ? ' is-tall' : ''}`
 		div.style.fontSize = `${el.fontSize ?? (el.type === 'text' ? 20 : 16)}px`
 		const look = textLook(el)
 		div.style.color = look.css
 		if (look.opacity < 1) div.style.opacity = String(look.opacity)
-		div.textContent = options.text?.(el) ?? el.text
+		div.textContent = shown
 		object.appendChild(div)
+		if (valued) options.fits?.(div, () => fitToText(el, div, object, g))
 	}
+}
+
+/**
+ * Gives a text box the size of its text as laid out, as the view does (`fittedSize`): its top left stays where it is
+ * unturned, and a turned one turns about its new middle. Does nothing while it isn't laid out (its embed is hidden).
+ */
+function fitToText(el: DrawingElement, shown: HTMLElement, object: SVGForeignObjectElement, group: SVGGElement): void {
+	if (!shown.offsetHeight) return
+	// (A pixel over its width, as the view has it: it is rounded, and the last letter mustn't be cut.)
+	const fitted: DrawingElement = { ...el, ...fittedSize(el, { w: shown.offsetWidth + 1, h: shown.offsetHeight }) }
+	object.setAttribute('width', String(Math.max(1, fitted.w)))
+	object.setAttribute('height', String(Math.max(1, fitted.h)))
+	const turned = turn(fitted)
+	if (turned) group.setAttribute('transform', turned)
 }
 
 /**

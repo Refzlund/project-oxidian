@@ -9,7 +9,8 @@ import { drawMarks, type OverlayOptions } from './overlay'
 /*
 	A text box in a PDF embed: its source as plain text, at its saved box. A text box sized to its text was
 	measured as the editor renders it (Markdown, maths typeset, another font), so its source isn't wrapped or cut
-	at that size; a fixed-width one still wraps and is cut at its box.
+	at that size; a fixed-width one still wraps and is cut at its box, unless it shows a value: its box was made for
+	what was typed, so it gets the height of its text as laid out, as in the view.
 */
 
 const options: OverlayOptions = { view: { x: 0, y: 0, w: 600, h: 800 }, page: { w: 600, h: 800 }, paperClass: 'oxidian-on-paper theme-light', filter: 'none', imageUrl: () => null }
@@ -68,7 +69,51 @@ describe('a text box in an embed', () => {
 		expect([object.getAttribute('width'), object.getAttribute('height')]).toEqual(['60', '28'])
 	})
 
-	test('the stylesheet lays such a box out a line per line, as wide as its longest, uncut', async () => {
+	/** The box showing a value, laid out at a size, and given it. */
+	function valued(el: DrawingElement, laidOut: { w: number; h: number }) {
+		const doc = new Window().document as unknown as Document
+		const svg = drawMarks(doc, { highlights: [], covers: [], elements: [el], bookmarks: [] }, {
+			...options,
+			text: () => 'A value of more words than were typed',
+			fits: (shown, fit) => {
+				Object.defineProperties(shown, { offsetWidth: { value: laidOut.w }, offsetHeight: { value: laidOut.h } })
+				fit()
+			}
+		})!
+		const object = svg.querySelector('foreignObject')!
+		const at = (...names: string[]) => names.map((name) => object.getAttribute(name))
+		return { div: object.querySelector('div')!, overflow: object.getAttribute('overflow'), box: at('x', 'y', 'width', 'height').map(Number), turned: object.parentElement!.getAttribute('transform') }
+	}
+
+	test('with a fixed width and a value: never cut, as tall as its lines, its top left and width kept', () => {
+		const { div, overflow, box: size, turned } = valued(box, { w: 60, h: 112 })
+		expect([div.classList.contains('is-tall'), overflow, turned]).toEqual([true, 'visible', null])
+		expect(size).toEqual([10, 20, 60, 112])
+		// (A shorter value's box is as short as it, but never under one line.)
+		expect(valued({ ...box, h: 112 } as DrawingElement, { w: 60, h: 10 }).box).toEqual([10, 20, 60, 28])
+	})
+
+	test('a turned one turns about the middle of the size it is given, as in the view', () => {
+		expect(valued({ ...box, angle: 30 } as DrawingElement, { w: 60, h: 112 }).turned).toBe('rotate(30 40 76)')
+		expect(valued({ ...box, angle: 30, autoSize: true } as DrawingElement, { w: 199, h: 28 }).turned).toBe('rotate(30 110 34)')
+		// (Not laid out yet: about its stored one.)
+		expect(valued({ ...box, angle: 30 } as DrawingElement, { w: 0, h: 0 }).turned).toBe('rotate(30 40 34)')
+	})
+
+	test('a shape’s label with a value stays cut at its shape', () => {
+		const { div, overflow } = valued({ ...box, type: 'rectangle' } as DrawingElement, { w: 60, h: 112 })
+		expect([div.classList.contains('is-tall'), overflow]).toEqual([false, null])
+	})
+
+	test('the stylesheet lets one with a value grow, its lines as far apart as the view’s', async () => {
+		const css = (await Bun.file(join(import.meta.dir, '../../../../styles.css')).text()).replace(/\r\n/g, '\n')
+		const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`)).split('}')[0]
+		for (const line of ['height: auto;', 'overflow: visible;']) expect(rule('.oxidian-pdf-embed-text.is-tall')).toContain(line)
+		const lineHeight = /line-height: [\d.]+/.exec(rule('.oxidian-drawing-text,\n.oxidian-drawing-label'))![0]
+		expect(rule('.oxidian-pdf-embed-text')).toContain(lineHeight)
+	})
+
+	test('the stylesheet lays one sized to its text out a line per line, as wide as its longest, uncut', async () => {
 		const css = (await Bun.file(join(import.meta.dir, '../../../../styles.css')).text()).replace(/\r\n/g, '\n')
 		const rule = css.slice(css.indexOf('.oxidian-pdf-embed-text.is-auto {'))
 		const body = rule.slice(0, rule.indexOf('}'))
