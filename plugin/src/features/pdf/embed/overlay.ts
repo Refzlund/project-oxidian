@@ -13,8 +13,8 @@ import { isLayered, paintInk } from '../../drawings/stroke-ink'
 import { textLook } from '../../drawings/text-color'
 import { fittedSize, isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
-import { mayShowValue } from '../text-values/note'
 import type { TextElement } from '../text-values/shown'
+import { plainText } from '../write/drawing-items'
 import type { PageMarks } from './layers'
 
 /*
@@ -182,7 +182,7 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 		const shown = options.text?.(el) ?? el.text
 		// One that shows a value may need more lines than its box was made for: it is as tall as they are, as in the view.
 		// (A text without one may differ too, its Markdown marks taken away: its box is as the view measured it.)
-		const valued = el.type === 'text' && mayShowValue(el.text) && shown !== el.text
+		const valued = el.type === 'text' && shown !== el.text && shown !== plainText(el.text)
 		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height), ...(unwrapped || valued ? { overflow: 'visible' } : {}) }, g)
 		const div = doc.createElement('div')
 		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}${unwrapped ? ' is-auto' : valued ? ' is-tall' : ''}`

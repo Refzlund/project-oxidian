@@ -104,6 +104,8 @@ describe('a text box in an embed', () => {
 		const { div, box: size, turned } = valued({ ...box, h: 64, angle: 180, text: '**First**\n\nSecond' } as DrawingElement, { w: 60, h: 84 }, 'First\n\nSecond')
 		expect([div.textContent, div.classList.contains('is-tall')]).toEqual(['First\n\nSecond', false])
 		expect([size, turned]).toEqual([[10, 20, 60, 64], 'rotate(180 40 52)'])
+		// (Nor does an `=` make it one that shows a value.)
+		expect(valued({ ...box, angle: 180, text: '**a = b**' } as DrawingElement, { w: 60, h: 56 }, 'a = b').turned).toBe('rotate(180 40 34)')
 	})
 
 	test('a shape’s label with a value stays cut at its shape', () => {
