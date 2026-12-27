@@ -44,6 +44,12 @@ test('pictures placed on the pages (a photographed signature) are shown, as a dr
 	expect(await pdfHost()).toContain("imageUrl: (src) => imageUrl(this.app, src, this.file?.path ?? '')")
 })
 
+// (What it is for: `drawings/live-wiring-component.test.ts`, "undo doesn’t bring back what somebody else deleted".)
+test('the editor leaves the elements’ coordinates as the PDF’s host gives them, a drawing’s are rounded as its file has them', async () => {
+	expect(await pdfHost()).toContain('ownCoordinates: true')
+	expect(await drawingHost()).not.toContain('ownCoordinates')
+})
+
 describe('a double-click in a PDF', () => {
 	test('never places a text box: the PDF’s host turns it off, a drawing’s leaves it on', async () => {
 		expect(await pdfHost()).toContain('textOnDoubleClick: false')

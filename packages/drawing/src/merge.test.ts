@@ -122,11 +122,19 @@ describe('a stroke with finer numbers than are written', () => {
 	const inFile = [header, JSON.stringify(rect), JSON.stringify(fine)].join('\n');
 
 	test('is read as it is written, so its deletion isn’t taken for a change where only the rest was saved since', () => {
-		const base = parseDrawing(inFile);
-		const savedThere = parseDrawing(serializeDrawing({ ...base, elements: [{ ...rect, x: 5 }, base.elements[1]] }));
-		const { drawing, conflicts } = mergeDrawings(base, { ...base, elements: [base.elements[0]] }, savedThere);
-		expect(drawing.elements).toEqual([{ ...rect, x: 5 }]);
-		expect(conflicts).toEqual([]);
+		// (The second: the whole drawing on one line.)
+		for (const source of [inFile, JSON.stringify({ version: 1, elements: [rect, fine] })]) {
+			const base = parseDrawing(source);
+			const savedThere = parseDrawing(serializeDrawing({ ...base, elements: [{ ...rect, x: 5 }, base.elements[1]] }));
+			const { drawing, conflicts } = mergeDrawings(base, { ...base, elements: [base.elements[0]] }, savedThere);
+			expect(drawing.elements).toEqual([{ ...rect, x: 5 }]);
+			expect(conflicts).toEqual([]);
+		}
+	});
+
+	test('turned back to none (or as good as), it has no angle, as one never turned', () => {
+		expect(asSaved([{ ...rect, angle: 0 }, { ...rect, angle: 0.001 }])).toEqual([rect, rect]);
+		expect(parseDrawing(`${header}\n${JSON.stringify({ ...rect, angle: 0 })}`).elements).toEqual([rect]);
 	});
 
 	test('is held as it is written (`asSaved`), what needs no rounding as the same object', () => {

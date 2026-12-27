@@ -41,6 +41,17 @@ const base: Companion = stored({ ...emptyCompanion(), header: { version: 1, page
 /** The desktop deletes page 2 with Organise pages. */
 const desktop = stored(recordRemap(base, { id: 'r1', pages: makeRemap(5, [{ op: 'delete', at: 2 }]).pages, sha256: 'v2', count: 4 }))
 
+test('a mark with finer numbers than are written, as another program leaves them, stays deleted when only the rest was saved since', () => {
+	const fine = { id: 's1', type: 'stroke', page: 1, map: 0, x: 10.1234, y: 20.4567, w: 30.7071, h: 5.0001, angle: 0.001, points: [[0, 0, 0.537], [30.7071, 5.0001, 0.612]], size: 4 } as unknown as Annotation
+	const inFile = `${serializeCompanion({ ...base, annotations: [base.annotations[0]] })}\n${JSON.stringify(fine)}`
+	const read = parseCompanion(inFile)
+	expect(read.annotations.map((a) => a.id)).toEqual(['h1', 's1'])
+	const without = { ...read, annotations: [highlight('h1', 5, 0, 'red')] }
+	expect(mergeAnnotations(stored(read), read, without).companion.annotations.map((a) => a.id)).toEqual(['h1'])
+	// (Turned by less than is written, it isn't turned.)
+	expect(read.annotations[1]).not.toHaveProperty('angle')
+})
+
 describe('the phone and the desktop', () => {
 	test("the phone's highlights, made in the old numbering, land on the right pages", () => {
 		// Meanwhile the phone, still on the old numbering, recolours h1 and highlights page 4 and page 2.
