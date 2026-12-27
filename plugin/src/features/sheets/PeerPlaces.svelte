@@ -10,6 +10,7 @@
 	import type { PeerMark } from './presence'
 	import { tagHeight } from './presence'
 	import { typedEnd } from './typing-previews'
+	import { typedEndInView } from './typed-end-in-view'
 
 	let { marks, typing = [] }: { marks: readonly PeerMark[]; typing?: readonly TypingMark[] } = $props()
 </script>
@@ -24,6 +25,7 @@
 		style:top={`${mark.rect.y}px`}
 		style:width={`${mark.rect.width}px`}
 		style:height={`${mark.rect.height}px`}
+		{@attach typedEndInView(typedEnd(mark), mark.rect.width)}
 	><span>{typedEnd(mark)}</span></div>
 {/each}
 {#each marks as mark (mark.key)}
@@ -91,18 +93,16 @@
 
 	/*
 		Over the cell's own text (its background hides it), under their frame, which comes after it and has their colour:
-		the text has the theme's own, as a person may pick any (yellow on white can't be read). A text wider than the cell
-		shows its end, where they are typing: pushed to the right edge, it runs out at the left.
+		the text has the theme's own, as a person may pick any (yellow on white can't be read). It begins at the left, as in
+		the cell; one wider than the cell is scrolled to its end, where they are typing (`typed-end-in-view.ts`).
 	*/
 	.oxidian-sheet-peer-typing {
 		position: absolute;
 		z-index: 4;
-		display: flex;
-		align-items: flex-start;
-		justify-content: flex-end;
 		box-sizing: border-box;
-		padding: 3px 4px;
+		padding: 3px 0;
 		overflow: hidden;
+		direction: ltr;
 		background: var(--background-primary);
 		color: var(--text-normal);
 		font-style: italic;
@@ -110,10 +110,10 @@
 		pointer-events: none;
 	}
 
-	/* (Takes the room left over, so a text that fits begins at the left, as in the cell.) */
+	/* (The room at its sides is its own, so scrolled to its end it has that too.) */
 	.oxidian-sheet-peer-typing > span {
-		flex: none;
-		margin-right: auto;
+		display: inline-block;
+		padding: 0 4px;
 	}
 
 	/* Its right edge on the cell's right edge (`left` is that edge), so it stays over the cell's column. */

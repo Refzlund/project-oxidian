@@ -10,6 +10,7 @@
 	import type { GridInput } from './grid-input'
 	import { goToName, nameBoxText } from './commands'
 	import { typedEnd } from './typing-previews'
+	import { typedEndInView } from './typed-end-in-view'
 
 	let { input }: { input: GridInput } = $props()
 
@@ -43,7 +44,7 @@
 			{#if input.view.barTyping}
 				{@const typing = input.view.barTyping}
 				<!-- (Drawn over the bar, never put in it: an edit started here begins from the cell's own text.) -->
-				<div class="oxidian-sheet-formula-peer" aria-hidden="true" style:--oxidian-sheet-peer-color={typing.color}><span>{typedEnd(typing)}</span></div>
+				<div class="oxidian-sheet-formula-peer" aria-hidden="true" style:--oxidian-sheet-peer-color={typing.color} {@attach typedEndInView(typedEnd(typing))}><span>{typedEnd(typing)}</span></div>
 			{/if}
 			{#if session.editing?.place === 'bar' && !session.editing.inField}
 				<Assist assist={input.assist} choose={(fn) => input.complete(fn)} chooseLink={(link) => input.completeLink(link)} chooseBrace={(entry) => input.completeBrace(entry)} chooseEntry={(entry) => input.chooseEntry(entry)} />
@@ -60,12 +61,10 @@
 		position: absolute;
 		inset: 0;
 		z-index: 1;
-		display: flex;
-		align-items: flex-start;
-		justify-content: flex-end;
 		box-sizing: border-box;
-		padding: 6px 8px;
+		padding: 6px 0;
 		overflow: hidden;
+		direction: ltr;
 		border: 1px solid var(--oxidian-sheet-peer-color);
 		border-radius: var(--input-radius);
 		background: var(--background-primary);
@@ -79,9 +78,9 @@
 		pointer-events: none;
 	}
 
-	/* (A text that fits begins at the left; a longer one shows its end: `PeerPlaces.svelte`.) */
+	/* (A text that fits begins at the left; a longer one shows its end: `typed-end-in-view.ts`.) */
 	.oxidian-sheet-formula-peer > span {
-		flex: none;
-		margin-right: auto;
+		display: inline-block;
+		padding: 0 8px;
 	}
 </style>
