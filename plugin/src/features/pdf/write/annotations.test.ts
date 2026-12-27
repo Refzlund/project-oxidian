@@ -607,8 +607,8 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 	})
 
 	describe('white space the font lacks, and characters nobody sees', () => {
-		const odd = 'a\tb\u202fc\u3000d\u2003e\u2028f\vg\u200bh\ufeffi\u00adj\u200dk\u2060l'
-		const plain = 'a b c d e f ghijkl'
+		const odd = 'a\tb\u202fc\u3000d\u2003e\u2028f\vg\u200bh\ufeffi\u00adj\u200dk\u2060l\u200e\u200c\r\nm'
+		const plain = 'a b c d e f ghijkl\nm'
 
 		for (const [name, more] of [['a text box', {}], ['one sized to its text', { autoSize: true }], ['a shape’s label', { type: 'rectangle', h: 60 }]] as const) {
 			test(`${name} is drawn as with ordinary spaces`, async () => {
@@ -618,6 +618,13 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 				expect(await written(placed('odd', { text: odd, ...more }), noPicture)).toEqual(await written(placed('odd', { text: plain, ...more })))
 			})
 		}
+
+		test('an emoji made of a letter is a picture still', async () => {
+			const { bytes } = await corpusFile('text')
+			const text = (id: string, text: string): ExportItem => ({ kind: 'text', id, page: 1, rect: [100, 500, 300, 520], text, fontSize: 12, color: '#000000' })
+			const { unshowable } = await exportAnnotations(bytes, [text('emoji', 'I ♥\ufe0f it'), text('letter', 'I ♥ it')], { mode: 'flatten', font: await liberationSans() })
+			expect(unshowable).toEqual(['emoji'])
+		})
 
 		test('no letter is one the font lacks, and an annotation says what was typed', async () => {
 			const { bytes } = await corpusFile('text')
@@ -634,7 +641,7 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 				letters++
 				if (event.code === 0) missing++
 			})
-			expect({ letters, missing }).toEqual({ letters: 3 * plain.length + 2, missing: 0 })
+			expect({ letters, missing }).toEqual({ letters: 3 * (plain.length - 1) + 2, missing: 0 })
 
 			const doc = await PDFDocument.load((await exportAnnotations(bytes, items, { mode: 'editable', font: await liberationSans() })).bytes)
 			for (const at of [0, 1]) expect(doc.context.lookup(doc.getPage(0).node.Annots()!.get(at), PDFDict).lookup(PDFName.of('Contents'), PDFHexString).decodeText()).toBe(odd)

@@ -338,6 +338,31 @@ describe('the check of the finished copy', () => {
 		}
 	})
 
+	test('text sized to itself and a comment’s words, without a font of its own', async () => {
+		const sized: ExportItem = { kind: 'text', id: 't', page: 1, rect: [100, 300, 240, 375], text: 'Total to pay\nYo. Yo. Ty.', fontSize: 24, color: '#000000', align: 'right', unwrapped: true }
+		const said: ExportItem = { kind: 'comment', id: 'c', page: 1, at: { x: 100, y: 400 }, text: 'Yo. To. Ty. Wa. P. A. Av. Ty. Tr. Yo. To. Ty. Wa. P. A. Av.', time: '2026-01-05T10:00:00Z' }
+		for (const [item, right] of [[sized, 240], [said, 302]] as const) {
+			const { bytes } = await exportAnnotations(base, [item], { mode: 'flatten' })
+			const found: number[] = []
+			for (let past = 0; past < 25; past++) {
+				const at = [{ page: 1, rect: [right + past, 300, right + past + 40, 420] as UserRect }]
+				if (!(await addedUnder(base, bytes, at, [])).length) continue
+				found.push(past)
+				expect({ id: item.id, past, under: (await itemsUnder([item], at, { mode: 'flatten' })).size }).toEqual({ id: item.id, past, under: 1 })
+			}
+			// (It does go past its box, or this says nothing.)
+			expect(found.length).toBeGreaterThan(2)
+		}
+	})
+
+	test('large type sized to itself, a little over its box', async () => {
+		const text: ExportItem = { kind: 'text', id: 't', page: 1, rect: [100, 300, 300, 372], text: 'ÅÅ', fontSize: 60, color: '#000000', unwrapped: true }
+		const { bytes } = await exportAnnotations(base, [text], { mode: 'flatten', font: liberationSans })
+		const at = [{ page: 1, rect: [100, 372.5, 300, 400] as UserRect }]
+		expect((await addedUnder(base, bytes, at, [])).length).toBe(1)
+		expect((await itemsUnder([text], at, { mode: 'flatten', font: liberationSans })).size).toBe(1)
+	})
+
 	test('room for a wider font: another line than the copy has, and emoji wider than they’re tall', async () => {
 		// (Its words are one line in the copy's font, by a hair.)
 		const text: ExportItem & { kind: 'text' } = { kind: 'text', id: 't', page: 1, rect: [200, 300, 262, 316], text: 'mmm mm', fontSize: 12, color: '#000000' }
@@ -360,7 +385,7 @@ describe('the check of the finished copy', () => {
 		// (Moved onto the text box while the copy is being written: after the leaving out, before the look.)
 		const rect: UserRect = [60, 100, 100, 120]
 		const textPicture = async () => (rect.splice(0, 4, 190, 290, 330, 350), png(2))
-		const copy = await buildCopy(base, companion([on('own', 'text', 200, 300, 120, 40, { text: '漢字', fontSize: 12 }), mark(rect)]), options(), { ...deps, textPicture })
+		const copy = await buildCopy(base, companion([on('own', 'text', 200, 300, 120, 40, { text: '漢字', fontSize: 12, angle: 30 }), mark(rect)]), options(), { ...deps, textPicture })
 		expect(copy.bytes).toBeUndefined()
 		expect(copy.notes).toEqual(['The redacted copy failed its check, so no copy was written'])
 		expect(copy.redactionReport?.finishProblems).toEqual(['Page 1: something of yours is still in a marked place'])
@@ -385,7 +410,7 @@ test('many layouts', async () => {
 		const next = randomFrom(seed)
 		const between = (low: number, high: number) => low + (high - low) * next()
 		const one = <T>(...of: T[]): T => of[Math.floor(next() * of.length)]
-		const words = () => Array.from({ length: 1 + Math.floor(next() * 12) }, () => one('Å', 'gyp', 'word', 'longer-than-that', 'two\nlines', '漢字', 'WIDE', 'example.org/a-long-address/of-one-word/without-spaces', 'x\nfirst-of-its-line', 'a\ttab\tb', '1\u202f234\u202f567', 'wide\u3000space', 'soft\u00adhy\u200bphen')).join(one(' ', ' ', '\n'))
+		const words = () => Array.from({ length: 1 + Math.floor(next() * 12) }, () => one('Å', 'gyp', 'AVAVA', 'Yo. Ty.', 'word', 'longer-than-that', 'two\nlines', '漢字', 'WIDE', 'example.org/a-long-address/of-one-word/without-spaces', 'x\nfirst-of-its-line', 'a\ttab\tb', '1\u202f234\u202f567', 'wide\u3000space', 'soft\u00adhy\u200bphen')).join(one(' ', ' ', '\n'))
 		const annotations = Array.from({ length: 8 }, (_, i): Annotation => {
 			const [x, y, w, h] = [between(-60, 560), between(-40, 740), one(between(3, 30), between(10, 200)), between(8, 80)]
 			const look = { stroke: '#1e1e1e', strokeWidth: one(1, 4, 12), strokeStyle: one('solid', 'dashed'), edges: one('round', 'sharp'), ...(next() < 0.5 ? { fill: '#ccccff' } : {}), ...(next() < 0.5 ? { angle: between(-180, 180) } : {}) }
@@ -404,13 +429,14 @@ test('many layouts', async () => {
 			return [x, y, x + between(4, 110), y + between(3, 50)]
 		}))
 		const mode = one('editable', 'flatten')
+		const font = one(liberationSans, liberationSans, undefined)
 		const plan = await planCopy(companion([...annotations, marks]), options({ comments, mode }), deps)
-		const under = await itemsUnder(plan.items, plan.places, { font: liberationSans, mode })
+		const under = await itemsUnder(plan.items, plan.places, { font, mode })
 		const items = plan.items.filter(({ id }) => !under.has(id))
 		leftOut += under.size
 		stayed += items.length
 		longLabels[mode] += items.filter((item) => item.kind === 'text' && item.label && item.text.length > 40).length
-		const { bytes } = await exportAnnotations(base, items, { mode, outside: 'grow', font: liberationSans, pictureText: async () => tallPng })
+		const { bytes } = await exportAnnotations(base, items, { mode, outside: 'grow', font, pictureText: async () => tallPng })
 		expect({ seed, mode, problems: await addedUnder(base, bytes, plan.places, []) }).toEqual({ seed, mode, problems: [] })
 	}
 	// (Both happen often, or this says nothing.)

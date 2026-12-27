@@ -18,7 +18,7 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream, type PDF
 import { grown } from '../core/drawn-shapes'
 import { mappedRect, pieceMatrix, placedPieces, redactedInSource } from '../core/pieces'
 import type { Annotation, PageNumber, RedactionAnnotation, UserRect } from '../core/types'
-import { appearanceOf, canShow, commentWords, drawsPart, grownTo, loadFont, tallerFor, tallestPicture, turned, viewLineHeight, wordsIn, wrapText, type DrawContext, type ExportItem } from './annotations'
+import { appearanceOf, canShow, commentSize, commentWords, drawsPart, grownTo, loadFont, tallerFor, tallestPicture, turned, viewLineHeight, wordsIn, wrapText, type DrawContext, type ExportItem } from './annotations'
 import { boxOf, contains, identity, pageContentBytes, safeDecode, walkContent, type ContentEvent } from './content'
 import { labelId } from './drawing-items'
 import { meets } from './redact-check'
@@ -60,6 +60,9 @@ function crosses(a: UserRect, b: UserRect): boolean {
 /** Where each outline of a path drawn is, its line with it. */
 const outlineBoxes = (event: ContentEvent & { kind: 'path' }): UserRect[] => event.outlines.filter(({ points }) => points.length > 1).map(({ points }) => grown(boxOf(points), event.line / 2))
 
+/** How much further lines go than they're measured: Helvetica's measure sets some letters closer together than they're drawn. */
+const looseness = (font: PDFFont, lines: string[], size: number) => Math.max(0, ...lines.map((line) => [...line].reduce((sum, letter) => sum + font.widthOfTextAtSize(letter, size), 0) - font.widthOfTextAtSize(line, size)))
+
 /**
  * Where a text's words may be, upright: its box, and as far past it as its lines go, in the copy or in the view, which sets
  * them in another font.
@@ -79,14 +82,12 @@ function textReach(item: ExportItem & { kind: 'text' }, font: PDFFont): UserRect
 	if (item.unwrapped) {
 		const written = (known ? words : item.text).split(/\r?\n/)
 		const [left, bottom, right] = grownTo(rect, widest(written) * 1.1 + 4, heightOf(written.length))
-		return [left, bottom, right, t + over]
+		return [left, bottom, right + (known ? looseness(font, written, size) : 0), t + over]
 	}
 	const height = known ? heightOf(wrapText(words, font, size, room).length) : tallestPicture(item, room)
 	const lines = known ? wrapText(words, font, size, r - l - 4) : []
-	// (Helvetica's measure sets some letters closer together than they're drawn.)
-	const loose = Math.max(0, ...lines.map((line) => [...line].reduce((sum, letter) => sum + width(letter), 0) - width(line)))
 	// (A letter wider than its box goes past it: on the right, the left or both, as it's aligned.)
-	const past = known ? Math.max(0, widest(lines) + 4 - (r - l)) + loose : 0
+	const past = known ? Math.max(0, widest(lines) + 4 - (r - l)) + looseness(font, lines, size) : 0
 	const [, bottom, , top] = tallerFor(item, rect, Math.max(t - b, height))
 	return [l - past, bottom, r + past, top + over]
 }
@@ -122,7 +123,10 @@ async function reachOf(item: Exclude<ExportItem, { kind: 'field' | 'bookmark' }>
 		const { x, y } = item.at
 		// (The view's pin stands on the point, the copy's hangs from it.)
 		boxes.push([x, y - 18, x + 18, y + 18])
-		if (flatten) boxes.push(commentWords(item, font).box)
+		if (flatten) {
+			const { box: [left, bottom, right, top], lines } = commentWords(item, font)
+			boxes.push([left, bottom, right + looseness(font, lines, commentSize), top])
+		}
 	}
 	return { boxes, painted }
 }

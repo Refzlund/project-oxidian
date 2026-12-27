@@ -197,6 +197,10 @@ describe('editable and flattened', () => {
 		// How it's written is said only when it is, and of the one that is.
 		const turned = await buildCopy(bytes, companion([{ ...beside, angle: 90 } as Annotation, { ...beside, id: 't8', x: 200, angle: 90 } as Annotation]), options(only('text'), { outside: 'leave' }), deps)
 		expect(turned.notes).toEqual(['Page 1: a text box is written upright', left.notes[0]])
+		const shape = { ...beside, type: 'rectangle', angle: 30, y: 300 }
+		const marked = { id: 'r', type: 'redaction', page: 1, map: 0, rects: [[190, 290, 330, 340]] } as unknown as Annotation
+		const shapes = await buildCopy(bytes, companion([{ ...shape, x: 200 } as Annotation, { ...shape, id: 't8', x: 400 } as Annotation, marked]), options({ ...only('shapes'), redactions: true }), deps)
+		expect(shapes.notes).toEqual(["Page 1: a rectangle's text is written upright", 'Page 1: a shape is left out: it’s under or around a mark for redaction'])
 	})
 })
 

@@ -354,8 +354,8 @@ function characterSet(font: PDFFont): Set<number> {
 
 /**
  * A text's words as they're written in a font: white space it lacks (a tab, a narrow or a wide space) is an ordinary
- * space, as the view shows a tab, and characters nobody sees (a soft hyphen, a joiner) are left out. The font would draw
- * a box for each, wider than it's measured. Its line breaks are `\n`.
+ * space, as the view shows a tab, and characters nobody sees (a soft hyphen, a joiner) are left out, but for the one that
+ * makes an emoji of a letter. The font would draw a box for each, wider than it's measured. Its line breaks are `\n`.
  *
  * → KEY: whatever measures, wraps or draws a text in a font takes these words, so all of them mean the same.
  */
@@ -363,7 +363,7 @@ export function wordsIn(font: PDFFont, text: string): string {
 	const set = characterSet(font)
 	return text
 		.replace(/\r\n/g, '\n')
-		.replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+		.replace(/(?!\uFE0F)\p{Default_Ignorable_Code_Point}/gu, '')
 		.replace(/(?!\n)\p{White_Space}/gu, (space) => (set.has(space.codePointAt(0)!) ? space : ' '))
 }
 
@@ -989,7 +989,7 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 }
 
 /** The size of a flattened comment's words. */
-const commentSize = 8
+export const commentSize = 8
 
 /** A flattened comment's words, in lines, and the box beside its icon they go in; `isWhole` when the font has all their letters. */
 export function commentWords(item: ExportItem & { kind: 'comment' }, font: PDFFont): { lines: string[]; box: UserRect; isWhole: boolean } {

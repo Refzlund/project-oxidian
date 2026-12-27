@@ -293,8 +293,11 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 	let basePassword = open
 	let items = plan.items
 	let redactionReport: CopyResult['redactionReport']
-	/** What there is to say without a copy. (No copy, so no page of it to look at.) */
-	const refused = (): CopyResult => ({ notes: [...plan.notes.filter((note) => !saysLook(note)), 'The redacted copy failed its check, so no copy was written'], redactionReport, leftOut: plan.items.map(({ id }) => id) })
+	/** What there is to say without a copy. (No copy, so no page of it to look at, and nothing written another way.) */
+	const refused = (): CopyResult => {
+		const written = new Set([...plan.about.values()].flat())
+		return { notes: [...plan.notes.filter((note) => !saysLook(note) && !written.has(note)), 'The redacted copy failed its check, so no copy was written'], redactionReport, leftOut: plan.items.map(({ id }) => id) }
+	}
 	if (plan.marks.length) {
 		const { renderPage, renderArea } = deps
 		if (!renderPage || !renderArea) throw new Error('A redacted copy needs renderPage and renderArea to remove and check what is under the marks')
