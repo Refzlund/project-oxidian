@@ -9774,6 +9774,7 @@ export class SyncEngine {
 	private status(): void {
 		const connected = this.conn.connected;
 		const busy = this.busy();
+		this.progressOf.settleConflictCap();
 		const complete = this.progressOf.complete;
 		if (connected && !busy && complete) this.progressOf.lastSynced = (this.ports.clock ?? realClock).now();
 		const state = this.progressOf.paused ? 'paused' : !connected ? 'offline' : this.queued || this.waitsForWave() ? 'syncing' : complete ? 'idle' : 'incomplete';

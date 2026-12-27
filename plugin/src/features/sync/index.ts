@@ -47,8 +47,10 @@ import {
 	type SettlePorts
 } from './join-file'
 import { JoinKeys, type JoinPlace } from './join-keys'
-import { askAboutMissing, MissingQuestion } from './missing-notice'
-import { personNoticeText, startedOverText } from './notice-text'
+import { askAboutClashes, AskedOnce, type Clashing } from './clash-notice'
+import { askAboutMissing } from './missing-notice'
+import { StandingQuestion } from './question-notice'
+import { personNoticeText, startedOverText, type Missing } from './notice-text'
 import { OwnDeletes } from './own-deletes'
 import { OwnMakes } from './own-makes'
 import { OwnSaves } from './own-saves'
@@ -103,7 +105,10 @@ export class SyncController {
 	setupBackupPorts: () => SetupBackupPorts | null = () => (Platform.isDesktopApp ? desktopPorts() : null)
 	state: SyncState = 'off'
 	/** The question about files missing on this device, as long as there is one. */
-	private readonly question = new MissingQuestion()
+	private readonly question = new StandingQuestion<Missing>()
+	/** The question about files that clashed too often, as long as one of them waits. */
+	private readonly clashes = new StandingQuestion<Clashing>()
+	private readonly clashesAsked = new AskedOnce()
 	/** Tells what is deleted in Obsidian from what other programs delete; null where that can't be told. */
 	private ownDeletes: OwnDeletes | null = null
 	/** Tells the files made in Obsidian from those of other programs; null where that can't be told. */
@@ -622,6 +627,9 @@ export class SyncController {
 			engine.on('status', ({ state, connected }) => {
 				this.setState(state)
 				if (state !== 'paused') this.question.over()
+				const { conflictCap } = engine.progress
+				if (conflictCap) this.clashes.now(conflictCap)
+				else this.clashes.over()
 				// Editors whose note couldn't be opened (offline, not synced yet) bind once sync connects.
 				if (connected && !wasConnected && this.bindings.waiting) void this.bindings.refresh()
 				if (connected && !wasConnected) void this.letIn(engine)
@@ -667,14 +675,10 @@ export class SyncController {
 					0
 				)
 			}),
-			engine.on('conflict-cap', ({ path, kind }) =>
-				new Notice(
-					kind === 'vault'
-						? `Sync made no conflict copy of ${path}: the vault already has many. Tidy them, or allow more in Oxidian's settings.`
-						: `${path} keeps clashing (several conflict copies today). It waits, unchanged on this device, until you allow more in Oxidian's settings.`,
-					0
-				)
-			),
+			engine.on('conflict-cap', ({ path }) => {
+				const { conflictCap } = engine.progress
+				if (conflictCap && this.clashesAsked.mayAsk(path, Date.now())) this.clashes.ask(conflictCap, true, (now) => askAboutClashes(now, () => this.allowConflicts()))
+			}),
 			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
 			// A reader's editor that isn't bound is kept read-only from what the engine knows (see EditorBindings).
 			engine.on('read-only', () => void this.bindings.refresh()),
@@ -889,6 +893,7 @@ export class SyncController {
 		// First, before anything is awaited: the plugin may be unloading (closed, or updating itself).
 		this.progressNotice.close()
 		this.question.over()
+		this.clashes.over()
 		this.pluginSync?.unload()
 		this.pluginSync = null
 		if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
@@ -1392,6 +1397,8 @@ export class SyncController {
 
 	/** After a conflict cap: a few more copies may be made, and the waiting files are looked at again. */
 	allowConflicts(): void {
+		this.clashes.over()
+		this.clashesAsked.answered(this.engine?.progress.conflictCap?.paths ?? [])
 		this.engine?.allowConflicts()
 		this.emit()
 	}

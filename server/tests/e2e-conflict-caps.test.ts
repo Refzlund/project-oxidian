@@ -63,6 +63,29 @@ test('a file that keeps clashing gets three copies a day, then waits unchanged a
 	expect(phone.engine.progress.conflictCap).toBeNull();
 });
 
+test('a waiting file whose two versions are made the same is synced again, and nothing is asked any more', async () => {
+	const path = 'Pics/same.png';
+	laptop.fs.put(path, randomBytes(3000, seed++));
+	await world.settle();
+	for (let i = 0; i <= LIMITS.conflictsPerFileDay; i++) await clash(path);
+	await clash('Pics/other.png');
+	for (let i = 0; i < 3; i++) await phone.engine.flush({ waitMs: 0 });
+	expect(phone.engine.progress.conflictCap).toEqual({ kind: 'file', paths: [path] });
+	expect(phone.events.filter((e) => e.type === 'conflict-cap' && (e.value as { path: string }).path === path)).toHaveLength(1);
+
+	phone.fs.put(path, laptop.fs.files.get(path)!.bytes);
+	await world.settle();
+	expect(phone.engine.progress.conflictCap).toBeNull();
+	expect(phone.engine.progress.state).toBe('idle');
+	// The next clash of that day waits again, and is told anew.
+	await clash(path);
+	expect(phone.engine.progress.conflictCap?.paths).toEqual([path]);
+	expect(phone.events.filter((e) => e.type === 'conflict-cap' && (e.value as { path: string }).path === path)).toHaveLength(2);
+	phone.engine.allowConflicts();
+	await world.settle();
+	expect(phone.engine.progress.conflictCap).toBeNull();
+});
+
 test('a day later the file gets copies again by itself', async () => {
 	const realNow = Date.now;
 	Date.now = () => realNow() + 25 * 60 * 60_000;

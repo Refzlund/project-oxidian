@@ -88,6 +88,8 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 	let fraction: number | null = null
 	let short: string
 	let beside: string | null = null
+	const asks = p.incomplete.asks ?? 0
+	const waits = `${count(asks)} file${asks === 1 ? ' waits' : 's wait'} for you`
 	if (off) {
 		// Whatever else it knows: none of it moves on.
 		activity = offText(off)
@@ -135,7 +137,9 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		if (lookFailed !== undefined) parts.push(`couldn't look through all of this device's files (${lookFailed})`)
 		if (holds.length) parts.push(`can't look at ${unseenText(holds)}, so nothing in there is sent or deleted`)
 		if (pullFailed) parts.push(`couldn't fetch changes from the server (${pullFailed})`)
-		if (failed) parts.push(`${count(failed)} file${failed === 1 ? '' : 's'} couldn't be synced`)
+		// (They're among the failed ones as well. No try helps them, so what else failed is said apart.)
+		if (asks) parts.push(`${waits}, as ${asks === 1 ? 'it keeps' : 'they keep'} clashing (Conflict copies, in Oxidian's settings)`)
+		if (failed > asks) parts.push(`${count(failed - asks)} ${asks ? 'other ' : ''}file${failed - asks === 1 ? '' : 's'} couldn't be synced`)
 		if (notTried) parts.push(`${count(notTried)} not tried yet`)
 		const first = sample[0] ? ` First: ${sample[0].path}: ${sample[0].message}` : ''
 		activity = `Sync incomplete: ${parts.join(', ')}. Tried again every minute.${first}`
@@ -150,6 +154,8 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		if (empty.length) activity += `, but for what this device can't look at: ${unseenText(empty)}`
 		short = 'Synced'
 	}
+	// (While it syncs too: at every pass the words would go and come.)
+	if (asks && !off) beside ??= waits
 	if (p.current && !off) activity += ` · ${p.current}`
 	const transferred = `Sent ${count(p.uploaded.files)} file${p.uploaded.files === 1 ? '' : 's'} (${formatBytes(p.uploaded.bytes)}) · received ${count(p.downloaded.files)} (${formatBytes(p.downloaded.bytes)})`
 	const synced = `${count(p.synced)} file${p.synced === 1 ? '' : 's'} on this device in sync with the server`

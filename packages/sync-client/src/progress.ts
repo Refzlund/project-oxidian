@@ -57,7 +57,7 @@ export interface SyncProgress {
 	 * (the server's request limit was reached). While either is above zero, nothing claims to be in sync. `lookFailed`: why
 	 * the last pass over this device's files ended early (the vault's folder can't be listed, say): none of them is taken for deleted.
 	 */
-	incomplete: { failed: number; notTried: number; sample: { path: string; message: string }[]; pullFailed: string | null; lookFailed?: string };
+	incomplete: { failed: number; /** How many of these wait for the person (`conflictCap`). */ asks?: number; notTried: number; sample: { path: string; message: string }[]; pullFailed: string | null; lookFailed?: string };
 	/** The server's reason why the last read of its changes failed (`incomplete.pullFailed` in words). Left out: it gave none. */
 	refusal?: ErrorCode;
 	/** This device hasn't read all of the server's changes even once: its first sync isn't through. Nothing made here goes up before. */
@@ -157,6 +157,19 @@ export class Progress {
 	/** See `SyncProgress.unseen`. */
 	unseen: NonNullable<SyncProgress['unseen']> = [];
 	conflictCap: SyncProgress['conflictCap'] = null;
+	/** Those of `conflictCap` that were seen to wait: one that no longer does has settled without a word from the person. */
+	private readonly capped = new Set<string>();
+
+	/** Takes out of `conflictCap` what is in sync again, or gone: the two versions became the same, or a new day began. */
+	settleConflictCap(): void {
+		if (!this.conflictCap) return this.capped.clear();
+		const paths = this.conflictCap.paths.filter((path) => {
+			if (!this.failed.has(path)) return !this.capped.delete(path);
+			this.capped.add(path);
+			return true;
+		});
+		this.conflictCap = paths.length ? { ...this.conflictCap, paths } : null;
+	}
 
 	get complete(): boolean {
 		const allSeen = this.lookFailed === null && !this.unseen.some(({ files }) => files > 0);
@@ -165,6 +178,7 @@ export class Progress {
 
 	snapshot(connected: boolean, busy: boolean, synced: number): SyncProgress {
 		const failing = new Map([...this.unkept().map(({ path, message }) => [path, message] as const), ...this.unmoved, ...this.failed]);
+		const asks = this.conflictCap?.paths.filter((path) => failing.has(path)).length ?? 0;
 		return {
 			connected,
 			state: this.paused ? 'paused' : !connected ? 'offline' : busy ? 'syncing' : this.complete ? 'idle' : 'incomplete',
@@ -180,6 +194,7 @@ export class Progress {
 			lastError: this.lastError && { ...this.lastError },
 			incomplete: {
 				failed: failing.size,
+				...(asks ? { asks } : {}),
 				notTried: this.notTried,
 				sample: [...failing].slice(0, 3).map(([path, message]) => ({ path, message })),
 				pullFailed: this.pullFailed,

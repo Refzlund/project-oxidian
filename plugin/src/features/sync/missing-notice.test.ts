@@ -40,7 +40,9 @@ const before = page.createFragment
 page.createFragment = element
 afterAll(() => void (page.createFragment = before))
 
-const { askAboutMissing, MissingQuestion } = await import('./missing-notice')
+const { askAboutMissing } = await import('./missing-notice')
+const { askAboutClashes, AskedOnce } = await import('./clash-notice')
+const { StandingQuestion } = await import('./question-notice')
 
 test('the question about missing files says how many and from where, stays until it is answered, and takes one click', () => {
 	for (const [button, answer] of [['Bring them back', 'back'], ['Delete for everyone', 'delete']] as const) {
@@ -58,9 +60,38 @@ test('the question about missing files says how many and from where, stays until
 	}
 })
 
+test('the question about files that keep clashing names them, stays until it is answered, and takes one click', () => {
+	let kept = 0
+	texts.clear()
+	const notice = askAboutClashes({ kind: 'file', paths: ['a.json', 'b.md', 'c.md', 'd.md', 'e.md'] }, () => kept++)
+	expect([open, lasts]).toEqual([1, 0])
+	expect([...texts.values()]).toEqual([
+		"a.json, b.md, c.md, 2 more keep being changed here and on another device at once, several times today. They aren't synced for now, and stay as they are on this device. Keep both versions once more?"
+	])
+	expect(buttons.has('Keep both versions of each')).toBe(true)
+	notice.say({ kind: 'file', paths: ['a.json'] })
+	expect([...texts.values()]).toEqual([
+		"a.json keeps being changed here and on another device at once, several times today. It isn't synced for now, and stays as it is on this device. Keep both versions once more?"
+	])
+	notice.say({ kind: 'vault', paths: ['a.json'] })
+	expect([...texts.values()]).toEqual(["The vault already has many conflict copies, so none was made of a.json. It isn't synced for now, and stays as it is on this device. Delete the copies you don't need, or keep both versions all the same?"])
+	buttons.get('Keep both versions')!()
+	expect([open, kept]).toEqual([0, 1])
+})
+
+test('a file that clashes all day is asked about once that day', () => {
+	const asked = new AskedOnce()
+	const hour = 3_600_000
+	expect([0, 1, 23].map((h) => asked.mayAsk('a.json', h * hour))).toEqual([true, false, false])
+	expect(asked.mayAsk('b.json', hour)).toBe(true)
+	expect([24, 25].map((h) => asked.mayAsk('a.json', h * hour))).toEqual([true, false])
+	asked.answered(['a.json'])
+	expect([26, 27].map((h) => asked.mayAsk('a.json', h * hour))).toEqual([true, false])
+})
+
 test('the question is shown once, again only when more files are missing, and goes when it is over', () => {
 	const said: string[] = []
-	const question = new MissingQuestion()
+	const question = new StandingQuestion<{ files: number; folder: string | null }>()
 	const ask = (files: number, isNew = false) =>
 		question.ask({ files, folder: null }, isNew, ({ files }) => {
 			said.push(`asks about ${files}`)

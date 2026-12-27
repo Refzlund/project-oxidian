@@ -59,7 +59,7 @@
 			name="Conflict copies"
 			description={`${progress.conflictCap.kind === 'vault' ? 'The vault already holds many conflict copies' : 'These files clashed several times today'}, so no more copies are made and they wait, unchanged on this device: ${progress.conflictCap.paths.join(', ')}. Something may be changing them in a loop. Once you've checked, let each keep one more copy.`}
 		>
-			<button class="mod-warning" onclick={() => sync.allowConflicts()}>Keep a copy of each</button>
+			<button class="mod-warning" onclick={() => sync.allowConflicts()}>{progress.conflictCap.paths.length === 1 ? 'Keep both versions' : 'Keep both versions of each'}</button>
 		</SettingItem>
 	{/if}
 	<SettingItem name="Files" description={text.synced} />

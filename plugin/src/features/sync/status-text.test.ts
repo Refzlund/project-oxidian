@@ -115,10 +115,25 @@ test("failures are never shown as synced", () => {
 	expect(s.activity).toBe("Sync incomplete: 1 file couldn't be synced, 29 not tried yet. Tried again every minute. First: N/a.md: over limit")
 	expect(s.short).toBe("Sync incomplete: 1 file couldn't be synced, 29 not tried yet")
 	expect(s.activity).not.toContain('Up to date')
+	expect(s.beside).toBeNull()
 	const look = at({ state: 'incomplete', incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: null, lookFailed: 'EACCES: Drive' } })
 	expect(look.activity).toBe("Sync incomplete: couldn't look through all of this device's files (EACCES: Drive). Tried again every minute.")
 	const pull = at({ state: 'incomplete', incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: 'The server had a problem.' } })
 	expect(pull.short).toBe("Sync incomplete: couldn't fetch changes from the server (The server had a problem.)")
+})
+
+test('files that wait for the person are said beside the icon too, apart from those that failed', () => {
+	const waiting = (paths: string[], failed: number) => at({ state: 'incomplete', conflictCap: { kind: 'file', paths }, incomplete: { failed, asks: paths.length, notTried: 0, sample: [], pullFailed: null } })
+	const one = waiting(['a.json'], 1)
+	expect(one.short).toBe("Sync incomplete: 1 file waits for you, as it keeps clashing (Conflict copies, in Oxidian's settings)")
+	expect(one.beside).toBe('1 file waits for you')
+	const more = waiting(['a.json', 'b.json'], 3)
+	expect(more.short).toBe("Sync incomplete: 2 files wait for you, as they keep clashing (Conflict copies, in Oxidian's settings), 1 other file couldn't be synced")
+	expect(more.beside).toBe('2 files wait for you')
+	// Also while something else syncs, but not over the count of a long sync.
+	const incomplete = { failed: 1, asks: 1, notTried: 0, sample: [], pullFailed: null }
+	expect(at({ state: 'syncing', incomplete }).beside).toBe('1 file waits for you')
+	expect(at({ state: 'syncing', incomplete, scan: { total: 5000, done: 1, bytesTotal: 0, bytesDone: 0 } }).beside).toBe('Syncing: 1 of 5,000 files')
 })
 
 test("a part of the vault that can't be looked at is named: with synced files in it that is no sync, without it's only said", () => {
