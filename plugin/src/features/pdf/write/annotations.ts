@@ -342,14 +342,35 @@ export const viewLineHeight = 1.4
 /** The code points each font can show, read once per font. */
 const characterSets = new WeakMap<PDFFont, Set<number>>()
 
-/** Whether a font can show every character of `text` (white space aside). */
-export function canShow(font: PDFFont, text: string): boolean {
+/** The code points a font can show. */
+function characterSet(font: PDFFont): Set<number> {
 	let set = characterSets.get(font)
 	if (!set) {
 		set = new Set(font.getCharacterSet())
 		characterSets.set(font, set)
 	}
-	return [...text.replace(/\s/g, '')].every((c) => set.has(c.codePointAt(0)!))
+	return set
+}
+
+/**
+ * A text's words as they're written in a font: white space it lacks (a tab, a narrow or a wide space) is an ordinary
+ * space, as the view shows a tab, and characters nobody sees (a soft hyphen, a joiner) are left out. The font would draw
+ * a box for each, wider than it's measured. Its line breaks are `\n`.
+ *
+ * → KEY: whatever measures, wraps or draws a text in a font takes these words, so all of them mean the same.
+ */
+export function wordsIn(font: PDFFont, text: string): string {
+	const set = characterSet(font)
+	return text
+		.replace(/\r\n/g, '\n')
+		.replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+		.replace(/(?!\n)\p{White_Space}/gu, (space) => (set.has(space.codePointAt(0)!) ? space : ' '))
+}
+
+/** Whether a font can show every character of `words` (`wordsIn`), its line breaks aside. */
+export function canShow(font: PDFFont, words: string): boolean {
+	const set = characterSet(font)
+	return [...words].every((c) => c === '\n' || set.has(c.codePointAt(0)!))
 }
 
 /**
@@ -480,12 +501,13 @@ export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<
 		const pad = 2
 		const size = item.fontSize
 		const background = ([l, b, r, t]: UserRect) => (item.fill ? `${fillColor(item.fill)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f ` : '')
-		const written = item.unwrapped ? item.text.split(/\r?\n/) : null
-		if (!canShow(ctx.font, item.text)) {
+		const words = wordsIn(ctx.font, item.text)
+		if (!canShow(ctx.font, words)) {
 			// (The font can't measure letters it lacks: an em a letter is room enough for the picture's lines.)
-			const rect = written ? grownTo(item.rect, Math.max(...written.map((line) => [...line].length)) * size, written.length * size * 1.2) : item.rect
+			const typed = item.text.split(/\r?\n/)
+			const rect = item.unwrapped ? grownTo(item.rect, Math.max(...typed.map((line) => [...line].length)) * size, typed.length * size * 1.2) : item.rect
 			const [l, bottom, r, t] = rect
-			const maxHeight = written ? undefined : Math.max(t - bottom, tallestPicture(item, r - l))
+			const maxHeight = item.unwrapped ? undefined : Math.max(t - bottom, tallestPicture(item, r - l))
 			const picture = await ctx.picture({ ...item, rect }, maxHeight)
 			if (picture) {
 				images.Txt = picture
@@ -503,10 +525,10 @@ export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<
 		fonts.F0 = ctx.font
 		const font = ctx.font
 		const [l, b, r, t] = item.rect
-		const lines = written ?? wrapText(item.text.trimEnd(), font, size, r - l - pad * 2)
+		const lines = item.unwrapped ? words.split('\n') : wrapText(words.trimEnd(), font, size, r - l - pad * 2)
 		const height = font.heightAtSize(size) + (lines.length - 1) * size * 1.2
 		let rect = item.rect
-		if (written) rect = grownTo(rect, Math.max(...written.map((line) => font.widthOfTextAtSize(line, size))) + pad * 2, height + pad * 2)
+		if (item.unwrapped) rect = grownTo(rect, Math.max(...lines.map((line) => font.widthOfTextAtSize(line, size))) + pad * 2, height + pad * 2)
 		// (One as tall as its lines keeps its place, however little room is left around them.)
 		else if (height > t - b) rect = tallerFor(item, rect, height + pad * 2)
 		return { ops: `q ${state(false)}${background(rect)}${textOps(font, 'F0', lines, size, item.color, rect, item.align ?? 'left', pad)} Q`, bounds: rect, states, fonts, images }
@@ -971,7 +993,7 @@ const commentSize = 8
 
 /** A flattened comment's words, in lines, and the box beside its icon they go in; `isWhole` when the font has all their letters. */
 export function commentWords(item: ExportItem & { kind: 'comment' }, font: PDFFont): { lines: string[]; box: UserRect; isWhole: boolean } {
-	const thread = [item.text, ...(item.replies ?? []).map((r) => `> ${r.text}`)].join('\n')
+	const thread = wordsIn(font, [item.text, ...(item.replies ?? []).map((r) => `> ${r.text}`)].join('\n'))
 	const isWhole = canShow(font, thread)
 	const lines = wrapText(isWhole ? thread : thread.replace(/[^\x20-\x7e\n]/g, '?'), font, commentSize, 170)
 	const { x, y } = item.at

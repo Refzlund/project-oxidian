@@ -603,6 +603,41 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 		expect((await written(shape('short', { text: 'Short', y: 523, h: 14 })))[0].rect).toEqual([100, 523, 190, 537])
 	})
 
+	describe('white space the font lacks, and characters nobody sees', () => {
+		const odd = 'a\tb\u202fc\u3000d\u2003e\u2028f\vg\u200bh\ufeffi\u00adj\u200dk\u2060l'
+		const plain = 'a b c d e f ghijkl'
+
+		for (const [name, more] of [['a text box', {}], ['one sized to its text', { autoSize: true }], ['a shape’s label', { type: 'rectangle', h: 60 }]] as const) {
+			test(`${name} is drawn as with ordinary spaces`, async () => {
+				const noPicture = async () => {
+					throw new Error('A picture was asked for')
+				}
+				expect(await written(placed('odd', { text: odd, ...more }), noPicture)).toEqual(await written(placed('odd', { text: plain, ...more })))
+			})
+		}
+
+		test('no letter is one the font lacks, and an annotation says what was typed', async () => {
+			const { bytes } = await corpusFile('text')
+			const items: ExportItem[] = [
+				{ kind: 'text', id: 't', page: 1, rect: [100, 500, 300, 520], text: odd, fontSize: 12, color: '#000000' },
+				{ kind: 'comment', id: 'c', page: 1, at: { x: 100, y: 400 }, text: odd, time: '2026-12-12T00:00:00Z', replies: [{ text: odd, time: '2026-12-12T00:00:00Z' }] }
+			]
+			const flat = await exportAnnotations(bytes, items, { mode: 'flatten', font: await liberationSans() })
+			expect(flat.unshowable).toEqual([])
+			// (The first glyph of a font is the one for what it lacks.)
+			let [letters, missing] = [0, 0]
+			walkPage((await PDFDocument.load(flat.bytes)).getPage(0), (event) => {
+				if (event.kind !== 'glyph' || !event.font.includes('Liberation')) return
+				letters++
+				if (event.code === 0) missing++
+			})
+			expect({ letters, missing }).toEqual({ letters: 3 * plain.length + 2, missing: 0 })
+
+			const doc = await PDFDocument.load((await exportAnnotations(bytes, items, { mode: 'editable', font: await liberationSans() })).bytes)
+			for (const at of [0, 1]) expect(doc.context.lookup(doc.getPage(0).node.Annots()!.get(at), PDFDict).lookup(PDFName.of('Contents'), PDFHexString).decodeText()).toBe(odd)
+		})
+	})
+
 	test('a label drawn as a picture is as tall as the picture’s lines, around the shape’s middle', async () => {
 		const asked: { height: number; maxHeight?: number; align?: string }[] = []
 		const picture = (height: number) => async (item: { height: number; maxHeight?: number }) => (asked.push(item), new Uint8Array(encodePng([new Uint8Array(180 * height * 4).buffer], 180, height, 0)))

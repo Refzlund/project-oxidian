@@ -18,7 +18,7 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream, type PDF
 import { grown } from '../core/drawn-shapes'
 import { mappedRect, pieceMatrix, placedPieces, redactedInSource } from '../core/pieces'
 import type { Annotation, PageNumber, RedactionAnnotation, UserRect } from '../core/types'
-import { appearanceOf, canShow, commentWords, drawsPart, grownTo, loadFont, tallerFor, tallestPicture, turned, viewLineHeight, wrapText, type DrawContext, type ExportItem } from './annotations'
+import { appearanceOf, canShow, commentWords, drawsPart, grownTo, loadFont, tallerFor, tallestPicture, turned, viewLineHeight, wordsIn, wrapText, type DrawContext, type ExportItem } from './annotations'
 import { boxOf, contains, identity, pageContentBytes, safeDecode, walkContent, type ContentEvent } from './content'
 import { labelId } from './drawing-items'
 import { meets } from './redact-check'
@@ -71,18 +71,19 @@ function textReach(item: ExportItem & { kind: 'text' }, font: PDFFont): UserRect
 	const over = Math.max(0, size / 4 - 2)
 	// (Another font's letters are a little wider or narrower.)
 	const room = (r - l - 4) * 0.9
-	const known = canShow(font, item.text)
+	const words = wordsIn(font, item.text)
+	const known = canShow(font, words)
 	const width = (line: string) => (known ? font.widthOfTextAtSize(line, size) : [...line].length * size)
 	const widest = (lines: string[]) => Math.max(...lines.map(width))
-	const written = item.text.split(/\r?\n/)
 	const heightOf = (count: number) => Math.max(count * size * viewLineHeight, font.heightAtSize(size) + (count - 1) * size * 1.2 + 4)
 	if (item.unwrapped) {
+		const written = (known ? words : item.text).split(/\r?\n/)
 		const [left, bottom, right] = grownTo(rect, widest(written) * 1.1 + 4, heightOf(written.length))
 		return [left, bottom, right, t + over]
 	}
-	const height = known ? heightOf(wrapText(item.text, font, size, room).length) : tallestPicture(item, room)
+	const height = known ? heightOf(wrapText(words, font, size, room).length) : tallestPicture(item, room)
 	// (A letter wider than its box goes past it: on the right, the left or both, as it's aligned.)
-	const past = known ? Math.max(0, widest(wrapText(item.text, font, size, r - l - 4)) + 4 - (r - l)) : 0
+	const past = known ? Math.max(0, widest(wrapText(words, font, size, r - l - 4)) + 4 - (r - l)) : 0
 	const [, bottom, , top] = tallerFor(item, rect, Math.max(t - b, height))
 	return [l - past, bottom, r + past, top + over]
 }

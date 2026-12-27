@@ -241,6 +241,25 @@ describe('redacted copies, beside what goes past its box', () => {
 	}
 })
 
+describe('redacted copies, beside words with tabs and other spaces', () => {
+	const columns = 'Item\tCount\tPrice\tVAT\tSum\tDue'
+	const cases: [name: string, { annotations?: Annotation[]; comments?: ExportComment[] }, UserRect][] = [
+		['a text box sized to its text', { annotations: [on('own', 'text', 100, 300, 160, 17, { text: columns, fontSize: 12, autoSize: true })] }, [297, 296, 357, 326]],
+		['a number', { annotations: [on('own', 'text', 100, 300, 110, 17, { text: '1\u202f234\u202f567 1\u202f234\u202f567', fontSize: 12, autoSize: true })] }, [230, 296, 290, 326]],
+		['a shape’s label', { annotations: [on('own', 'rectangle', 100, 300, 180, 40, { text: columns, fontSize: 12 })] }, [289, 296, 357, 346]],
+		['a comment', { comments: [comment('own', 100, 320, [...'abcdefghijklmnopqrstuv'].join('\t'))] }, [305, 290, 357, 326]]
+	]
+	for (const mode of ['editable', 'flatten'] as const) {
+		for (const [name, { annotations = [], comments }, rect] of cases) {
+			test(`${name}, ${mode}`, async () => {
+				const { bytes, notes } = await buildCopy(base, companion([...annotations, mark(rect)]), options({ mode, comments }), deps)
+				expect(notes).toEqual([])
+				expect(bytes).toBeDefined()
+			}, 60_000)
+		}
+	}
+})
+
 describe('the check of the finished copy', () => {
 	const place = [{ page: 1, rect: [190, 290, 330, 350] as UserRect }]
 
@@ -333,7 +352,7 @@ test('many layouts', async () => {
 		const next = randomFrom(seed)
 		const between = (low: number, high: number) => low + (high - low) * next()
 		const one = <T>(...of: T[]): T => of[Math.floor(next() * of.length)]
-		const words = () => Array.from({ length: 1 + Math.floor(next() * 12) }, () => one('Å', 'gyp', 'word', 'longer-than-that', 'two\nlines', '漢字', 'WIDE', 'example.org/a-long-address/of-one-word/without-spaces', 'x\nfirst-of-its-line')).join(one(' ', ' ', '\n'))
+		const words = () => Array.from({ length: 1 + Math.floor(next() * 12) }, () => one('Å', 'gyp', 'word', 'longer-than-that', 'two\nlines', '漢字', 'WIDE', 'example.org/a-long-address/of-one-word/without-spaces', 'x\nfirst-of-its-line', 'a\ttab\tb', '1\u202f234\u202f567', 'wide\u3000space', 'soft\u00adhy\u200bphen')).join(one(' ', ' ', '\n'))
 		const annotations = Array.from({ length: 8 }, (_, i): Annotation => {
 			const [x, y, w, h] = [between(-60, 560), between(-40, 740), one(between(3, 30), between(10, 200)), between(8, 80)]
 			const look = { stroke: '#1e1e1e', strokeWidth: one(1, 4, 12), strokeStyle: one('solid', 'dashed'), edges: one('round', 'sharp'), ...(next() < 0.5 ? { fill: '#ccccff' } : {}), ...(next() < 0.5 ? { angle: between(-180, 180) } : {}) }
