@@ -390,7 +390,7 @@ test('reminder reports: the phone tells, its person full devices read the latest
 test("a phone's report names the calendars whose reminder rules it rings, until it says otherwise or nothing", async () => {
 	const until = Date.UTC(2026, 11, 25);
 	const said = async (report: Record<string, unknown>) => {
-		expect((await post(phone, phoneInfo, 'reminder-status', { on: true, plannedUntil: until, ...report })).status).toBe(200);
+		expect((await post(phone, phoneInfo, 'reminder-status', { on: true, plannedUntil: until, fetchedAgo: 1200, ...report })).status).toBe(200);
 		const [status, ...more] = (await raw(laptop.engine.api, laptop.info, 'reminder-status')).body.phones;
 		expect(more).toEqual([]);
 		expect(status).toMatchObject({ on: true, plannedUntil: until });
@@ -404,6 +404,15 @@ test("a phone's report names the calendars whose reminder rules it rings, until 
 	expect(await said({})).not.toHaveProperty('ruleViews');
 	await said({ ruleViews });
 	expect(await said({ ruleViews: [{ base: 'People/Family.base' }] })).not.toHaveProperty('ruleViews');
+	// How long ago it began to fetch, taken off the server's time. Not said, or not to be believed: Obsidian can't go by the calendars it names.
+	const { at } = await said({ ruleViews, fetchedAgo: 0 });
+	const hourAgo = (await said({ ruleViews, fetchedAgo: 3_600_000 })).at;
+	expect(hourAgo).toBeGreaterThanOrEqual(at - 3_600_000);
+	expect(hourAgo).toBeLessThan(at - 3_500_000);
+	for (const fetchedAgo of [undefined, null, -1, 3_600_001, '5', {}]) {
+		const status = await said({ ruleViews, fetchedAgo });
+		expect([fetchedAgo, status.ruleViews, status.at >= at]).toEqual([fetchedAgo, undefined, true]);
+	}
 });
 
 test('a widget key unpairs itself and is then refused', async () => {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.Log
 import com.uidini.oxidian.calendar.CalendarSettings
@@ -987,37 +988,40 @@ object Core {
     /** @description `refresh` without building a snapshot; true when the fetch succeeded. */
     suspend fun refreshNow(): Boolean = withContext(Dispatchers.IO) {
         if (pairing() == null) return@withContext false
-        val ok = sync.withLock {
+        val fetchBegan = sync.withLock {
             // Unpaired while this waited for the lock: nothing to fetch, and no error to record.
-            if (pairing() == null) return@withLock false
+            if (pairing() == null) return@withLock null
             syncing = true
             statusChanged()
             try {
                 val started = System.currentTimeMillis()
                 flushQueue()
                 val flushed = System.currentTimeMillis()
+                // → KEY: after this phone's own edits went, and before anything is asked. Taken later, a note that changes
+                // meanwhile would count as one the phone has, and nobody would ring it.
+                val began = SystemClock.elapsedRealtime()
                 fetchAll()
                 Log.i(TAG, "[oxidian-companion] timing: flush ${flushed - started} ms, fetch ${System.currentTimeMillis() - flushed} ms")
                 store.update(Store.STATE) { it.put("lastSync", System.currentTimeMillis()).remove("syncError") }
-                true
+                began
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Not a failure: the caller stopped waiting (a newer refresh replaced this one).
                 throw e
             } catch (e: ApiError) {
                 Log.w(TAG, "[oxidian-companion] fetch failed: ${e.code}", e)
                 store.update(Store.STATE) { it.put("syncError", e.code) }
-                false
+                null
             } catch (e: Exception) {
                 // REPORT: a bug, not a network state; the status shows it and the next refresh tries again.
                 Log.e(TAG, "[oxidian-companion] fetch failed unexpectedly", e)
                 store.update(Store.STATE) { it.put("syncError", "server-error") }
-                false
+                null
             } finally {
                 syncing = false
             }
         }
-        afterChange(report = ok)
-        ok
+        afterChange(fetchBegan)
+        fetchBegan != null
     }
 
     /**
@@ -1358,7 +1362,7 @@ object Core {
             }
         }
         if (result.optBoolean("ok") && !result.optBoolean("queued")) refreshNow()
-        else if (changedLocally) afterChange(report = false)
+        else if (changedLocally) afterChange(fetchBegan = null)
         result
     }
 
@@ -1370,7 +1374,7 @@ object Core {
     private suspend fun queueQuietly(cmd: JSONObject): JSONObject {
         val queued = enqueue(cmd)
         showLocally(queued.cmd)
-        afterChange(report = false)
+        afterChange(fetchBegan = null)
         Background.refreshSoon(appContext, expedited = true, replace = true)
         return JSONObject().put("ok", true).put("queued", true)
     }
@@ -1641,9 +1645,11 @@ object Core {
 
     /**
      * @description Tells the webview, then plans reminders from the new local copy, reports them to the server
-     * (when `report`, i.e. the phone is online) and redraws the widgets.
+     * (after a fetch, i.e. the phone is online) and redraws the widgets.
+     * @param fetchBegan - when the fetch that brought the change began, by `SystemClock.elapsedRealtime`; null for a
+     *   change made here, or a fetch that failed
      */
-    private suspend fun afterChange(report: Boolean) {
+    private suspend fun afterChange(fetchBegan: Long?) {
         // The screen first: it reads only the local copy, which is ready. Planning reminders (0.3–1.2 s for 1,500
         // events on an emulator) and reporting them (a round trip) used to come before it.
         emit("changed", JSONObject().put("updated", store.readJson(Store.STATE)?.long("lastSync") ?: System.currentTimeMillis()))
@@ -1656,10 +1662,10 @@ object Core {
             null
         }
         val t1 = System.currentTimeMillis()
-        if (report && plan != null) reportReminders(reminderReport(plan.on, plan.plannedUntil, plan.ruleViews))
+        if (fetchBegan != null && plan != null) reportReminders(reminderReport(plan.on, plan.plannedUntil, plan.ruleViews), fetchBegan)
         val t2 = System.currentTimeMillis()
         val state = store.readJson(Store.STATE)
-        if (report && state != null && state.str("pushToken") != null && !state.optBoolean("pushRegistered")) {
+        if (fetchBegan != null && state != null && state.str("pushToken") != null && !state.optBoolean("pushRegistered")) {
             sendPushToken(state.str("pushToken"))
         }
         val t3 = System.currentTimeMillis()
@@ -1673,8 +1679,9 @@ object Core {
      * @description Tells the server whether this phone's reminders are on, how far ahead they're planned and which
      * calendar views' rules they include (`reminderReport`), for Obsidian's "only when my phone isn't reminding me".
      * Sent when it changed, and at least every 6 hours.
+     * @param fetchBegan - as `afterChange` has it: the report knows of nothing that changed at the server after it
      */
-    private suspend fun reportReminders(report: JSONObject) = withContext(Dispatchers.IO) {
+    private suspend fun reportReminders(report: JSONObject, fetchBegan: Long) = withContext(Dispatchers.IO) {
         val state = store.readJson(Store.STATE) ?: JSONObject()
         val last = state.optJSONObject("reminderReport")
         val now = System.currentTimeMillis()
@@ -1682,7 +1689,8 @@ object Core {
         store.update(Store.STATE) { it.put("reminderReport", sendingReport(last, report)) }
         try {
             sync.withLock {
-                authed { api, token -> api.call("POST", "reminder-status", report, token) }
+                // The time that passed is taken last: after the wait for `sync`, and after signing in.
+                authed { api, token -> api.call("POST", "reminder-status", reportBody(report, SystemClock.elapsedRealtime() - fetchBegan), token) }
             }
             val accepted = acceptedReport(sendingReport(last, report), report, now)
             store.update(Store.STATE) { it.put("reminderReport", accepted) }

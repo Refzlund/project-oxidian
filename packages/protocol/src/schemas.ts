@@ -395,11 +395,19 @@ export const RuleViewsSchema = v.fallback(
 );
 export type RuleViews = NonNullable<v.InferOutput<typeof RuleViewsSchema>>;
 
-/** The phone app's reminders: on or off, the moment (ms) up to which they're planned (null: none planned), and whose rules' they include. */
+/** The longest `fetchedAgo` that is believed. */
+const FETCHED_AGO_MAX = 60 * 60_000;
+
+/**
+ * The phone app's reminders: on or off, the moment (ms) up to which they're planned (null: none planned), and whose rules' they include.
+ * `fetchedAgo`: how long ago (ms) the fetch they were planned from began, by a clock that nobody sets. Not said, or senseless:
+ * unknown, and `ruleViews` then counts as not said.
+ */
 export const ReminderStatusRequest = v.object({
 	on: v.boolean(),
 	plannedUntil: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
-	ruleViews: RuleViewsSchema
+	ruleViews: RuleViewsSchema,
+	fetchedAgo: v.fallback(v.optional(v.pipe(v.number(), v.minValue(0), v.maxValue(FETCHED_AGO_MAX))), undefined)
 });
 
 /** Messages a device sends over its socket, as JSON. */

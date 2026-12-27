@@ -27,6 +27,17 @@ class ReminderReportTest {
     }
 
     @Test
+    fun itSaysHowOldWhatItKnowsIsWithoutBecomingAnotherReport() {
+        val report = reminderReport(true, 100, listOf(birthdays))
+        val body = JSONObject(reportBody(report, 4_200).toString())
+        assertEquals(setOf("on", "plannedUntil", "ruleViews", "fetchedAgo"), body.keys().asSequence().toSet())
+        assertEquals(4_200L, body.getLong("fetchedAgo"))
+        // What is kept of it, and compared with the next, doesn't have it.
+        assertFalse(report.has("fetchedAgo"))
+        assertTrue(sameReport(body, report))
+    }
+
+    @Test
     fun viewsTheServerWouldntTakeAreLeftOutAndTheRestStillCounts() {
         val views = listOf(RuleView("x".repeat(1025), "A"), RuleView("a.base", "x".repeat(501)), RuleView("a.base", ""), birthdays)
         assertEquals(1, reminderReport(true, 1, views).getJSONArray("ruleViews").length())

@@ -165,7 +165,7 @@ export interface PhoneReminderStatus {
 	on: boolean
 	/** The phone has planned its reminders up to this moment (ms since epoch), or null. */
 	plannedUntil: number | null
-	/** When the phone last reported (ms since epoch). */
+	/** What the phone's last report knew is from then or later (ms since epoch, by the server's clock). */
 	at: number
 	/**
 	 * The calendar views whose reminder rules it rings, too. Absent when that isn't known (an older phone app or

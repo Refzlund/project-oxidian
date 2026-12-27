@@ -11,6 +11,8 @@ import org.json.JSONObject
 	→ KEY: and what it has said, Obsidian goes by until it hears otherwise, up to a day. So the phone goes on ringing a
 	  view it named until a report without that view is accepted (`Told`, `planRings`). One whose answer never came
 	  (`sendingReport`) may have been taken as well.
+	→ KEY: a report says how old what it knows is (`fetchedAgo`): a note that changed at the server while the phone still
+	  fetched and planned may be missing from it, so Obsidian rings that one.
 	→ An older server drops `ruleViews` and takes the rest; Obsidian then rings every rule's reminder, as before.
 */
 
@@ -41,6 +43,13 @@ fun reminderReport(on: Boolean, plannedUntil: Long?, ruleViews: List<RuleView>):
         .put("plannedUntil", plannedUntil ?: JSONObject.NULL)
         .put("ruleViews", ruleViewsJson(views))
 }
+
+/**
+ * @description A report as it's sent.
+ * @param fetchedAgo - ms since the fetch it was planned from began, by a clock that goes on while the phone sleeps and that
+ *   nobody sets. The server takes it off its own time; one it can't believe (`ReminderStatusRequest`) names no views to it.
+ */
+fun reportBody(report: JSONObject, fetchedAgo: Long): JSONObject = JSONObject(report.toString()).put("fetchedAgo", fetchedAgo)
 
 /** @description Views as a report and a stored ring name them. */
 fun ruleViewsJson(views: Collection<RuleView>): JSONArray = JSONArray(views.map { JSONObject().put("base", it.base).put("view", it.view) })

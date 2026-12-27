@@ -470,8 +470,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json({ ok: true });
 	}
 	if (method === 'POST' && rest === 'reminder-status') {
-		const req = await body<{ on: boolean; plannedUntil: number | null; ruleViews?: { base: string; view: string }[] }>(ReminderStatusRequest);
-		await call('reportReminders', p, req.on, req.plannedUntil, req.ruleViews);
+		const req = await body<{ on: boolean; plannedUntil: number | null; ruleViews?: { base: string; view: string }[]; fetchedAgo?: number }>(ReminderStatusRequest);
+		await call('reportReminders', p, req.on, req.plannedUntil, req.ruleViews, req.fetchedAgo);
 		return json({ ok: true });
 	}
 	if (method === 'GET' && rest === 'reminder-status') return json(await call('reminderStatus', p));

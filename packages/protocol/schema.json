@@ -540,6 +540,11 @@
 						]
 					},
 					"maxItems": 50
+				},
+				"fetchedAgo": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 3600000
 				}
 			},
 			"required": [

@@ -347,8 +347,8 @@ export class Reminders {
 	/**
 	 * Whether a phone that names one of `views` knows the note and those views' bases as they are here (and the Calendars note,
 	 * whose property names tell what starts an entry). It has them from the server, so one that isn't synced or still waits is
-	 * none it can remind of; and it tells what it has with each refresh, so a report from before the last change may come from a
-	 * phone without signal, which doesn't know of it. Any doubt is no.
+	 * none it can remind of; and it tells what it has with each refresh, so a report that began before the last change may come
+	 * from a phone that didn't get it, and has had no signal since. Any doubt is no.
 	 * → KEY: that change is when the server got it. The file's own time is when it was written, which may be long before: on a
 	 *   computer that was offline, or for a note that was only moved.
 	 */
