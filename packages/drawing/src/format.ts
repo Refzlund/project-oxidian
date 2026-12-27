@@ -100,13 +100,13 @@ export function parseDrawing(source: string): ParsedDrawing {
 			continue;
 		}
 		if (isElement(value)) {
-			drawing.elements.push(value);
+			drawing.elements.push(tidy(value));
 		} else if (!sawHeader && typeof value === 'object' && value !== null && !Array.isArray(value) && 'version' in value) {
 			sawHeader = true;
 			const { elements: _ignored, ...header } = value as Record<string, unknown>;
 			Object.assign(drawing, header);
 			// A whole drawing on one line (`{"version":1,"elements":[...]}`) is read too.
-			if (Array.isArray(_ignored)) for (const el of _ignored) if (isElement(el)) drawing.elements.push(el);
+			if (Array.isArray(_ignored)) for (const el of _ignored) if (isElement(el)) drawing.elements.push(tidy(el));
 		} else {
 			broken.push(raw.replace(/\r$/, ''));
 		}
@@ -120,13 +120,31 @@ export function parseDrawing(source: string): ParsedDrawing {
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
-/** Rounds coordinates so files stay small and stable. */
+/** Rounds coordinates so files stay small and stable. The same object when they are already. */
 function tidy(el: DrawingElement): DrawingElement {
-	const out: Record<string, unknown> = { ...el };
-	for (const key of ['x', 'y', 'w', 'h', 'angle']) if (typeof out[key] === 'number') out[key] = round(out[key] as number);
-	if (Array.isArray(out.points)) out.points = (out.points as number[][]).map((p) => p.map(round));
-	if (out.angle === 0) delete out.angle;
-	return out as DrawingElement;
+	const given = el as unknown as Record<string, unknown>;
+	let out: Record<string, unknown> | null = null;
+	for (const key of ['x', 'y', 'w', 'h', 'angle']) {
+		const value = given[key];
+		if (typeof value === 'number' && round(value) !== value) (out ??= { ...given })[key] = round(value);
+	}
+	if (Array.isArray(given.points)) {
+		const points = given.points as number[][];
+		if (points.some((p) => p.some((n) => round(n) !== n))) (out ??= { ...given }).points = points.map((p) => p.map(round));
+	}
+	if ((out ?? given).angle === 0) delete (out ??= { ...given }).angle;
+	return (out ?? el) as DrawingElement;
+}
+
+/**
+ * @description Elements as the file holds them once saved: their coordinates rounded. The same list, and the same objects, where
+ *   nothing needs it.
+ * → KEY: who changed or deleted what is told by comparing what an editor holds with what was read (`merge.ts`), so what it holds
+ *   has to be this. A pen's 0.5371 beside the file's 0.54 counted as a change, and a stroke somebody had deleted came back.
+ */
+export function asSaved(elements: DrawingElement[]): DrawingElement[] {
+	const saved = elements.map(tidy);
+	return saved.every((el, i) => el === elements[i]) ? elements : saved;
 }
 
 /** The block's content: the header line, then one line per element, then lines that didn't parse. */

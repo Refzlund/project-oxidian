@@ -77,7 +77,7 @@
 	import type { Peer } from '../../shared/live-view'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
-	import type { ParsedDrawing } from './format'
+	import { asSaved, type ParsedDrawing } from './format'
 	import {
 		absolutePoints,
 		attachableAt,
@@ -693,6 +693,7 @@
 			elements = lastSaved.elements
 			return
 		}
+		if (!host.ownCoordinates) elements = asSaved(elements)
 		const drawing: ParsedDrawing = { ...lastSaved, elements }
 		owedSizes.saved(lastSaved.elements, elements)
 		lastSaved = drawing

@@ -115,6 +115,11 @@ export interface DrawingHost {
 	activeView?(): HTMLElement | null
 	/** The size new text boxes start at, in the drawing's units. Missing: 20. */
 	newTextSize?: number
+	/**
+	 * The file holds the elements in coordinates of the host's own (a PDF's pages), so the host rounds them. Missing: the editor
+	 * holds what it saves as the drawing's file has it (`asSaved`).
+	 */
+	ownCoordinates?: boolean
 
 	/*
 		What a host running the editor over something else gives it (a PDF's pages, `PDFs (design).md` →

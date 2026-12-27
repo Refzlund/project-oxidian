@@ -280,6 +280,8 @@ export class PdfEditor extends Component {
 			textOnDoubleClick: false,
 			// (Points, as a form's own text is: 8 to 12. A drawing's 20 stands out of the line it's written on.)
 			newTextSize: 12,
+			// (An element is in its page's user space in the note, and rounded there: `asWritten`.)
+			ownCoordinates: true,
 			// (Not an embed's: the active view is the note around it.)
 			activeView: () => {
 				const view = embed ? null : this.app.workspace.activeLeaf?.view.containerEl

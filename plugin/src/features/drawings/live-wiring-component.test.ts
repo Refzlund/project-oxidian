@@ -6,9 +6,10 @@ import { compileComponent, type CompiledComponent } from '../../testing/rune-mod
 import { useTestDom, window } from '../maths-editor/test-dom'
 import { packetMs } from '../../shared/live-presence'
 import { DRAFT_FIELD, PLACE_FIELD, type Draft } from '../../shared/live-view'
-import type { ParsedDrawing } from './format'
+import { parseDrawing, serializeDrawing, type ParsedDrawing } from './format'
 import { quantized } from './live-drafts'
 import { mapDefaults } from './mindmap'
+import { mergeDrawings } from './merge'
 import type { DrawingElement } from './model'
 import type { DrawingSession } from './session.svelte'
 
@@ -139,6 +140,45 @@ describe('a press with the Line tool, live', () => {
 		expect(last?.state).toBe('dropped')
 		// The line as saved, where it was let go (a draft carries it rounded to hundredths).
 		expect((last!.body as { put: DrawingElement[] }).put).toEqual(saved[0].elements.map(quantized))
+		done()
+	})
+})
+
+describe('what is drawn here and deleted', () => {
+	const rect = { id: 'r', type: 'rectangle', x: 0, y: 0, w: 10, h: 10 } as DrawingElement
+	/** A drawing as somebody who reads the file has it. */
+	const read = (drawing: ParsedDrawing) => parseDrawing(serializeDrawing(drawing))
+	/** A stroke of the pen on a canvas that starts between two pixels, and what the editor saved. */
+	async function drawn() {
+		const editor = mounted([rect])
+		// (Lines go to the grid's points; ink stays where it is drawn.)
+		editor.canvas.getBoundingClientRect = () => ({ left: 0.1234, top: 0.4567, right: 800.1234, bottom: 600.4567, width: 800, height: 600, x: 0.1234, y: 0.4567 }) as DOMRect
+		editor.session.setTool!('pen')
+		editor.canvas.dispatchEvent(pointer('pointerdown', 100, 101))
+		editor.canvas.dispatchEvent(pointer('pointermove', 140, 111))
+		editor.canvas.dispatchEvent(pointer('pointermove', 200, 161))
+		editor.canvas.dispatchEvent(pointer('pointerup', 200, 161))
+		await settle()
+		return { ...editor, drawing: editor.saved.at(-1)! }
+	}
+
+	test('is held as the file has it, so its deletion is seen as one, here or there', async () => {
+		const { saved, drawing, done } = await drawn()
+		expect(saved).toHaveLength(1)
+		expect(drawing.elements).toHaveLength(2)
+		// (The premise: the canvas starts off the pixels, so the stroke does.)
+		expect(drawing.elements[1].x % 1).not.toBe(0)
+		expect(drawing.elements).toEqual(read(drawing).elements)
+		const without = { ...drawing, elements: [rect] }
+		// Deleted here, merged with the file as it was saved; and deleted there, merged with what is held here.
+		expect(mergeDrawings(drawing, without, read(drawing)).drawing.elements.map((el) => el.id)).toEqual(['r'])
+		expect(mergeDrawings(read(drawing), drawing, without).drawing.elements.map((el) => el.id)).toEqual(['r'])
+		done()
+	})
+
+	test('what wasn’t touched stays the very same object', async () => {
+		const { drawing, done } = await drawn()
+		expect(drawing.elements[0]).toBe(rect)
 		done()
 	})
 })

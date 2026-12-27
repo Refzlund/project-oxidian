@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { parseDrawing, serializeDrawing, type ParsedDrawing } from './format';
+import { asSaved, parseDrawing, serializeDrawing, type ParsedDrawing } from './format';
 import { mergeDrawings } from './merge';
 import type { DrawingElement } from './model';
 
@@ -106,5 +106,28 @@ describe("lines a device can't read", () => {
 		expect(drawing.broken).toBeUndefined();
 		expect(drawing.background).toBe('dots');
 		expect(Object.keys(drawing)).not.toContain('broken');
+	});
+});
+
+describe('a stroke with finer numbers than are written', () => {
+	const fine = { id: 's1', type: 'stroke', x: 10.1234, y: 20.4567, w: 30.7071, h: 5.0001, points: [[0, 0, 0.537], [30.7071, 5.0001, 0.612]], size: 4 } as unknown as DrawingElement;
+	/** In a file as another program wrote it. */
+	const inFile = [header, JSON.stringify(rect), JSON.stringify(fine)].join('\n');
+
+	test('is read as it is written, so its deletion isn’t taken for a change where only the rest was saved since', () => {
+		const base = parseDrawing(inFile);
+		const savedThere = parseDrawing(serializeDrawing({ ...base, elements: [{ ...rect, x: 5 }, base.elements[1]] }));
+		const { drawing, conflicts } = mergeDrawings(base, { ...base, elements: [base.elements[0]] }, savedThere);
+		expect(drawing.elements).toEqual([{ ...rect, x: 5 }]);
+		expect(conflicts).toEqual([]);
+	});
+
+	test('is held as it is written (`asSaved`), what needs no rounding as the same object', () => {
+		const held = asSaved([rect, fine]);
+		expect(held).toEqual(parseDrawing(serializeDrawing({ version: 1, elements: [rect, fine] })).elements);
+		expect(held[0]).toBe(rect);
+		expect(asSaved(held)).toBe(held);
+		// (And the one given isn't touched.)
+		expect(fine.x).toBe(10.1234);
 	});
 });
