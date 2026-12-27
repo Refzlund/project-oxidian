@@ -12,7 +12,7 @@
 	60 times a second and the samples go together about every `packetMs`, about 10 messages a second while it
 	moves (1.2× the 8 a second the drawing's pointer cost before, every 120 ms), nothing while it's still, and
 	nothing while nobody else is there: whoever comes is sent where it is then. The others play them back
-	`playoutMs` behind, interpolated, on every frame.
+	interpolated, on every frame, as little behind as the line allows: some 110 ms on an even one, `playoutMs` at most.
 
 	→ KEY: one awareness update per packet, carrying the place, the motion and the draft together: setting the
 	  fields one by one would be one message each whenever the sync engine's 50 ms throttle lets them through.
@@ -37,9 +37,9 @@ import { DRAFT_FIELD, draftSteps, encodeSteps, maxSamples, MOTION_FIELD, peerOf,
 /** Least time between two pointer samples, in ms (about 60 a second). */
 export const sampleMs = 16
 /**
- * Least time between two packets while the pointer moves or a draft changes, in ms. With `playoutMs` this sets
- * how far behind the others see it (about 150-250 ms with the network) and what it costs: 10 messages a second,
- * about 1,800 billed requests an hour of non-stop motion against 3,500 an hour for a person's live editing.
+ * Least time between two packets while the pointer moves or a draft changes, in ms. This sets how far behind the others see it (about
+ * this and 10 ms on an even line, and the network's trip) and what it costs: 10 messages a second, about 1,800 billed requests an hour
+ * of non-stop motion against 3,500 an hour for a person's live editing.
  */
 export const packetMs = 100
 /** While a draft is held and nothing changes, it's sent again this often, so receivers know it's still in hand. */
@@ -61,10 +61,17 @@ export const dropLingerMs = 2000
 /** A sender takes a dropped draft out of its state this long after dropping it (receivers have it by then). */
 export const dropClearMs = 300
 /**
- * How far behind the sender a receiver plays motion back, in ms: a packet (`packetMs`) plus room for the network
- * to be uneven, so there's nearly always a sample on either side of the moment shown.
+ * How far behind the sender a receiver plays motion back at most, in ms, and until it knows their line: a packet
+ * (`packetMs`) plus room for the network to be uneven, so there's nearly always a sample on either side of the moment
+ * shown. On an even line it's less, as little as that takes (`PeerTimeline`).
  */
 export const playoutMs = 150
+/** So many of the latest packets say how even a line is: some two seconds of them. */
+const lineWindow = 20
+/** Kept free beside what the slowest of those took: a frame may come a little after its time. */
+const lineRoomMs = 10
+/** Playback that may come closer does so by this much of the time that passes: too little to be seen. */
+const closerBy = 0.15
 /** Samples sent before are repeated in the next packet, this many: a receiver takes each time once. */
 const overlap = 2
 /** Two samples further apart than this aren't joined by a line: the pointer jumps (it rested, or went off the view). */
@@ -704,13 +711,18 @@ export function lerpValues(a: readonly number[], b: readonly number[], f: number
 }
 
 /**
- * One other person's motion and drafts as received, played back `playoutMs` behind their clock as mapped onto
+ * One other person's motion and drafts as received, played back a little behind their clock (`playoutMs`) as mapped onto
  * this one. The map is the usual one-way-delay estimate: the least of the latest arrivals less their sending
  * times, which is the network's quickest trip plus the two clocks' difference.
  */
 export class PeerTimeline {
 	#gaps: number[] = []
 	#gap = 0
+	/** How far behind playback had to be for each of the latest packets, so as not to run out before it came. */
+	#needs: number[] = []
+	/** How far behind it is now, and the moment of theirs shown last, at which time here. */
+	#behind = playoutMs
+	#shown = { now: -Infinity, at: -Infinity }
 	#lastAt = -Infinity
 	/** When anything from them last arrived (this side's clock). */
 	#heard = -Infinity
@@ -734,10 +746,16 @@ export class PeerTimeline {
 		if (Number.isFinite(at)) {
 			// Their clock went back a long way: another session of theirs (a reload). Nothing of before applies.
 			if (at < this.#lastAt - 5000) this.#reset()
-			this.#lastAt = Math.max(this.#lastAt, at)
+			const before = this.#lastAt
+			this.#lastAt = Math.max(before, at)
 			this.#gaps.push(now - at)
 			if (this.#gaps.length > offsetWindow) this.#gaps.shift()
 			this.#gap = Math.min(...this.#gaps)
+			// (Until this one came, there was nothing newer than the one before. After a rest that says nothing of the line.)
+			if (at > before && at - before < snapGapMs / 2) {
+				this.#needs.push(now - this.#gap - before)
+				if (this.#needs.length > lineWindow) this.#needs.shift()
+			}
 		}
 		if (peer.motion) this.#takeMotion(peer.motion)
 		this.#takeDraft(now, peer.draft ?? null, quiet)
@@ -745,6 +763,9 @@ export class PeerTimeline {
 
 	#reset() {
 		this.#gaps = []
+		this.#needs = []
+		this.#behind = playoutMs
+		this.#shown = { now: -Infinity, at: -Infinity }
 		this.#lastAt = -Infinity
 		this.#samples = []
 		this.#held = []
@@ -807,9 +828,18 @@ export class PeerTimeline {
 		return this.#held.at(-1)?.rests ? restTimeoutMs : draftTimeoutMs
 	}
 
-	/** The moment of theirs shown at `now` (their clock). */
+	/**
+	 * The moment of theirs shown at `now` (their clock): as close to theirs as their line allows, and never earlier than what was
+	 * shown already, unless their clock stood. It comes closer little by little, and falls behind at once when a packet takes longer.
+	 */
 	#shownAt(now: number): number {
-		return now - this.#gap - playoutMs
+		const needed = this.#needs.length < 3 ? playoutMs : Math.min(playoutMs, Math.max(...this.#needs) + lineRoomMs)
+		const passed = Math.max(0, now - this.#shown.now)
+		this.#behind = needed >= this.#behind ? needed : Math.max(needed, this.#behind - passed * closerBy)
+		const at = now - this.#gap - this.#behind
+		// (A clock of theirs that stood, as their computer slept, stays far behind what was shown: it goes on from there then.)
+		this.#shown = { now, at: this.#shown.at - at > snapGapMs ? at : Math.max(this.#shown.at, at) }
+		return this.#shown.at
 	}
 
 	/** @description Their pointer's values at `now`, interpolated; null when no motion has come. */

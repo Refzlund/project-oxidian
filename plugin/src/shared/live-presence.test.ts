@@ -1118,6 +1118,68 @@ describe('playing back: the pointer', () => {
 	})
 })
 
+/** A hand that moves by 1 a ms, played back frame by frame: how far behind it is shown, less the trip. `late` says what a packet takes longer. */
+function playedBack(every: number, late: (packet: number) => number) {
+	const trip = 50
+	const tl = new PeerTimeline()
+	const packets: { at: number; motion: Motion }[] = []
+	for (let k = 1, last = 0; k * every < 9000; k++) {
+		const t = k * every
+		packets.push({ at: (last = Math.max(last, t + trip + late(k))), motion: { seq: 1, at: t, samples: [0.75, 0.5, 0.25, 0].map((back) => [t - back * every, t - back * every]) } })
+	}
+	const behind: { now: number; by: number }[] = []
+	let shown = -1
+	for (let now = 200; now < 8900; now += 1000 / 60) {
+		while (packets[0]?.at <= now) {
+			const { at, motion } = packets.shift()!
+			tl.take(at, { motion })
+		}
+		const [x] = tl.pointAt(now) ?? [0]
+		expect(x).toBeGreaterThanOrEqual(shown)
+		shown = x
+		behind.push({ now, by: now - trip - x })
+	}
+	return behind
+}
+
+describe('playing back: as close as the line allows', () => {
+	test('an even line: soon hardly more than a packet behind, with no jump on the way there', () => {
+		for (const every of [packetMs, 60]) {
+			const behind = playedBack(every, () => 0)
+			for (const { now, by } of behind) if (now > 2000) expect(Math.abs(by - every - 10)).toBeLessThan(2)
+			for (const [i, { by }] of behind.entries()) if (i && behind[i - 1].now > 250) expect(behind[i - 1].by - by).toBeLessThan(4)
+		}
+	})
+
+	test('packets that come late now and then: far enough behind that it goes on, and close again once they don’t', () => {
+		const behind = playedBack(60, (k) => (k % 10 === 0 && k < 60 ? 50 : 0))
+		const [late, even] = [behind.filter(({ now }) => now > 1500 && now < 4000), behind.filter(({ now }) => now > 7000)]
+		for (const { by } of late) expect(Math.abs(by - 60 - 60)).toBeLessThan(2)
+		for (const { by } of even) expect(by).toBeLessThan(60 + 12)
+	})
+
+	test('their clock stood for twenty seconds, as their computer slept: smooth again soon after', () => {
+		const tl = new PeerTimeline()
+		const shown: number[] = []
+		const every = 60
+		for (let t = every, now = 0; t < 14_000; t += every) {
+			const slept = t < 5000 ? 0 : 20_000
+			for (; now < t + slept + 50; now += 10) {
+				const at = tl.pointAt(now)
+				if (now > 5000 + 20_000 + 4000) shown.push(at![0])
+			}
+			tl.take(now, { motion: { seq: 1, at: t, samples: [0.75, 0.5, 0.25, 0].map((back) => [t - back * every, t - back * every]) } })
+		}
+		expect(shown.length).toBeGreaterThan(400)
+		for (const [i, x] of shown.entries()) if (i) expect(Math.abs(x - shown[i - 1] - 10)).toBeLessThan(3)
+	})
+
+	test('a bad line: as far behind as it ever was, no further', () => {
+		const by = playedBack(packetMs, (k) => (k % 7 === 0 ? 180 : 0)).filter(({ now }) => now > 1500).map(({ by }) => by).sort((a, b) => a - b)
+		expect(by[by.length >> 1]).toBeLessThanOrEqual(playoutMs + 1)
+	})
+})
+
 describe('playing back: drafts', () => {
 	test('a held draft is shown in step with the pointer, tweened between its snapshots', () => {
 		const tl = new PeerTimeline()
