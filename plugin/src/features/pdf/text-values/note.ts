@@ -1,6 +1,8 @@
 import { drawingBlock, orderedTexts, type ParsedDrawing } from '@oxidian/drawing/format'
 import { textsOf } from '@oxidian/drawing/model'
 import { companionTextEnd, companionTextStart, findFencedBlocks } from '../core/companion'
+import type { Annotation } from '../core/types'
+import { inkOnCanvas, type Arrangement } from '../view/canvas-elements'
 
 /*
 	──────────────────────────────
@@ -10,7 +12,7 @@ import { companionTextEnd, companionTextStart, findFencedBlocks } from '../core/
 	shapes and text). Variables works values out for a NOTE, so a PDF's text boxes are read as a drawing block
 	at the end of the PDF's companion note (`Paper.pdf.annotations.md`): its properties are the `{{prop}}` they
 	read, values assigned in its own text come before them, and `{{Other:x}}` reads other notes as anywhere.
-	`extension.ts` hands this to the drawings' own `valuesFor`.
+	`follow.ts` hands this to the drawings' own `valuesFor`.
 
 	→ KEY: the companion note's generated text section is left out: it repeats the text boxes for search, and
 	  read as the note's own text it would assign their `**$x = 3**` twice.
@@ -48,8 +50,18 @@ export function textBoxesNote(companionText: string | null, drawing: ParsedDrawi
 	return { text: `${head}${drawingBlock({ version: drawing.version, elements: texts })}\n`, blockFrom: head.length }
 }
 
-/** Whether some text could show a value or an answer: a `{{` or an `=` in it. */
-const mayShowValues = (texts: readonly { text?: unknown }[]) => texts.some((el) => /\{\{|=/.test(el.text as string))
+/** Whether a text could show a value or an answer: a `{{` or an `=` in it. */
+export const mayShowValue = (text: unknown): text is string => typeof text === 'string' && /\{\{|=/.test(text)
+
+/** Whether some text could show a value or an answer. */
+const mayShowValues = (texts: readonly { text?: unknown }[]) => texts.some((el) => mayShowValue(el.text))
+
+/** A PDF's text boxes and shape labels among its annotations, at the pages' places. */
+export function textsOnCanvas(annotations: readonly Annotation[], arrangement: Arrangement): ParsedDrawing {
+	// (Only what holds text: a stroke's points aren't worth placing on every change.)
+	const texts = annotations.filter((a) => typeof (a as { text?: unknown }).text === 'string')
+	return { version: 1, elements: inkOnCanvas(texts, arrangement).elements }
+}
 
 /**
  * What Variables reads in `textBoxesNote`'s note, and nothing else: the companion's own text (its properties and
