@@ -7,7 +7,7 @@ import { mappedRect, pieceMatrix, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, Companion, UserRect } from '../core/types'
 import { displayMatrix, elementToCanvas, elementToUser } from '../core/coords'
 import { corpusFile } from '../testing/corpus'
-import { exportAnnotations, type ExportComment, type ExportItem } from './annotations'
+import { exportAnnotations, tallestPicture, type ExportComment, type ExportItem } from './annotations'
 import { buildCopy, planCopy, type CopyDeps, type CopyOptions } from './copy'
 import { placer } from './drawing-items'
 import { allShownText, allStrings, imagesIn } from './file-contents-in-tests'
@@ -314,6 +314,28 @@ describe('the check of the finished copy', () => {
 				}
 			}
 		}
+	})
+
+	test('text aligned to the right, without a font of its own', async () => {
+		// (Letters that Helvetica sets closer together than they're drawn.)
+		const text: ExportItem = { kind: 'text', id: 't', page: 1, rect: [100, 300, 300, 390], text: 'AVAVA', fontSize: 50, color: '#000000', align: 'right' }
+		const at = [{ page: 1, rect: [301, 300, 320, 390] as UserRect }]
+		for (const mode of ['editable', 'flatten'] as const) {
+			const { bytes } = await exportAnnotations(base, [text], { mode })
+			expect((await addedUnder(base, bytes, at, [])).length).toBe(1)
+			expect((await itemsUnder([text], at, { mode })).size).toBe(1)
+		}
+	})
+
+	test('room for a wider font: another line than the copy has, and emoji wider than they’re tall', async () => {
+		// (Its words are one line in the copy's font, by a hair.)
+		const text: ExportItem & { kind: 'text' } = { kind: 'text', id: 't', page: 1, rect: [200, 300, 262, 316], text: 'mmm mm', fontSize: 12, color: '#000000' }
+		const { bytes } = await exportAnnotations(base, [text], { mode: 'flatten', font: liberationSans })
+		const at = [{ page: 1, rect: [200, 285, 262, 293] as UserRect }]
+		expect(await addedUnder(base, bytes, at, [])).toEqual([])
+		expect((await itemsUnder([text], at, { font: liberationSans, mode: 'flatten' })).size).toBe(1)
+		expect(tallestPicture({ ...text, text: '🙂'.repeat(12), fontSize: 10 }, 60)).toBeCloseTo(3 * 10 * 1.4, 5)
+		expect(tallestPicture({ ...text, text: '漢'.repeat(12), fontSize: 10 }, 60)).toBeCloseTo(2 * 10 * 1.4, 5)
 	})
 
 	test('cleared areas', async () => {

@@ -559,6 +559,9 @@ describe('a text box of fixed width whose text needs more room than it has', () 
 		expect(rect).toEqual([100, 400, 190, 484])
 		const [{ rect: oneLine }] = await written(placed('short', { text: 'Short' }))
 		expect(oneLine).toEqual([100, 500, 190, 516.8])
+		// (Nor for the empty lines after its words.)
+		const [{ rect: ended }] = await written(placed('short', { text: 'Short\n\n' }))
+		expect(ended).toEqual([100, 500, 190, 516.8])
 	})
 
 	/** A shape 90 wide, its middle at 530, with a label. */

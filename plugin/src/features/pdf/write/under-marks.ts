@@ -82,8 +82,11 @@ function textReach(item: ExportItem & { kind: 'text' }, font: PDFFont): UserRect
 		return [left, bottom, right, t + over]
 	}
 	const height = known ? heightOf(wrapText(words, font, size, room).length) : tallestPicture(item, room)
+	const lines = known ? wrapText(words, font, size, r - l - 4) : []
+	// (Helvetica's measure sets some letters closer together than they're drawn.)
+	const loose = Math.max(0, ...lines.map((line) => [...line].reduce((sum, letter) => sum + width(letter), 0) - width(line)))
 	// (A letter wider than its box goes past it: on the right, the left or both, as it's aligned.)
-	const past = known ? Math.max(0, widest(wrapText(words, font, size, r - l - 4)) + 4 - (r - l)) : 0
+	const past = known ? Math.max(0, widest(lines) + 4 - (r - l)) + loose : 0
 	const [, bottom, , top] = tallerFor(item, rect, Math.max(t - b, height))
 	return [l - past, bottom, r + past, top + over]
 }
