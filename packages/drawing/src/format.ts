@@ -1,5 +1,6 @@
 import { frontmatterBlock } from '@oxidian/metadata';
 import { drawingVersion, emptyDrawing, hasWords, isChart, isComment, isElement, textsOf, withoutFormatting, type Drawing, type DrawingElement } from './model';
+import { linesOver } from './record-lines';
 
 // (Where they were first: the plugin's imports of them from here still work.)
 export { hasWords, splitOwnRules, withoutFormatting } from './model';
@@ -89,7 +90,7 @@ const others = new WeakMap<DrawingElement, DrawingElement[]>();
 
 /**
  * What the block had for this element besides what is shown: two people changed it at the same moment, which leaves a line of each.
- * They go with the next change of the drawing.
+ * They go with the next change of this element (`record-lines.ts`).
  */
 export const otherVersions = (element: DrawingElement): readonly DrawingElement[] => others.get(element) ?? [];
 
@@ -164,16 +165,19 @@ export function asSaved(elements: DrawingElement[]): DrawingElement[] {
 	return saved.every((el, i) => el === elements[i]) ? elements : saved;
 }
 
-/** The block's content: the header line, then one line per element, then lines that didn't parse. */
-export function serializeDrawing(drawing: ParsedDrawing): string {
+/**
+ * The block's content: the header line, then one line per element, then lines that didn't parse.
+ * @param over - the block's content it is written over: other versions of an element that is unchanged stay in it (`otherVersions`)
+ */
+export function serializeDrawing(drawing: ParsedDrawing, over = ''): string {
 	const { elements, broken, ...header } = drawing;
 	const lines = [JSON.stringify({ ...header, version: header.version ?? drawingVersion })];
-	for (const el of elements) lines.push(JSON.stringify(tidy(el)));
+	for (const line of linesOver(elements, (el) => JSON.stringify(tidy(el)), over)) lines.push(line);
 	if (broken) lines.push(...broken);
 	return lines.join('\n');
 }
 
-export const drawingBlock = (drawing: ParsedDrawing) => `\`\`\`${drawingLanguage}\n${serializeDrawing(drawing)}\n\`\`\``;
+export const drawingBlock = (drawing: ParsedDrawing, over?: string) => `\`\`\`${drawingLanguage}\n${serializeDrawing(drawing, over)}\n\`\`\``;
 
 /**
  * Texts in reading order: by their saved top edge, then left to right. Tops within `rowTolerance` of the
@@ -265,12 +269,13 @@ export function readDrawingNote(text: string): { drawing: ParsedDrawing; block: 
 /**
  * Writes the drawing into a drawing note: replaces its first block and its text section, and leaves
  * everything else (frontmatter, anything written around them) as it is.
+ * @param over - the note whose other versions of unchanged elements stay (`serializeDrawing`), where that is another one
  */
-export function writeDrawingNote(text: string, drawing: ParsedDrawing): string {
+export function writeDrawingNote(text: string, drawing: ParsedDrawing, over = text): string {
 	const block = findDrawingBlocks(text)[0];
 	// (With the line endings the block has. Else every line changed: two people's first changes at once then left two whole blocks.)
 	const inItsLines = (written: string) => (block && text.slice(block.from, block.to).includes('\r\n') ? written.replace(/\r?\n/g, '\r\n') : written);
-	const blockText = inItsLines(drawingBlock(drawing));
+	const blockText = inItsLines(drawingBlock(drawing, (over === text ? block : findDrawingBlocks(over)[0])?.source));
 	const section = inItsLines(textSection(drawing));
 	textSectionPattern.lastIndex = 0;
 	const hasSection = textSectionPattern.test(text);
@@ -331,7 +336,7 @@ export function changedRange(before: string, after: string): { from: number; to:
 
 /** Replaces one block (found by its exact old text) in any note. Null when it can't be found any more. */
 export function replaceBlock(text: string, block: Pick<DrawingBlock, 'from' | 'to'>, oldBlockText: string, drawing: ParsedDrawing): string | null {
-	const next = drawingBlock(drawing);
+	const next = drawingBlock(drawing, oldBlockText);
 	if (text.slice(block.from, block.to) === oldBlockText) return text.slice(0, block.from) + next + text.slice(block.to);
 	// The note changed around it: find the same block elsewhere, if it's there exactly once.
 	const first = text.indexOf(oldBlockText);

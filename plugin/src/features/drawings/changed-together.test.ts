@@ -17,6 +17,7 @@ import type { DrawingElement } from './model'
 
 	→ KEY: what must hold is counted for every shape: one that nobody deleted is there for everybody, at a place somebody gave
 	  it. Two people who drop one shape at once leave two lines for it in the note, and tidying those took all of them out.
+	  And what somebody just did to such a shape isn't undone by others who do something else.
 */
 
 setDefaultTimeout(60_000)
@@ -42,13 +43,16 @@ class Person implements LiveTextView {
 	waiting: Uint8Array[] = []
 	online = true
 	recordOf?: LiveTextView['recordOf']
+	/** Puts a drawing into a note. */
+	readonly #write: typeof writeDrawingNote
 	#data: string
 	#base: string
 	#pending = false
 
-	/** @param older - whether they have an Oxidian from before `recordOf` */
+	/** @param older - whether they have an Oxidian from before `recordOf`, which takes out all but the first line of each shape with every change */
 	constructor(start: Uint8Array, client: number, older: boolean) {
 		if (!older) this.recordOf = recordOf
+		this.#write = older ? (text, drawing) => writeDrawingNote(text, drawing, '') : writeDrawingNote
 		Y.applyUpdate(this.doc, start)
 		this.doc.clientID = client
 		this.doc.on('update', (update: Uint8Array, origin: unknown) => void (origin === 'net' || this.made.push(update)))
@@ -68,7 +72,7 @@ class Person implements LiveTextView {
 	}
 	changes(to: (shapes: DrawingElement[]) => DrawingElement[]): void {
 		const { drawing } = readDrawingNote(this.#data)
-		this.#data = writeDrawingNote(this.#data, { ...drawing, elements: to(drawing.elements) })
+		this.#data = this.#write(this.#data, { ...drawing, elements: to(drawing.elements) })
 		this.#pending = true
 		this.live.changed()
 	}
@@ -82,7 +86,7 @@ class Person implements LiveTextView {
 	incoming(text: string): boolean {
 		if (text !== this.#data && text !== this.#base) {
 			const theirs = readDrawingNote(text).drawing
-			this.#data = this.#pending ? writeDrawingNote(text, mergeDrawings(readDrawingNote(this.#base).drawing, readDrawingNote(this.#data).drawing, theirs).drawing) : text
+			this.#data = this.#pending ? this.#write(text, mergeDrawings(readDrawingNote(this.#base).drawing, readDrawingNote(this.#data).drawing, theirs).drawing) : text
 		} else if (text === this.#data) this.#pending = false
 		this.#base = text
 		return this.#pending
@@ -97,7 +101,7 @@ class Person implements LiveTextView {
 interface Day {
 	/** Shapes nobody deleted that somebody doesn't have, and ones at a place nobody gave them. */
 	wrong: string[]
-	/** Shapes with more than one line, once everybody has everything and one person has changed something more. */
+	/** Shapes with more than one line, once everybody has everything and one person has changed them all. */
 	doubled: number
 }
 
@@ -171,7 +175,20 @@ async function day(seed: number, people: number, older = 0): Promise<Day> {
 			if (at && !places.get(id)!.has(at.x)) wrong.push(`person ${i + 1} has ${id} where nobody put it`)
 		}
 	}
-	all[people - 1].changes((shapes) => [...shapes, shape('last', 1)])
+	// A shape with two lines: one person changes another shape while somebody deletes it, or moves it on. What they did stands.
+	const has = (id: string) => all[0].note.split('\n').filter((line) => recordOf(line) === `{"id":"${id}"`).length
+	const twice = older || copy ? [] : ids.filter((id) => has(id) > 1)
+	for (const [i, id] of twice.entries()) {
+		all[0].changes((shapes) => [...shapes, shape(`other${i}`, 1)])
+		all[1].changes((shapes) => shapes.flatMap((el) => (el.id !== id ? [el] : i % 2 ? [{ ...el, x: 70 }] : [])))
+		await everythingArrives()
+		for (const [who, person] of all.entries()) {
+			const x = person.shapes.find((el) => el.id === id)?.x
+			if (x !== (i % 2 ? 70 : undefined)) wrong.push(`person ${who + 1} has ${id} as it was before`)
+		}
+	}
+	// Changed once more, each shape has one line.
+	all[people - 1].changes((shapes) => shapes.map((el) => ({ ...el, x: 90 })))
 	await everythingArrives()
 	const [drawing, below = ''] = all[0].note.replaceAll('\r', '').split('\nBefore:\n')
 	if (below.trim() !== copy) wrong.push('the copy is another one')

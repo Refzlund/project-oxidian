@@ -6,7 +6,7 @@ import type { DrawingElement } from './model'
 	   Words that lost to others
 	──────────────────────────────
 	Two people wrote words in one shape at the same moment: the note has a line of each (`otherVersions`), everybody
-	sees the first, and the other goes with the next change of the drawing, whoever makes it. What it said is told
+	sees the first, and the other goes with the next change of that shape, whoever makes it. What it said is told
 	before it is gone: at once to whoever wrote it, or saw it here, and else to whoever's change takes it out.
 
 	→ KEY: words that were there before both are not lost, though a line still has them (one person wrote others, the
@@ -39,10 +39,10 @@ export class LostWords {
 	#wrote = new Map<string, string>()
 	/** What a shape said as it was last changed here in another way: a line of this person's has those words, though not as theirs. */
 	#moved = new Map<string, string>()
-	/** Hidden words that go with the next change made here. */
+	/** Hidden words that nobody here was told of: they go with the next change of their shape made here. */
 	#going: HiddenWords[] = []
 	/** The hidden words told of, while the note has them. */
-	#told = new Set<string>()
+	#told = new Map<string, HiddenWords>()
 
 	/** A drawing was opened: all that is hidden in it is told of. */
 	opened(drawing: ParsedDrawing): HiddenWords[] {
@@ -52,13 +52,22 @@ export class LostWords {
 		return this.#tell(hiddenIn(drawing))
 	}
 
-	/** The drawing was changed here, and takes the hidden lines out as it is written: tells of what nobody here was told. */
+	/** The drawing was changed here. Tells of the words that went with that, if nobody here was told of them. */
 	changed(drawing: ParsedDrawing): HiddenWords[] {
+		const went = this.#rewritten(drawing)
 		this.#see(drawing, true)
-		const going = this.#tell(this.#going)
-		this.#going = []
-		this.#told.clear()
+		const going = this.#going.filter(({ id }) => went.has(id))
+		this.#going = this.#going.filter(({ id }) => !went.has(id))
+		for (const one of [...this.#told.values()]) if (went.has(one.id)) this.#told.delete(nameOf(one))
 		return going
+	}
+
+	/** The shapes with hidden words that are changed, or gone, in `drawing`. */
+	#rewritten(drawing: ParsedDrawing): Set<string> {
+		const ids = new Set([...this.#going, ...this.#told.values()].map(({ id }) => id))
+		if (!ids.size) return ids
+		for (const el of drawing.elements) if (ids.has(el.id) && JSON.stringify(el) === JSON.stringify(this.#now.get(el.id))) ids.delete(el.id)
+		return ids
 	}
 
 	/**
@@ -75,7 +84,7 @@ export class LostWords {
 		const mine = all.filter(isMine)
 		this.#going = all.filter((one) => !isMine(one) && !isOld(one))
 		const there = new Set(all.map(nameOf))
-		for (const name of this.#told) if (!there.has(name)) this.#told.delete(name)
+		for (const name of [...this.#told.keys()]) if (!there.has(name)) this.#told.delete(name)
 
 		for (const { id, text } of theirs.elements) if (this.#wrote.has(id) && this.#wrote.get(id) !== text && !all.some((one) => one.id === id)) this.#wrote.delete(id)
 		this.#see(next)
@@ -87,7 +96,7 @@ export class LostWords {
 		return words.filter((one) => {
 			const name = nameOf(one)
 			if (this.#told.has(name)) return false
-			this.#told.add(name)
+			this.#told.set(name, one)
 			return true
 		})
 	}

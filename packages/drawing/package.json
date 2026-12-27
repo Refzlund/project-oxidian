@@ -9,6 +9,7 @@
 		"./model": "./src/model.ts",
 		"./format": "./src/format.ts",
 		"./merge": "./src/merge.ts",
+		"./record-lines": "./src/record-lines.ts",
 		"./ink": "./src/ink.ts",
 		"./chart": "./src/chart.ts",
 		"./mind": "./src/mind.ts",

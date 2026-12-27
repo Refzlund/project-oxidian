@@ -606,7 +606,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 			mergeAround(from, last, now, () => {
 				const [base, ...sides] = [from, ...(lastWins ? [last, now] : [now, last])].map((text) => readDrawingNote(text).drawing)
 				const { drawing } = mergeDrawings(base, sides[0], sides[1])
-				return (text) => writeDrawingNote(text, drawing)
+				return (text) => writeDrawingNote(text, drawing, last)
 			})
 		)
 	}
@@ -648,7 +648,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		// Lines changed on both sides: the drawing merged shape by shape, the rest of the note line by line.
 		const data = mergeAround(base, this.data, theirs, () => {
 			const { drawing } = mergeDrawings(readDrawingNote(base).drawing, ours, readDrawingNote(theirs).drawing)
-			return (text) => writeDrawingNote(text, drawing)
+			return (text) => writeDrawingNote(text, drawing, this.data)
 		})
 		const next = readDrawingNote(data).drawing
 		if (serializeDrawing(next) !== serializeDrawing(ours)) this.#session.drawing = next
@@ -678,7 +678,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 			if (merged.conflicts.length) console.warn(`[Oxidian] ${this.file?.path}: kept this device's version of ${merged.conflicts.length} changed shape(s) also changed elsewhere`)
 			next = merged.drawing
 			// (Otherwise what is written around the drawing is sent before anything else arrives.)
-			data = writeDrawingNote(this.#recovering ? this.#around(text) : text, next)
+			data = writeDrawingNote(this.#recovering ? this.#around(text) : text, next, text)
 		}
 		// Only frontmatter or text around the drawing changed (such as the saved `variables`): the drawing,
 		// and its undo history, stay as they are.
@@ -698,7 +698,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	 */
 	#around(text: string): string {
 		const drawing = readDrawingNote(this.#onDisk).drawing
-		const [base, ours, theirs] = [this.#onDisk, this.data, text].map((note) => writeDrawingNote(note, drawing))
+		const [base, ours, theirs] = [this.#onDisk, this.data, text].map((note) => writeDrawingNote(note, drawing, ''))
 		const merged = merge3(base, ours, theirs)
 		return 'text' in merged ? merged.text : text
 	}

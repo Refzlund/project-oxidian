@@ -331,7 +331,7 @@ describe('a record with several lines, after people changed it at the same momen
 		expect(sent(recordOf)).toEqual(sent());
 	});
 
-	test('changed or tidied up by one and deleted by the other at the same moment, it stays', () => {
+	test('changed by one and deleted by the other at the same moment, it stays', () => {
 		expect(together('x=1\ny=1\n', ['x=2\ny=1\n', 'y=1\n'])).toBe('x=2\ny=1\n');
 		expect(together('x=1\nx=2\ny=1\n', ['x=2\ny=1\n', 'y=1\n'])).toBe('x=2\ny=1\n');
 		// (One line, which the other leaves alone: deleted.)

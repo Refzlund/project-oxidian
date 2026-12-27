@@ -2,6 +2,7 @@ import { foldThreads } from '@oxidian/comments/fold'
 import { readLines } from '@oxidian/comments/section'
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
+import { longestRising } from '@oxidian/drawing/record-lines'
 import { escapeQuoted, noteJson } from './markdown-escape'
 import { isCommentMark, isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
 
@@ -407,26 +408,6 @@ function linesOver(companion: Companion, over: string): string[] {
 	written.push(...(after.get(lastPlace) ?? []))
 	const kept = new Set(written)
 	return [...written, ...[...unread].filter((line) => !kept.has(line))]
-}
-
-/** The most of `numbers` (each once) that rise from first to last, the rest left out. The highest comes first. */
-function longestRising(numbers: readonly number[]): Set<number> {
-	// By length less one: the lowest number a rising run of that length ends in so far. And what each number followed.
-	const ends: number[] = []
-	const before = new Map<number, number | undefined>()
-	for (const number of numbers) {
-		let [low, high] = [0, ends.length]
-		while (low < high) {
-			const middle = (low + high) >> 1
-			if (ends[middle] < number) low = middle + 1
-			else high = middle
-		}
-		before.set(number, ends[low - 1])
-		ends[low] = number
-	}
-	const rising = new Set<number>()
-	for (let at = ends.at(-1); at !== undefined; at = before.get(at)) rising.add(at)
-	return rising
 }
 
 /**

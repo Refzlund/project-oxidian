@@ -208,14 +208,15 @@ export type RecordOf = (line: string) => string | null;
 
 /**
  * Changes of whole lines, for text that has a line for each record. Two people who change one record at the same moment leave a line
- * each, and whoever writes next takes out all but one. The one that stays is taken out too, and written anew.
+ * each, and whoever changes it next takes them out. If they leave one, as it says just what they want, it is taken out too, and written anew.
  *
  * → KEY: so nobody takes a line of a record out without putting one in, unless they delete the record, and whatever people do at the
  *   same moment, one stays: the last one put in, which nobody had seen to take out. When a line could just be left standing, two people
  *   each left another one and took out the rest, and a shape was gone for everybody though nobody had deleted it.
  * → GOTCHA: only a record that has one line after `changes`. Lines a writer leaves side by side (a good one, and one that can't be read)
  *   would double each time two people write at the same moment. And only within a block: the next one can be a copy of this one.
- * → NOTE: a record with two lines that one person deletes as another tidies it up so stays, as one does that is deleted and changed.
+ * → GOTCHA: it's for whoever changes the record. A writer that merely tidies up, and changed another one, should leave all lines of it
+ *   where they are: a line written anew by that brings back what somebody else deletes, or changes, at that moment.
  * @param changes - in order, turning `from` into the new text, as the ones returned do
  * @param recordAt - the record of a line of `from` that starts at `at` and is `remove` long, or of one put in at `at` (`remove` is 0)
  */

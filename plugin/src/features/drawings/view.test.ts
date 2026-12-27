@@ -786,7 +786,7 @@ describe('two people in one drawing, live', () => {
 		const { a, b, offline, online } = await pair(noteText([rect, pin]), 1)
 		for (let x = 1; x <= 12; x++) {
 			offline()
-			// (The one who moves it alone tidies up what the last moment left, as the other does by moving something else.)
+			// (Every other time one of them moves something else.)
 			a.session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, x: x % 3 } : e)))
 			b.session.edit((els) => els.map((e) => (e.id === (x % 2 ? 'r1' : 'pz81q0ad') ? { ...e, x: 2 - (x % 3) } : e)))
 			await Bun.sleep(0)
@@ -807,9 +807,13 @@ describe('two people in one drawing, live', () => {
 		expect(shapes(b).r1.text).toBe(shown)
 		const lost = shown === 'Mine' ? 'Hers' : 'Mine'
 		expect(notices.slice(from)).toEqual([`Oxidian: Two people changed one shape in “Sketch” at the same moment. The other is shown: ${shown}\nThis one isn’t: ${lost}`])
-		// The next change takes the other line out. Theirs says no more; the other one's, that they did.
+		// Changing another shape leaves it, and says nothing. (A new one, that is.)
+		a.session.edit((els) => [...els, pin])
+		await Bun.sleep(80)
+		expect(b.ytext.toString()).toContain(lost)
+		// The next change of this one takes the other line out. Theirs says no more; the other one's, that they did.
 		for (const { person, told } of shown === 'Mine' ? [{ person: b, told: 1 }, { person: a, told: 1 }] : [{ person: a, told: 1 }, { person: b, told: 1 }]) {
-			person.session.edit((els) => els.map((e) => ({ ...e, x: e.x + 5 })))
+			person.session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, x: e.x + 5 } : e)))
 			await Bun.sleep(80)
 			expect(a.ytext.toString()).not.toContain(lost)
 			expect(b.ytext.toString()).toBe(a.ytext.toString())
