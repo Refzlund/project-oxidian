@@ -289,6 +289,29 @@ describe('a record with several lines, after people changed it at the same momen
 		]);
 	});
 
+	test('only within a block: a copy of it further down keeps its own line', () => {
+		const note = (a: string, b: string) => `\`\`\`oxidian-drawing\n${a}\`\`\`\nBetween\n\`\`\`oxidian-drawing\n${b}\`\`\`\n`;
+		expect(changesBetween(note('x=1\n', 'x=1\n'), note('x=2\n', 'x=1\n'), true, recordOf)).toEqual([{ at: 19, remove: 4, insert: 'x=2\n' }]);
+		expect(together(note('x=1\n', 'x=1\n'), [note('x=2\n', 'x=1\n'), note('x=1\n', 'x=3\n')])).toBe(note('x=2\n', 'x=3\n'));
+		// (And one line in each block is one line, for tidying up too.)
+		expect(together(note('x=1\nx=2\n', 'x=1\n'), [note('x=1\n', 'x=1\n'), note('x=2\n', 'x=1\n')])).toMatch(/^```oxidian-drawing\n(x=1\nx=2|x=2\nx=1)\n```\nBetween\n```oxidian-drawing\nx=1\n```\n$/);
+		// A block put in with it, too.
+		const two = '```\nx=1\nx=2\n```\n';
+		expect(changesBetween(two, '```\nx=1\n```\n```\nx=1\n```\n', true, recordOf)).toEqual([{ at: 4, remove: 8, insert: 'x=1\n```\n```\nx=1\n' }]);
+	});
+
+	test('lines that everybody leaves side by side don’t become more', () => {
+		// (Neither is taken for the other: a third, say, that can't be read.)
+		let text = 'x=1\nx=old\ny=1\n';
+		for (let i = 2; i < 8; i++) {
+			text = together(text, [text.replace(/^x=\d+$/m, `x=${i}`), text.replace(/^x=\d+$/m, `x=${i}0`)]);
+			// (Each shows the first and the old one.)
+			const first = /^x=\d+$/m.exec(text)![0];
+			text = `${first}\n${text.split('\n').filter((line) => !/^x=\d/.test(line)).join('\n')}`;
+			expect(text.match(/x=old/g)).toHaveLength(1);
+		}
+	});
+
 	test('ordinary text around records is written as it always was', () => {
 		// (Lines that look like a record's, but aren't among those written whole.)
 		const from = 'x=1 is so\nx=2\nsome text\n```\ny=1\ny=2\n```\n';

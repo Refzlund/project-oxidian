@@ -66,7 +66,7 @@ const around = 'plugin/src/features/sheets/around-sheet.ts'
 
 const mutants: Mutant[] = [
 	// ── LiveText ──
-	{ name: 'LiveText: changes pushed in a transaction of their own', file: liveText, find: `${T3}setSegmentsText(segments, text, this.origin, true);\n${T3}this.send();\n${T2}}, this.origin);`, replace: `${T3}setSegmentsText(segments, text, this.origin, true);\n${T2}}, this.origin);\n${T2}first.transact(() => this.send(), this.origin);`, test: 'liveText' },
+	{ name: 'LiveText: changes pushed in a transaction of their own', file: liveText, find: `${T3}setSegmentsText(segments, text, this.origin, true, this.view.recordOf);\n${T3}this.send();\n${T2}}, this.origin);`, replace: `${T3}setSegmentsText(segments, text, this.origin, true, this.view.recordOf);\n${T2}}, this.origin);\n${T2}first.transact(() => this.send(), this.origin);`, test: 'liveText' },
 	{ name: 'LiveText: every send counted as unseen', file: liveText, find: 'if (end > start ? had >= end : had > start) break;', replace: 'if (false) break;', test: 'liveText' },
 	{ name: 'LiveText: every send counted as unseen (view)', file: liveText, find: 'if (end > start ? had >= end : had > start) break;', replace: 'if (false) break;', test: 'view' },
 	{ name: 'LiveText: a deletion-only send taken as received', file: liveText, find: 'end > start ? had >= end : had > start', replace: 'had >= end', test: 'liveText' },

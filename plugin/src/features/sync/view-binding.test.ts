@@ -177,7 +177,9 @@ test('a view says which line is which record: of one with two lines, two people 
 	await Bun.sleep(0)
 	const updates = docs.map((doc) => Y.encodeStateAsUpdate(doc))
 	for (const doc of docs) for (const update of updates) Y.applyUpdate(doc, update)
-	expect(docs.map((doc) => doc.getText('content').toString())).toEqual(['x=1\nx=2\n', 'x=1\nx=2\n'])
+	const [one, other] = docs.map((doc) => doc.getText('content').toString())
+	expect(one.split('\n').sort()).toEqual(['', 'x=1', 'x=2'])
+	expect(other).toBe(one)
 	for (const { bindings } of people) bindings.unbindAll()
 })
 

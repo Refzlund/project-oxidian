@@ -196,10 +196,10 @@ export function changesBetween(from: string, to: string, wholeLines: boolean | (
 	const widened = changes.map((c) => (wholeLines === true || wholeLines(c) ? toWholeLines(from, c) : c));
 	if (!recordOf) return widened;
 	// (Ordinary text is no record, whatever it looks like.)
-	const isWhole = (line: string, at: number) => wholeLines === true || wholeLines({ at, remove: line.length, insert: '' });
-	return writtenAnew(from, widened, (line, at) => {
+	const isWhole = (at: number, remove: number) => wholeLines === true || wholeLines({ at, remove, insert: '' });
+	return writtenAnew(from, widened, (line, at, remove) => {
 		const record = recordOf(line);
-		return record !== null && isWhole(line, at) ? record : null;
+		return record !== null && isWhole(at, remove) ? record : null;
 	});
 }
 
@@ -213,32 +213,64 @@ export type RecordOf = (line: string) => string | null;
  * → KEY: so nobody takes a line of a record out without putting one in, unless they delete the record, and whatever people do at the
  *   same moment, one stays: the last one put in, which nobody had seen to take out. When a line could just be left standing, two people
  *   each left another one and took out the rest, and a shape was gone for everybody though nobody had deleted it.
+ * → GOTCHA: only a record that has one line after `changes`. Lines a writer leaves side by side (a good one, and one that can't be read)
+ *   would double each time two people write at the same moment. And only within a block: the next one can be a copy of this one.
  * → NOTE: a record with two lines that one person deletes as another tidies it up so stays, as one does that is deleted and changed.
  * @param changes - in order, turning `from` into the new text, as the ones returned do
- * @param recordAt - the record of the line that starts at `at`
+ * @param recordAt - the record of a line of `from` that starts at `at` and is `remove` long, or of one put in at `at` (`remove` is 0)
  */
-function writtenAnew(from: string, changes: TextChange[], recordAt: (line: string, at: number) => string | null): TextChange[] {
-	const losing = new Set<string>();
-	for (const c of changes) eachLine(from, c.at, c.at + c.remove, (line, at) => losing.add(recordAt(line, at) ?? ''));
-	losing.delete('');
+function writtenAnew(from: string, changes: TextChange[], recordAt: (line: string, at: number, remove: number) => string | null): TextChange[] {
+	const losing = new Set<string | null>();
+	for (const c of changes) eachLine(from, c.at, c.at + c.remove, (line, at) => losing.add(recordAt(line, at, line.length)));
+	losing.delete(null);
 	if (!losing.size) return changes;
 
+	/** By block and record: whether a line of it goes, how many it has after, and those of them that just stand. */
+	const records = new Map<string, { goes: boolean; left: number; standing: TextChange[] }>();
+	const of = (block: string, record: string) => {
+		const name = `${block} ${record}`;
+		if (!records.has(name)) records.set(name, { goes: false, left: 0, standing: [] });
+		return records.get(name)!;
+	};
+	let fences = 0;
+	let at = 0;
+	for (const c of [...changes, { at: from.length, remove: 0, insert: '' }]) {
+		eachLine(from, at, c.at, (line, start) => {
+			if (isFence(line)) fences++;
+			const record = recordAt(line, start, line.length);
+			if (record === null || !losing.has(record)) return;
+			const known = of(`${fences}`, record);
+			known.left++;
+			known.standing.push({ at: start, remove: line.length, insert: line });
+		});
+		// (Put in with a fence before it, it's in a block of its own.)
+		let own = 0;
+		eachLine(c.insert, 0, c.insert.length, (line) => {
+			if (isFence(line)) own++;
+			const record = recordAt(line, c.at, 0);
+			if (record !== null) of(own ? `${fences}+${c.at}+${own}` : `${fences}`, record).left++;
+		});
+		eachLine(from, c.at, c.at + c.remove, (line, start) => {
+			if (isFence(line)) fences++;
+			const record = recordAt(line, start, line.length);
+			if (record !== null) of(`${fences}`, record).goes = true;
+		});
+		at = c.at + c.remove;
+	}
+
+	const anew = [...records.values()].flatMap(({ goes, left, standing }) => (goes && left === 1 ? standing : []));
+	if (!anew.length) return changes;
 	const all: TextChange[] = [];
-	const add = (c: TextChange) => {
+	for (const c of [...changes, ...anew].sort((a, b) => a.at - b.at || a.remove - b.remove)) {
 		const last = all.at(-1);
 		if (last && last.at + last.remove === c.at) all[all.length - 1] = { at: last.at, remove: last.remove + c.remove, insert: last.insert + c.insert };
 		else all.push(c);
-	};
-	let standing = 0;
-	for (const c of [...changes, { at: from.length, remove: 0, insert: '' }]) {
-		eachLine(from, standing, c.at, (line, at) => {
-			if (losing.has(recordAt(line, at) ?? '')) add({ at, remove: line.length, insert: line });
-		});
-		if (c.remove || c.insert) add(c);
-		standing = c.at + c.remove;
 	}
 	return all;
 }
+
+/** Whether a line opens or closes a fenced block. */
+const isFence = (line: string): boolean => line[0] !== '{' && /^\s{0,3}(?:`{3}|~{3})/.test(line);
 
 /** Calls `each` with every line between two places in `text` (its line ending included) and where it starts. */
 function eachLine(text: string, from: number, to: number, each: (line: string, at: number) => void): void {
