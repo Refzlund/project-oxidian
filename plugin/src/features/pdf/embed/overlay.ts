@@ -13,6 +13,7 @@ import { isLayered, paintInk } from '../../drawings/stroke-ink'
 import { textLook } from '../../drawings/text-color'
 import { isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
+import type { TextElement } from '../text-values/embeds'
 import type { PageMarks } from './layers'
 
 /*
@@ -27,7 +28,7 @@ import type { PageMarks } from './layers'
 	→ KEY: covers are drawn in the colour of the paper they were made on, under the page's own filter, so in
 	  Theme mode a white cover becomes the themed paper exactly as the page around it does.
 	→ NOTE: an embed draws drawing elements simply: shapes and lines without routing, line ends as arrows,
-	  text boxes as plain text (no Markdown or values). The view draws them in full.
+	  text boxes as plain text (their values, but no Markdown). The view draws them in full.
 */
 
 const svgNs = 'http://www.w3.org/2000/svg'
@@ -46,6 +47,8 @@ export interface OverlayOptions {
 	filter: string
 	/** Where an image element's vault file is shown from; null when it isn't in the vault. */
 	imageUrl(src: string): string | null
+	/** What a text box or shape label says, its `{{variables}}` and answers worked out; without it, its text as typed. */
+	text?(el: TextElement): string
 	/**
 	 * Draws a moved part of a page into the divs over its place (`embed/pieces.ts`; `group` holds the one that is
 	 * blended). Without it, moved parts are left out (a picture made of the marks alone has none of the PDF).
@@ -176,7 +179,7 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 		const look = textLook(el)
 		div.style.color = look.css
 		if (look.opacity < 1) div.style.opacity = String(look.opacity)
-		div.textContent = el.text
+		div.textContent = options.text?.(el) ?? el.text
 		object.appendChild(div)
 	}
 }

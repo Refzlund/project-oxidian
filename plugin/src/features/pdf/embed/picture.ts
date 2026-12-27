@@ -8,6 +8,7 @@ import { isScannedPage } from '../core/paper'
 import { pictureRects, sizeOf } from '../render/pictures'
 import { pointViewport } from '../render/point-viewport'
 import { drawPictureMask, drawPicturesOver, redrawsPictures, viewportBox, type PictureMask } from '../render/picture-outline'
+import type { TextElement } from '../text-values/embeds'
 import type { PageMarks } from './layers'
 import { paperCss, paperOfLook, type EmbedLook } from './look'
 import { drawMarks } from './overlay'
@@ -41,6 +42,8 @@ export interface PictureOptions {
 	filter: (look: EmbedLook) => string
 	/** Where an image annotation's vault file is shown from. */
 	imageUrl(src: string): string | null
+	/** What a text box or shape label says (`text-values/embeds.ts`); its text as typed without it. */
+	text?(el: TextElement): string
 	/**
 	 * The comments system's pins (`layers.ts` `CommentLayer`), asked each time the marks are drawn: given the
 	 * group over the page (display points) to draw into, it returns a cleanup; null while comments aren't shown.
@@ -281,6 +284,7 @@ export class PagePicture {
 			highlightPaper: highlightPaperOf(look.mode, look.theme.dark),
 			filter: this.options.filter(look),
 			imageUrl: (src) => this.options.imageUrl(src),
+			text: this.options.text,
 			piece: (el, holders) => {
 				const source = marks.pieces?.get(el.id)
 				if (source) this.#pieces.push(new EmbedPiece(el, source, holders, this.doc, (page) => factsOf(this.lib, page), this.options.maxPixels / 2))

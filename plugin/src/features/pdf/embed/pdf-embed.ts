@@ -7,6 +7,7 @@ import { pageEdges } from '../render/glyph-edges'
 import { matchRects, pageText, placeRuns, selectionRange } from '../render/page-text'
 import { readGeometries, PdfPasswordCancelled, TooManyPdfsOpen } from '../render/pdfjs'
 import { displaySize } from '../core/coords'
+import type { EmbedTexts } from '../text-values/embeds'
 import { pageMarks } from './layers'
 import { lookFilter, type EmbedLook } from './look'
 import { isCancelled, PagePicture } from './picture'
@@ -53,6 +54,8 @@ export class PdfEmbed extends Component {
 	#opened: OpenedPdf | null = null
 	#plan: EmbedPlan | null = null
 	#annotations: Annotation[] = []
+	/** What the text boxes and shape labels say, while a document is open. */
+	#texts: EmbedTexts | null = null
 	#look: EmbedLook
 	#filter: ReturnType<typeof lookFilter>
 	/** The pictures shown, by their page's index in the plan. */
@@ -148,8 +151,10 @@ export class PdfEmbed extends Component {
 			return
 		}
 		this.#opened = opened
-		this.#annotations = await this.#readAnnotations()
+		const annotations = await this.#readAnnotations()
 		if (!current()) return
+		this.#texts = this.embeds.values?.follow(opened.doc, this.file.path, () => this.#redrawMarks()) ?? null
+		this.#take(annotations)
 		// `|N`: Live Preview sets the size only after making the embed, so it's read now, not when made. Obsidian
 		// passes it as the embed's `width`, or only as its `alt` text (as the drawing and sheet embeds read it).
 		const size = /^\s*(\d+)(?:\s*x\s*\d+)?\s*$/.exec(this.containerEl.getAttribute('alt') ?? '')
@@ -170,6 +175,8 @@ export class PdfEmbed extends Component {
 		this.#pictures.clear()
 		this.#near.clear()
 		for (const stop of this.#teardown.splice(0)) stop()
+		this.#texts?.stop()
+		this.#texts = null
 		this.#box.querySelectorAll(':scope > :not(svg)').forEach((el) => el.remove())
 		this.#opened?.release()
 		this.#opened = null
@@ -186,6 +193,12 @@ export class PdfEmbed extends Component {
 		}
 	}
 
+	/** Takes the annotations as just read, before they're drawn. */
+	#take(annotations: Annotation[]): void {
+		this.#annotations = annotations
+		this.#texts?.update(annotations)
+	}
+
 	#changed(change: PdfChange): void {
 		if (!this.#started) return
 		if (change === 'pdf') {
@@ -193,7 +206,7 @@ export class PdfEmbed extends Component {
 			return
 		}
 		void this.#readAnnotations().then((annotations) => {
-			this.#annotations = annotations
+			this.#take(annotations)
 			this.#redrawMarks()
 		})
 	}
@@ -284,6 +297,7 @@ export class PdfEmbed extends Component {
 			maxPixels: this.embeds.maxPixels,
 			filter: this.#filter.css,
 			imageUrl: (src) => this.embeds.imageUrl(src),
+			text: (el) => this.#texts?.text(el) ?? el.text ?? '',
 			// The comments system draws its pins here once it registers a layer; until then, nothing.
 			comments: (group) => {
 				const layer = this.embeds.commentLayer

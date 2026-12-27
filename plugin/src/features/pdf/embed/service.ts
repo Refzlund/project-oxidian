@@ -10,6 +10,7 @@ import type { PdfDocument, PdfJsLib } from '../render/pdfjs-types'
 import { placedAnnotations, type CommentLayer } from './layers'
 import { currentLook, type EmbedLook } from './look'
 import { canvasBudget, embedKindOf } from './plan'
+import type { EmbedValues } from '../text-values/embeds'
 import type { PdfEditorEmbed } from '../view/pdf-view'
 import { chosenLook, loadMemory, onModeChosen } from '../view/view-memory'
 
@@ -54,6 +55,8 @@ export class PdfEmbeds {
 	 * without it). Null until then: the pencil opens the PDF view instead.
 	 */
 	editInPlace: EditInPlace | null = null
+	/** The values of text boxes and shape labels, given by `registerPdf`; until then they show as typed. */
+	values: EmbedValues | null = null
 	#listeners = new Map<string, Set<(change: PdfChange) => void>>()
 	/** Heard when how pages look changes: every one on a theme change, a PDF's own when its look is chosen. */
 	#lookListeners = new Map<string, Set<() => void>>()

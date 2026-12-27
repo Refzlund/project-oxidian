@@ -9,6 +9,7 @@ import { registerSnippets } from './snippets/register'
 import { openAnnotationPage } from './store/companion-store.svelte'
 import { setOnDemandFiles } from './store/on-demand'
 import { registerCompanionNotes } from './store/pair'
+import { EmbedValues } from './text-values/embeds'
 import { clearAreaExtension } from './view/clear-area'
 import { piecesExtension } from './view/pieces'
 import { registerPdfViewExtension } from './view/extensions'
@@ -107,6 +108,8 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	const embeds = registerPdfEmbeds(plugin)
 	// An embed's pencil: the view's editor in its place, limited to its pages.
 	embeds.editInPlace = (el, file, embed) => mountPdfEditor(plugin, variables, el, file, embed)
+	// What its text boxes and shape labels say: their values, as in the view.
+	embeds.values = new EmbedValues(plugin, variables)
 	// Unaliased links to places in PDFs read `Paper, p. 3` in Reading view and Live Preview; an `#id=` link reads
 	// its annotation's page when a view, an embed being edited or an embed has the PDF's note read already.
 	registerPdfLinkLabels(plugin, (pdf, id) => openAnnotationPage(pdf, id) ?? embeds.annotationPage(pdf, id))

@@ -2,6 +2,7 @@ import { TFile } from 'obsidian'
 import { parseLinkText } from '../core/link'
 import type { Annotation, EmbedLayer, PdfTarget } from '../core/types'
 import { PdfPasswordCancelled, TooManyPdfsOpen } from '../render/pdfjs'
+import type { EmbedTexts } from '../text-values/embeds'
 import { pageMarks } from './layers'
 import { lookFilter, type EmbedLook } from './look'
 import { isCancelled, PagePicture } from './picture'
@@ -71,6 +72,8 @@ class LivePart implements PdfPart {
 	/** The page the picture shows. */
 	#page = 0
 	#annotations: Annotation[] = []
+	/** What the text boxes and shape labels say, while a document is open. */
+	#texts: EmbedTexts | null = null
 	#layers: Set<EmbedLayer>
 	#look: EmbedLook
 	#filter: ReturnType<typeof lookFilter>
@@ -119,6 +122,8 @@ class LivePart implements PdfPart {
 	#close(): void {
 		this.#picture?.destroy()
 		this.#picture = null
+		this.#texts?.stop()
+		this.#texts = null
 		this.#opened?.release()
 		this.#opened = null
 	}
@@ -144,6 +149,7 @@ class LivePart implements PdfPart {
 			return
 		}
 		this.#opened = opened
+		this.#texts = this.embeds.values?.follow(opened.doc, this.file.path, () => this.#drawMarks()) ?? null
 		const plan = embedPlan(this.target, opened.doc.numPages)
 		const page = plan.kind === 'region' ? plan.page : plan.pages[0]
 		if (page === undefined) return
@@ -153,7 +159,8 @@ class LivePart implements PdfPart {
 			region: plan.kind === 'region' ? plan.rect : null,
 			maxPixels: this.embeds.maxPixels,
 			filter: this.#filter.css,
-			imageUrl: (src) => this.embeds.imageUrl(src)
+			imageUrl: (src) => this.embeds.imageUrl(src),
+			text: (el) => this.#texts?.text(el) ?? el.text ?? ''
 		})
 		this.#picture = picture
 		picture.setLook(this.#look)
@@ -178,6 +185,12 @@ class LivePart implements PdfPart {
 			console.error(`[Oxidian] PDFs: the annotations of ${this.file.path} could not be read`, error)
 			this.#annotations = []
 		}
+		this.#texts?.update(this.#annotations)
+		this.#drawMarks()
+	}
+
+	/** Draws the annotations as last read over the picture. */
+	#drawMarks(): void {
 		const picture = this.#picture
 		const geometry = picture?.geometry
 		if (!picture || !geometry || this.#destroyed) return
