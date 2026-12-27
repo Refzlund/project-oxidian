@@ -84,7 +84,7 @@ export class SheetPresence {
 		this.#stop = $effect.root(() => {
 			$effect(() => {
 				const link = session.live
-				return untrack(() => this.#bind(link))
+				return untrack(() => this.#bind(link, windowInUse))
 			})
 			$effect(() => this.#follow(session))
 			// → GOTCHA: before the place's: the place going out as an edit closes reads what is in hand, and would find it gone
@@ -149,13 +149,13 @@ export class SheetPresence {
 	}
 
 	/** Sends and plays back over `link` until it goes; returns what lets it go. */
-	#bind(link: LiveLink | null): (() => void) | undefined {
+	#bind(link: LiveLink | null, windowInUse: () => boolean): (() => void) | undefined {
 		if (!link) return
 		const session = this.#session
 		const previews = new TypingPreviews(session.spreadsheet)
 		this.#link = link
 		this.#previews = previews
-		this.#publisher = presencePublisher(link.awareness, { kind: 'sheet', place: () => placeOf(session), draft: () => this.#inHand() }, this.#clocks.sending)
+		this.#publisher = presencePublisher(link.awareness, { kind: 'sheet', place: () => placeOf(session), draft: () => this.#inHand(), waitsFor: () => link.propertiesWait?.() ?? null, away: () => !windowInUse() }, this.#clocks.sending)
 		const playback = new PeerPlayback(link.awareness, (frames) => this.#show(previews, frames), this.#clocks.playing)
 		this.#playback = playback
 

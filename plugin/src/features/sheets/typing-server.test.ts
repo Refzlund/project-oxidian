@@ -200,7 +200,10 @@ async function both(): Promise<[Pane, Pane]> {
 	arthur.device.fs.put(path, text)
 	await world.settle()
 	await until(() => basia.device.fs.files.has(path))
-	return [await open(arthur, path, text), await open(basia, path, text)]
+	const panes: [Pane, Pane] = [await open(arthur, path, text), await open(basia, path, text)]
+	// (Each asks the server once whether it has the note's properties: what is typed goes from then on.)
+	await until(() => panes.every((pane) => pane.view.session.live?.propertiesWait?.() === null))
+	return panes
 }
 
 /** `C2 h`, `C2 he`, …: a text as each key adds to it, over its cell. */

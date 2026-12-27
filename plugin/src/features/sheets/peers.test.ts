@@ -5,6 +5,7 @@ import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
 import { parseRange } from './address'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { DRAFT_FIELD, PLACE_FIELD, type LiveLink } from '../../shared/live-view'
+import { handClock } from '../../testing/hand-clock'
 import { insertLines } from './structure'
 import { gridHash } from './typing-draft'
 import type { SheetPresence as Presence } from './peers.svelte'
@@ -17,7 +18,7 @@ import type { SheetSession as Session } from './session.svelte'
 */
 
 let runes: CompiledRunes
-let SheetPresence: new (session: Session) => Presence
+let SheetPresence: new (...made: ConstructorParameters<typeof Presence>) => Presence
 let SheetSession: new (host: unknown) => Session
 let svelte: { flush(): void }
 
@@ -88,6 +89,34 @@ describe('presence in a live spreadsheet (SheetPresence)', () => {
 		session.load(structuredClone(insertLines(session.spreadsheet, 's1', 'row', 0, 1)), false)
 		svelte.flush()
 		expect(awareness.getLocalState()?.[DRAFT_FIELD]).toMatchObject({ state: 'dropped', body: { row: 3, col: 2, text: 'mine', on: typedIn } })
+		presence.stop()
+		awareness.destroy()
+	})
+
+	test('a text typed waits for the note’s properties, as its link says, and rests with its window left', () => {
+		const awareness = new Awareness(new Doc())
+		const other = new Awareness(new Doc())
+		other.setLocalStateField('user', { name: 'Ana' })
+		applyAwarenessUpdate(awareness, encodeAwarenessUpdate(other, [other.clientID]), 'remote')
+		other.destroy()
+		const session = liveSession(awareness)
+		let wait: 'unsent' | null = 'unsent'
+		session.live = { ...session.live!, propertiesWait: () => wait }
+		const clock = handClock()
+		let inUse = true
+		const presence = new SheetPresence(session, { sending: clock, playing: clock }, () => inUse)
+		svelte.flush()
+		const sent = () => awareness.getLocalState()?.[DRAFT_FIELD]
+		session.startEdit({ text: 'mine' })
+		svelte.flush()
+		expect(sent() ?? null).toBeNull()
+		wait = null
+		clock.advance(200)
+		expect(sent()).toMatchObject({ body: { text: 'mine' } })
+		expect(sent()).not.toHaveProperty('rests')
+		inUse = false
+		clock.advance(200)
+		expect(sent()).toMatchObject({ body: { text: 'mine' }, rests: true })
 		presence.stop()
 		awareness.destroy()
 	})
