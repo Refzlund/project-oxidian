@@ -75,7 +75,7 @@ async function open(device: TestDevice, layout: Arrangement, text: string) {
 	const seen = { previews: [] as Preview[], frames: [] as DrawingElement[][] }
 	const editor = new DrawingPresence(
 		presence.awareness,
-		{ selected: () => [], inHand: () => inHand, elements },
+		{ selected: () => [], inHand: () => inHand, elements, waitsFor: () => null },
 		(_peers, previews) => {
 			seen.previews = previews
 			seen.frames.push(withPreviews(elements(), previews, new Set())?.elements ?? elements())

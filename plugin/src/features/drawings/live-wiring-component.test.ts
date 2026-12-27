@@ -5,7 +5,7 @@ import { editorPage } from '../../testing/editor-page'
 import { browserPath, compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { useTestDom, window } from '../maths-editor/test-dom'
 import { packetMs } from '../../shared/live-presence'
-import { DRAFT_FIELD, PLACE_FIELD, type Draft } from '../../shared/live-view'
+import { DRAFT_FIELD, PLACE_FIELD, type Draft, type LiveLink, type PropertiesWait } from '../../shared/live-view'
 import { annotationLine, emptyCompanion, parseCompanion, serializeCompanion } from '../pdf/core/companion'
 import type { Annotation, Companion } from '../pdf/core/types'
 import { EditorBridge, type EditorBridgeHost } from '../pdf/view/editor-bridge'
@@ -46,7 +46,7 @@ beforeAll(async () => {
 afterAll(() => component?.remove())
 
 /** The editor mounted live in edit mode, every draft it sent (in order), what it saved, and its canvas. */
-function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> = {}, prepare: (session: DrawingSession) => void = () => {}) {
+function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> = {}, prepare: (session: DrawingSession) => void = () => {}, link: Partial<LiveLink> = { propertiesWait: () => null }) {
 	const doc = window.document as unknown as Document
 	const target = doc.createElement('div')
 	doc.body.appendChild(target)
@@ -71,7 +71,7 @@ function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> 
 		chartContext: null,
 		pendingFrame: null,
 		syncNotice: null,
-		live: { changed: () => {}, awareness, readOnly: false },
+		live: { changed: () => {}, awareness, readOnly: false, ...link },
 		options: { grid: true, gridSize: 20, palmRejection: true, shapeSnap: true, menusOnHover: true, showActiveStyle: true, textStyles: true, mapDefaults, comments: true, brushes: [] },
 		camera: { x: 0, y: 0, zoom: 1 },
 		activeTool: 'select',
@@ -110,6 +110,32 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /** The drafts sent while something was in hand (`held`), of the gesture `g`. */
 const heldOf = (sent: readonly (Draft | null)[], g: string) => sent.filter((d) => d?.state === 'held' && (d.body as { g?: string } | null)?.g === g)
+
+describe('what is in hand, and the note’s own properties', () => {
+	test('it waits for them, and goes on once the server has them; a link that can’t say has it wait (mutants: never asked; unknown taken for none)', async () => {
+		const wait = { now: 'unsent' as PropertiesWait }
+		for (const [link, sends] of [[{ propertiesWait: () => wait.now }, true], [{}, false]] as const) {
+			wait.now = 'unsent'
+			const { session, sent, saved, canvas, done } = mounted([], {}, () => {}, link)
+			session.setTool!('line')
+			canvas.dispatchEvent(pointer('pointerdown', 100, 100))
+			canvas.dispatchEvent(pointer('pointermove', 200, 160))
+			await Bun.sleep(packetMs * 2)
+			expect(sent.filter(Boolean)).toEqual([])
+
+			wait.now = null
+			canvas.dispatchEvent(pointer('pointermove', 220, 160))
+			await Bun.sleep(packetMs * 2)
+			expect(heldOf(sent, 'path').length > 0).toBe(sends)
+
+			// (What is drawn is saved all the same.)
+			canvas.dispatchEvent(pointer('pointerup', 220, 160))
+			await settle()
+			expect(saved).toHaveLength(1)
+			done()
+		}
+	})
+})
 
 describe('a press with the Line tool, live', () => {
 	test('a line too short to keep is given up: the others are never told it was dropped, and the draft goes', async () => {

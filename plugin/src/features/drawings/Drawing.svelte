@@ -74,7 +74,7 @@
 	import { DrawingPresence } from './drawing-presence'
 	import { elementsDraft, heldDraft, moveDraft, withPreviews, type HeldDraft, type Preview } from './live-drafts'
 	import DrawingPeers from './DrawingPeers.svelte'
-	import type { Peer } from '../../shared/live-view'
+	import { propertiesWaitOf, type Peer } from '../../shared/live-view'
 	import { branchChoices, centerChoices, colourChoices, layoutChoices, nodeChoices, spacingChoices } from './mind-choices'
 	import { toggleWholeTexts, type WholeTextKind } from './whole-text-format'
 	import { asSaved, type ParsedDrawing } from './format'
@@ -1336,7 +1336,7 @@
 			() =>
 				new DrawingPresence(
 					live.awareness,
-					{ selected: () => selected, inHand, elements: () => elements },
+					{ selected: () => selected, inHand, elements: () => elements, waitsFor: () => propertiesWaitOf(live) },
 					(nextPeers, nextPreviews) => {
 						peers = nextPeers
 						// (Nothing to lay over and nothing was: the drawing isn't worked out again for it.)

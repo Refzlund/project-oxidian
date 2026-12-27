@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { packetMs, playoutMs } from '../../shared/live-presence'
-import { MOTION_FIELD, type Motion } from '../../shared/live-view'
+import { DRAFT_FIELD, MOTION_FIELD, type Draft, type Motion, type PropertiesWait } from '../../shared/live-view'
 import { handClock } from '../../testing/hand-clock'
 import { DrawingPresence } from './drawing-presence'
 import { heldDraft, type DrawingDraftBody, type Preview } from './live-drafts'
@@ -47,9 +47,10 @@ function twoEditors() {
 	const clock = handClock()
 	const clocks = { sending: clock, playing: clock }
 	const hand = { body: null as DrawingDraftBody | null }
-	const sender = new DrawingPresence(mine, { selected: () => [], inHand: () => hand.body, elements: () => [] }, () => {}, pages, clocks)
+	const own = { waits: null as PropertiesWait }
+	const sender = new DrawingPresence(mine, { selected: () => [], inHand: () => hand.body, elements: () => [], waitsFor: () => own.waits }, () => {}, pages, clocks)
 	let shown: Preview[] = []
-	const receiver = new DrawingPresence(theirs, { selected: () => [], inHand: () => null, elements: () => [] }, (_, previews) => (shown = previews), pages, clocks)
+	const receiver = new DrawingPresence(theirs, { selected: () => [], inHand: () => null, elements: () => [], waitsFor: () => null }, (_, previews) => (shown = previews), pages, clocks)
 	/** Every motion the sender put into its awareness. */
 	const motions: Motion[] = []
 	mine.on('update', () => {
@@ -59,6 +60,8 @@ function twoEditors() {
 	return {
 		clock,
 		hand,
+		own,
+		draft: () => mine.getLocalState()?.[DRAFT_FIELD] as Draft | null | undefined,
 		sender,
 		motions,
 		shown: () => shown,
@@ -101,6 +104,23 @@ describe('a drawing’s presence in a host’s space', () => {
 		const previews = shown()
 		expect(previews).toHaveLength(1)
 		expect(previews[0]).toMatchObject({ kind: 'put', put: [{ id: 't', y: 1520, text: 'Hello' }] })
+		done()
+	})
+
+	test('what’s in hand is taken back while the note’s own properties wait, and rests with its window left', () => {
+		const { clock, hand, own, sender, draft, done } = twoEditors()
+		hand.body = heldDraft('text', [rect('t', { text: 'Hi' })])
+		sender.nudge()
+		expect(draft()).toMatchObject({ state: 'held' })
+		expect(draft()?.rests).toBeUndefined()
+
+		own.waits = 'unsent'
+		clock.advance(packetMs + 10)
+		expect(draft()).toBeNull()
+
+		own.waits = null
+		clock.advance(packetMs + 10)
+		expect(draft()).toMatchObject({ state: 'held' })
 		done()
 	})
 })

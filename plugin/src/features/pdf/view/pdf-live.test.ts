@@ -4,7 +4,7 @@ import * as Y from 'yjs'
 import { LiveText } from '@oxidian/sync-client'
 import type { LivePresence } from '@oxidian/sync-client'
 import { presencePublisher, PeerPlayback, type PeerFrame } from '../../../shared/live-presence'
-import type { LiveLink } from '../../../shared/live-view'
+import { propertiesWaitOf, type LiveLink, type PropertiesWait } from '../../../shared/live-view'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import type { DrawingElement } from '../../drawings/model'
 import { emptyCompanion, writeCompanionNote } from '../core/companion'
@@ -134,6 +134,24 @@ describe('the link the editor gets', () => {
 		// Let go of the note: still the PDF's presence (there with or without a note).
 		live.liveAttach(null)
 		expect(session.live!.awareness).toBe(room.presence.awareness)
+	})
+
+	test('what is in hand waits for the annotations note’s properties while that is bound, and for nothing without one', async () => {
+		const room = fakePresence()
+		const { live, session } = rig(room.presence)
+		await Bun.sleep(0)
+		room.answer()
+		expect(propertiesWaitOf(session.live!)).toBeNull()
+		let wait: PropertiesWait = 'unsent'
+		live.liveAttach({ ...companionLink(false), propertiesWait: () => wait })
+		expect(propertiesWaitOf(session.live!)).toBe('unsent')
+		wait = null
+		expect(propertiesWaitOf(session.live!)).toBeNull()
+		// (One that can't say is taken to wait.)
+		live.liveAttach(companionLink(false))
+		expect(propertiesWaitOf(session.live!)).toBe('unsent')
+		live.liveAttach(null)
+		expect(propertiesWaitOf(session.live!)).toBeNull()
 	})
 
 	test('read-only: the companion note’s level while bound, the PDF’s otherwise', async () => {

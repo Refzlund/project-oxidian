@@ -81,7 +81,7 @@ async function devices() {
 		const seen = { peers: [] as Peer[], previews: [] as Preview[], marks: [] as PeerMark[] }
 		const presence = new DrawingPresence(
 			side.awareness,
-			{ selected: () => [], inHand: () => inHand, elements },
+			{ selected: () => [], inHand: () => inHand, elements, waitsFor: () => null },
 			(peers, previews) => Object.assign(seen, { peers, previews }),
 			pdfSharedSpace(() => ({ arrangement: layout, store, layer: { setPeerMarks: (marks: PeerMark[]) => (seen.marks = marks) } }) as never),
 			clocks

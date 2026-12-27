@@ -14,7 +14,7 @@
 
 import type { Awareness } from 'y-protocols/awareness'
 import { PeerPlayback, presencePublisher, realPlaybackClock, realPresenceClock, type PlaybackClock, type PresenceClock, type PresencePublisher } from '../../shared/live-presence'
-import type { Peer } from '../../shared/live-view'
+import type { Peer, PropertiesWait } from '../../shared/live-view'
 import type { Point } from './geometry'
 import { DraftHandoff, previewsOf, sentBody, type HeldDraft, type Preview } from './live-drafts'
 import type { DrawingElement } from './model'
@@ -28,6 +28,8 @@ export interface PresenceView {
 	inHand(): HeldDraft | null
 	/** The note's elements as this side has them (never previews): what previews are laid over. */
 	elements(): readonly DrawingElement[]
+	/** What the note's own properties wait for: what is in hand comes after them (`propertiesWaitOf`). */
+	waitsFor(): PropertiesWait
 }
 
 /** The clocks it runs on: the real ones, or a test's. */
@@ -66,7 +68,8 @@ export class DrawingPresence {
 				draft: () => {
 					const body = view.inHand()
 					return body ? sentBody(body, space) : null
-				}
+				},
+				waitsFor: () => view.waitsFor()
 			},
 			clocks.sending
 		)

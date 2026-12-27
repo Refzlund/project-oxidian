@@ -1,7 +1,7 @@
 import { Notice, type TFile } from 'obsidian'
 import type { LivePresence, SyncEngine } from '@oxidian/sync-client'
 import type OxidianPlugin from '../../../main'
-import { refreshLiveViews, type LiveLink } from '../../../shared/live-view'
+import { propertiesWaitOf, refreshLiveViews, type LiveLink, type PropertiesWait } from '../../../shared/live-view'
 import { NotSaved } from '../../../shared/not-saved'
 import type { SharedSpace } from '../../drawings/presence'
 import type { DrawingSession } from '../../drawings/session.svelte'
@@ -257,7 +257,9 @@ export class PdfLive {
 		const presence = this.#presence?.answered ? this.#presence : null
 		const companion = this.#companion
 		let link: LiveLink | null = null
-		if (presence) link = { changed: () => this.#companion?.changed(), awareness: presence.awareness, readOnly: companion ? companion.readOnly : presence.level === 'read' }
+		// (A PDF with no annotations note bound has no properties to wait for.)
+		const propertiesWait = (): PropertiesWait => (this.#companion ? propertiesWaitOf(this.#companion) : null)
+		if (presence) link = { changed: () => this.#companion?.changed(), awareness: presence.awareness, readOnly: companion ? companion.readOnly : presence.level === 'read', propertiesWait }
 		else if (companion) link = companion
 		// The store refuses changes too (the pop-up, the sidebar, the PDF's tools: not only the editor), while it
 		// isn't bound: bound, the note's own level is the store's (`CompanionStore.reader`).

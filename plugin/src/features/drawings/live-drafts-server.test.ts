@@ -106,7 +106,7 @@ class Editor {
 		this.view.live = new LiveText(note, this.view)
 		this.presence = new DrawingPresence(
 			note.awareness,
-			{ selected: () => this.selected, inHand: () => this.inHand, elements: () => this.view.elements },
+			{ selected: () => this.selected, inHand: () => this.inHand, elements: () => this.view.elements, waitsFor: () => null },
 			(peers, previews) => {
 				this.peers = peers
 				this.previews = previews
