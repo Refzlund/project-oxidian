@@ -276,9 +276,10 @@ export function writeDrawingNote(text: string, drawing: ParsedDrawing, over = te
 	textSectionPattern.lastIndex = 0;
 	const hasSection = textSectionPattern.test(text);
 	textSectionPattern.lastIndex = 0;
-	// → GOTCHA: a note without a text section keeps its Windows line endings: with every line changed, two people's first changes at once
-	//   left two whole blocks, and shapes were gone. One with a section gets plain ones, as an older plugin writes it: beside one of
-	//   those, a line written with the others put itself outside the block.
+	// → GOTCHA: a note without a text section keeps its Windows line endings at the write that gives it one: with every line changed, two
+	//   people's first changes at once left two whole blocks, and shapes were gone. With a section the block gets plain ones, as an older
+	//   plugin writes it: beside one of those, a line written with the others put itself outside the block. (Two people's second writes
+	//   at once are left with that, so there a shape can still go: about 3 in 700 random days, 1 in 2 before.)
 	const inItsLines = (written: string) => (!hasSection && block && text.slice(block.from, block.to).includes('\r\n') ? written.replace(/\r?\n/g, '\r\n') : written);
 	const blockText = inItsLines(drawingBlock(drawing, (over === text ? block : findDrawingBlocks(over)[0])?.source));
 	const section = textSection(drawing);

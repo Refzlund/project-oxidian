@@ -294,6 +294,10 @@ function eachLine(text: string, from: number, to: number, each: (line: string, a
 function toWholeLines(from: string, c: TextChange): TextChange {
 	const end = c.at + c.remove;
 	const start = c.at === 0 ? 0 : from.lastIndexOf('\n', c.at - 1) + 1;
+	// Lines taken out with the line ending before them, and an empty line after them: the same as those lines with their own ending. The
+	// line before stays as it is; written anew without its ending, it would have the next one on it when somebody else does the same.
+	const eol = from.startsWith('\r\n', c.at) ? '\r\n' : '\n';
+	if (c.insert === '' && c.remove && start !== c.at && from[end - 1] === '\n' && from.startsWith(eol, c.at) && from.startsWith(eol, end)) return { at: c.at + eol.length, remove: c.remove, insert: '' };
 	// Whole lines already (an insert or removal of complete lines at a line start): nothing to widen.
 	// (What is put in without its line ending goes on in the line after it, an empty one mostly. That line goes along: taken out by
 	// somebody else at that moment, it would leave the one after it on this very line.)

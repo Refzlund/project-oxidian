@@ -218,6 +218,17 @@ test('a line written whole takes the empty line along that it ends with, so noth
 	expect(a.toString()).not.toContain('newwords');
 });
 
+for (const eol of ['\n', '\r\n'])
+	test(`an empty line taken out leaves the line before it alone (${eol === '\n' ? 'plain' : 'Windows'} line endings)`, () => {
+		const lines = (...all: string[]) => all.map((line) => line + eol).join('');
+		const { a, b, exchange } = pair(lines('```', 'one', 'two', 'three', '', '```'));
+		setSegmentsText([a], lines('```', 'ONE', 'two', 'three', '```'), 'view', true);
+		setSegmentsText([b], lines('```', 'one', 'TWO', 'three', '```'), 'view', true);
+		exchange();
+		expect(a.toString()).toBe(b.toString());
+		expect(a.toString()).toBe(lines('```', 'ONE', 'TWO', 'three', '```'));
+	});
+
 test('lines too different to diff cheaply still apply, as one replacement', () => {
 	const from = Array.from({ length: 1500 }, (_, i) => `old ${i}\n`).join('');
 	const to = Array.from({ length: 1500 }, (_, i) => `new ${i}\n`).join('');

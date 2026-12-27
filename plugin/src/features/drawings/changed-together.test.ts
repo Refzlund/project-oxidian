@@ -117,9 +117,10 @@ async function day(seed: number, people: number, older = 0, isWindows = false): 
 	const ids = ['a', 'b', 'c']
 	const places = new Map(ids.map((id) => [id, new Set([0])]))
 	const deleted = new Set<string>()
-	const drawn = writeDrawingNote(newDrawingNote(), { version: 1, elements: ids.map((id) => shape(id, 0)) } as never)
+	const written = writeDrawingNote(newDrawingNote(), { version: 1, elements: ids.map((id) => shape(id, 0)) } as never)
 	// (Some days the note has a copy of the drawing further down, some days it is a day's ink: no words after the
-	// drawing.)
+	// drawing. And some days another program left an empty line at the block's end.)
+	const drawn = seed % 3 === 0 ? written.replace('\n```\n', '\n\n```\n') : written
 	const copy = seed % 5 === 0 ? drawingBlock(readDrawingNote(drawn).drawing) : ''
 	const isInk = seed % 4 === 0
 	const own = isInk ? drawn.slice(0, drawn.lastIndexOf('```') + 4) : drawn
