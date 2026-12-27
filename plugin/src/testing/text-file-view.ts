@@ -24,6 +24,9 @@ export interface TextVault {
 /** How long a save asked for waits (Obsidian: 2000 ms); shortened here, so the tests needn't. */
 export const saveWaits = 300
 
+/** Whether `save` writes the file itself, as in Obsidian 1.15: a view's own `writeData` isn't asked then. */
+export const olderObsidian = { on: false }
+
 export class TextFileViewStandIn {
 	app: { vault: TextVault }
 	file: TFile | null = null
@@ -42,13 +45,17 @@ export class TextFileViewStandIn {
 		this.#modified = this.app.vault.on('modify', (file) => this.onModify(file))
 	}
 
-	/** `Component.registerEvent` and `register`: nothing else here fires. */
+	/** `Component.registerEvent` (nothing here fires it) and `register`, done as it unloads. */
 	registerEvent(_ref: unknown) {}
-	register(_cleanup: () => void) {}
+	register(cleanup: () => void) {
+		this.#cleanups.push(cleanup)
+	}
+	readonly #cleanups: (() => void)[] = []
 
 	/** `View.close`: its events end, then it lets its file go. */
 	async close(): Promise<void> {
 		this.app.vault.offref(this.#modified)
+		for (const cleanup of this.#cleanups.splice(0)) cleanup()
 		await this.onClose()
 	}
 	async onClose(): Promise<void> {
@@ -107,7 +114,7 @@ export class TextFileViewStandIn {
 		const before = this.lastSavedData
 		this.data = text
 		this.lastSavedData = text
-		this.savePromise = this.writeData(file, text, before)
+		this.savePromise = (olderObsidian.on ? TextFileViewStandIn.prototype : this).writeData.call(this, file, text, before)
 		try {
 			await this.savePromise
 		} finally {

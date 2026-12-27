@@ -56,6 +56,7 @@ const transform = 'plugin/src/features/sheets/line-transform.ts'
 const own = 'plugin/src/features/sheets/own-changes.ts'
 const rebase = 'plugin/src/features/sheets/op-rebase.ts'
 const view = 'plugin/src/features/sheets/view.ts'
+const seen = 'plugin/src/shared/disk-seen.ts'
 const sheetOps = 'plugin/src/features/sheets/sheet-ops.ts'
 const format = 'plugin/src/features/sheets/format.ts'
 const barrier = 'plugin/src/features/sheets/barrier.ts'
@@ -258,10 +259,10 @@ const mutants: Mutant[] = [
 	{ name: 'view: a line we removed that they changed, kept unsaid', file: view, find: 'if (around.overruled.length) new Notice(', replace: 'if (false) new Notice(', test: 'view' },
 	{ name: 'view: one change on disk told of twice taken in twice', file: view, find: `${T2}if (text === this.#diskText) return\n`, replace: '', test: 'view' },
 	{ name: 'around: an emptied frontmatter left behind', file: around, find: 'const dropped = !body.length && (!mine.front || !other.front)', replace: 'const dropped = false', test: 'around' },
-	{ name: "view: another pane's save of the note taken in as an outside edit", file: view, find: `${T}diskSeen.set(awareness, { latest: text, from: text })\n`, replace: `${T}diskSeen.delete(awareness)\n`, test: 'view' },
-	{ name: "view: a pane's saves never noted for the others", file: view, find: `${T2}if (this.#live) savedHere(this.#live.awareness, written)\n`, replace: '', test: 'view' },
-	{ name: 'view: a save still passed over after the file changed from it (an outside edit back to it undone)', file: view, find: `${T}diskSeen.set(awareness, { latest: text, from })\n`, replace: `${T}if (!seen) diskSeen.set(awareness, { latest: text, from })\n`, test: 'view' },
-	{ name: "view: an outside edit merged against the pane's own old disk text, not what the file changed from", file: view, find: 'const from = seen?.latest ?? fallback', replace: 'const from = fallback', test: 'view' },
+	{ name: "view: another pane's save of the note taken in as an outside edit", file: seen, find: `${T}Object.assign(seen, { latest: text, from: text })\n${T}tookHere(awareness, text)\n`, replace: `${T}Object.assign(seen, { latest: undefined, from: undefined })\n`, test: 'view' },
+	{ name: "view: a pane's saves never noted for the others", file: view, find: `${T3}if (this.#savingNote) savedHere(this.#savingNote, written)\n`, replace: '', test: 'view' },
+	{ name: 'view: a save still passed over after the file changed from it (an outside edit back to it undone)', file: seen, find: 'Object.assign(seen, { latest: text, from: latest })', replace: 'seen.latest ??= text', test: 'view' },
+	{ name: "view: an outside edit merged against the pane's own old disk text, not what the file changed from", file: seen, find: 'const { latest = own } = seen', replace: 'const latest = own', test: 'view' },
 	{ name: 'view: a clash around the sheet unsaid', file: view, find: 'if (around.lost.length) new Notice(', replace: 'if (false) new Notice(', test: 'view' },
 	{ name: "around: ours's new properties put before theirs", file: around, find: 'new Set([...other.keys(), ...mine.keys()])', replace: 'new Set([...mine.keys(), ...other.keys()])', test: 'around' },
 	{ name: 'around: an arriving text with an unclosed block taken as a clash (ours dropped, a false notice)', file: around, find: `${T}const block = findSheetBlocks(theirs)[0]\n`, replace: `${T}const block = findSheetBlocks(theirs)[0]\n${T}if (!block?.closed) return { text: theirs, lost: ['what you wrote around the sheet'] }\n`, test: 'around' },

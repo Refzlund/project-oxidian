@@ -49,7 +49,7 @@ function canonical(value: unknown): string {
 }
 
 /** Whether two values are the same data, whatever the order of their keys. */
-const same = (a: unknown, b: unknown) => canonical(a) === canonical(b)
+export const same = (a: unknown, b: unknown) => canonical(a) === canonical(b)
 
 /** The result of merging one value or record: the merged value, and whether a change was dropped. */
 interface Merged<T> {

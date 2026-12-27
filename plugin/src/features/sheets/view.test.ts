@@ -610,6 +610,21 @@ describe('a save that throws', () => {
 		expect(noticesBy.length).toBe(from)
 	})
 
+	// Mutant killed: left to the save two seconds later, which never comes.
+	test('the same, and Obsidian quits before that save: both are in the note by then', async () => {
+		const { quitObsidian } = await import('../../testing/quit')
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		const { modify } = vault.app.vault
+		vault.app.vault.modify = () => Promise.reject(new Error('EBUSY'))
+		await expect(view.onClose()).rejects.toThrow('EBUSY')
+		vault.app.vault.modify = modify
+		vault.unwatch(view)
+		vault.outside('Budget', noteText({ A1: '1', B1: 'his' }))
+		await quitObsidian()
+		expect([inputIn(vault.disk('Budget'), 'A2'), inputIn(vault.disk('Budget'), 'B1')]).toEqual(['2', 'his'])
+	})
+
 	test('the tab closed while another program holds the file for longer: told once, with the note’s text to copy', async () => {
 		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
 		session.type('A2', '2')

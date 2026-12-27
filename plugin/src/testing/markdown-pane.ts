@@ -176,19 +176,22 @@ export class MarkdownPane extends TextFileViewStandIn {
 		for (const block of gone) block.unload()
 	}
 
-	/** The file changed: shown, or merged with what is typed and not saved yet. */
+	/** The file changed: read again, unless this pane is just saving it. */
 	async onModify(file: TFile): Promise<void> {
-		if (this.saving || file !== this.file) return
+		if (!this.saving && file === this.file) await this.loadFileInternal(file, false)
+	}
+	/** Obsidian's own reading of the file: shown, or merged with what is typed and not saved yet. Sync asks before it. */
+	async loadFileInternal(file: TFile, clear: boolean): Promise<void> {
 		let text = await this.app.vault.read(file)
 		const before = this.lastSavedData
-		if (file !== this.file || before === text) return
+		if (file !== this.file || (!clear && before === text)) return
 		this.lastSavedData = text
-		if (this.dirty && before !== null) {
+		if (!clear && this.dirty && before !== null) {
 			const ours = this.getViewData()
 			if (ours === text) return
 			text = MarkdownPane.merge(before, ours, text)
 		}
-		this.setData(text, false)
+		this.setData(text, clear)
 	}
 
 	async close(): Promise<void> {

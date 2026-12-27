@@ -1,12 +1,14 @@
 import { afterAll, expect, mock, spyOn, test } from 'bun:test'
 import { closedAlone, closedThenQuit, closedWhile, closings, pluginStandIn, type NoteKind } from '../../testing/closing-panes'
+import { playedSlowly, savesBeforeLive, savesOfNewPanes, savesOfTwoPanes, type SlowKind } from '../../testing/slow-disk'
+import { closedThenReplaced, quitWhileClosing, quitWhileSaving, quitWhileTyping, readsOfTwoPanes } from '../../testing/two-panes'
 import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
 import { TextFileViewStandIn } from '../../testing/text-file-view'
 import { parseCell } from './address'
 import { setInput } from './edit'
 import { spreadsheetWith } from './engine/workbook-fixture'
 import { Workbook } from './engine/workbook'
-import { readSheetNote, sheetBlock } from './format'
+import { readSheetNote, sheetBlock, writeSheetNote } from './format'
 import type { Spreadsheet } from './model'
 
 /*
@@ -31,7 +33,13 @@ class SessionStandIn {
 	load(spreadsheet: Spreadsheet) {
 		this.spreadsheet = spreadsheet
 	}
-	commitEdit() {}
+	/** Being typed in a cell. */
+	typing: string | null = null
+	commitEdit() {
+		const typed = this.typing
+		this.typing = null
+		if (typed) this.type(cells[typed], typed)
+	}
 	noteClosing() {}
 	noteResumed() {}
 	refreshExternal() {}
@@ -67,21 +75,25 @@ const cells: Record<string, string> = { first: 'A1', his0: 'B1', his01: 'B2', hi
 const said = spyOn(console, 'error').mockImplementation(() => {})
 afterAll(() => said.mockRestore())
 
-const sheetNote: NoteKind = {
+const sheetNote: NoteKind & SlowKind = {
 	path: 'Budget.md',
 	start: `---\noxidian-sheet: true\n---\n${sheetBlock(spreadsheetWith({ A1: 'first' }))}\n`,
-	names: (text) => readSheetNote(text).spreadsheet.cells.map(({ input }) => String(input)),
+	names: (text) => readSheetNote(text).spreadsheet.cells.flatMap(({ input }) => (input ? [String(input)] : [])),
+	put(text, id) {
+		return writeSheetNote(text, setInput(readSheetNote(text).spreadsheet, 's1', parseCell(cells[id])!, id), '')
+	},
 	async open(app, file) {
 		const view = new SheetView({ app } as never, pluginStandIn(app) as never, {} as never, { openAsMarkdown() {} })
 		const session = view.session as unknown as SessionStandIn
 		await view.onOpen()
 		await (view as unknown as TextFileViewStandIn).loadFile(file)
-		return { view: view as unknown as TextFileViewStandIn, add: (id) => session.type(cells[id], id), has: (id) => session.spreadsheet.cells.some((cell) => cell.input === id) }
+		return { view: view as unknown as TextFileViewStandIn, add: (id) => session.type(cells[id], id), remove: (id) => session.type(cells[id], ''), types: (id) => void (session.typing = id), has: (id) => session.spreadsheet.cells.some((cell) => cell.input === id) }
 	}
 }
 
-// Mutants killed: the save after a close that failed writes without reading the file first; the waiting save, or a last one
-// behind an earlier one, writes what the pane had over what came since.
+// Mutant killed: the waiting save, or a last one behind an earlier one, writes what the pane had over what came since. (That the
+// save after a close that failed reads the file first is seen in `view.test.ts`: here it is written only over what the pane
+// knows, and reads it then.)
 test.each([...closings])('she closes it $when: every value stays, and she is told nothing', async (closing) => {
 	notices.length = 0
 	const { have, want } = await closedWhile(sheetNote, closing)
@@ -99,4 +111,34 @@ test('without sync, long after a change of hers and while another program holds 
 // Mutant killed: left to the save that waits two seconds.
 test('without sync, closed right after a change of hers, and Obsidian quits at once: it is saved', async () => {
 	expect(await closedThenQuit(sheetNote)).toEqual(['first', 'hers1'])
+}, 30_000)
+
+// Mutant killed: another pane's save, landed late, taken for an edit from outside.
+test.each([...savesOfTwoPanes, ...savesBeforeLive, ...savesOfNewPanes])('$when: every value stays as they left it, on every device', async (slow) => {
+	const { have, want } = await playedSlowly(sheetNote, slow)
+	expect(have).toEqual(want)
+}, 30_000)
+
+// Mutants killed: one pane taking in once more what the other did; a save forgotten as its pane is let go of; a read taken for
+// new though the other pane went on meanwhile.
+test.each([...readsOfTwoPanes])('$when: every value stays as they left it, on every device', async (slow) => {
+	const { have, want } = await playedSlowly(sheetNote, slow)
+	expect(have).toEqual(want)
+}, 30_000)
+
+// Mutants killed: Obsidian gone while the save after a close that failed is being written; or before it was asked for.
+test.each([['the save after that is being written', quitWhileSaving], ['the last save is still being tried', quitWhileClosing]] as const)('closed while another program holds the file, and Obsidian quits as %s: it is saved', async (_, quits) => {
+	expect(await quits(sheetNote)).toEqual(['first', 'hers1'])
+}, 30_000)
+
+// Mutant killed: lost without a word, as nothing failed.
+test('closed while another program holds the file, and that puts another file in its place: she is told', async () => {
+	notices.length = 0
+	await closedThenReplaced(sheetNote, ({ file }: { file: { deleted?: boolean } }) => file)
+	expect(notices).toHaveLength(1)
+}, 30_000)
+
+// Mutant killed: left to Obsidian's own save as it quits, which knows of no typing.
+test.each([['', true], [', without sync', false]] as const)('Obsidian quits while she is still typing in it%s: that is saved too', async (_, live) => {
+	expect(await quitWhileTyping(sheetNote, live)).toEqual(['first', 'hers1'])
 }, 30_000)

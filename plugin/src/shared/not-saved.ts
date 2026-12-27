@@ -31,6 +31,20 @@ export const copyOffer = (behind: boolean): string => `Copy gives the note’s t
  */
 export const lostInNote = (what: 'drawing' | 'spreadsheet', note: string, copy: boolean): string => `Oxidian: the ${what} you were editing in “${note}” couldn’t be saved, so your latest changes aren’t in the note.${copy ? ` Copy gives the ${what} with them in, to paste into a note.` : ''}`
 
+/**
+ * What is said where another version of a block stands in the note than that of the person editing it here (by "elsewhere":
+ * somebody else, a program, or the same person in another pane).
+ * @param note - the note's name, as it may be closed by then
+ * @param clash - the two are joined, and the other stands only where both changed the same thing
+ * @param copy - whether theirs is offered to copy, as its whole block
+ */
+export const otherStands = (what: 'drawing' | 'spreadsheet', note: string, clash: boolean, copy: boolean): string =>
+	`Oxidian: the ${what} in “${note}” was changed elsewhere while you were editing it${clash ? '. Where you both changed the same thing, the other version is in the note.' : ', so that version is in the note.'}${copy ? ' Copy gives yours.' : ''}`
+
+/** What is said where it isn’t sure any more which of the note’s blocks is the one that was edited here: hers went into none. */
+export const whichIsnt = (what: 'drawing' | 'spreadsheet', note: string, copy: boolean): string =>
+	`Oxidian: “${note}” was changed elsewhere, and it’s no longer clear which ${what} in it you were editing. So your latest changes aren’t in the note.${copy ? ' Copy gives yours.' : ''}`
+
 /** What the person has done in the view, for the notice: what they are to copy. */
 export type Done = 'typed' | 'drawn' | 'changed'
 

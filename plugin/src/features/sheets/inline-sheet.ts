@@ -44,7 +44,8 @@ import { Workbook, type ExternalResolver } from './engine/workbook'
 import { findSheetBlocks, hasSheetFlag, locateSheetBlock, newSheetNote, parseSheet, readSheetNote, serializeSheet, sheetBlock } from './format'
 import { headerHeight, defaultColumnWidth, defaultRowHeight } from './layout'
 import { formulaBarOf } from './formula-bar.svelte'
-import { mergeSheets } from './merge'
+import { mergeSheets, same } from './merge'
+import { deleteSheet, sortedSheets } from './tabs'
 import { showsFramePart, type Spreadsheet } from './model'
 import { mountSheet, mountSheetTable } from './mount'
 import { writeSheetWithValues } from './note-values'
@@ -52,8 +53,8 @@ import { registerShortcuts, SheetSession, type RenderedMarkdown, type SheetHost 
 import { vaultLinkTargets } from './link-suggest'
 import { propertySources } from '../variables/brace-suggest'
 import { appLocale, sheetOptionsFrom } from './sheet-options'
-import { BlockGone, BlockNote, savedAsItGoes } from '../../shared/block-note'
-import { lostInNote } from '../../shared/not-saved'
+import { BlockGone, BlockNote, BlockTaken, notInNote, savedAsItGoes, type BlockKind, type FoundBlock } from '../../shared/block-note'
+import { otherStands } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
 import { isModifierAlone } from '../../shared/modifier-keys'
 import { saveOnQuit } from '../../shared/quit-saves'
@@ -70,7 +71,10 @@ import { askFormatCode } from './format-code-modal'
 import { followSheetRename } from './rename-links'
 import SheetChartView from './SheetChartView.svelte'
 import { onValuesArrived } from '../../shared/values-arrived'
-import { formatCell } from './address'
+import { formatCell, parseCell, parseRange } from './address'
+import { hasContent } from './edit'
+import { renameSheet } from './engine/refs'
+import { rewriteRangeText, withRewrittenRanges } from './relocate'
 import { SheetComments, type SheetCommentWrite } from './comment-host'
 import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
@@ -99,10 +103,10 @@ interface SheetSource {
 	canEdit?(): Promise<string | null>
 	/** Where its formulas read `$names` and `{{…}}`, for the text just loaded. */
 	external(noteText: string, blockFrom: number | undefined): ExternalResolver
-	/** A block: moves it into a spreadsheet note of its own. */
-	moveToNote?(spreadsheet: Spreadsheet, workbook: Workbook): Promise<void>
-	/** A block: replaces it with a Markdown table of its values. */
-	toTable?(spreadsheet: Spreadsheet, workbook: Workbook): Promise<void>
+	/** A block: moves it, made from `base`, into a spreadsheet note of its own. False: it is still here, and the person is told. */
+	moveToNote?(spreadsheet: Spreadsheet, base: Spreadsheet, workbook: Workbook): Promise<boolean>
+	/** A block: replaces it, made from `base`, with a Markdown table of its values. False: it couldn't, and the person is told. */
+	toTable?(spreadsheet: Spreadsheet, base: Spreadsheet, workbook: Workbook): Promise<boolean>
 	/** The spreadsheet is a note of its own (embeds): "Copy embed link" links into it. */
 	ownNote?: boolean
 	/**
@@ -111,13 +115,13 @@ interface SheetSource {
 	 */
 	sheetRenamed?(from: string, to: string): void
 	/**
-	 * A block in a note: writes the spreadsheet as it is now (a cell's comment just added or taken away) and
+	 * A block in a note: writes the spreadsheet as it is now, made from `base` (a cell's comment just added or taken away), and
 	 * the thread's section edits into the note as ONE undo step, then is drawn anew editing, the thread's card
 	 * open (`comments/hosts/block-redraw.ts`). Absent for an embed, which saves its note as it goes.
 	 * @returns the note's text afterwards
 	 * @throws when the note can't be written; nothing is written then
 	 */
-	writeWithBlock?(spreadsheet: Spreadsheet, workbook: Workbook, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<string>
+	writeWithBlock?(spreadsheet: Spreadsheet, base: Spreadsheet, workbook: Workbook, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<string>
 }
 
 /** Room for the rows' scrollbar and borders under an embed's rows, in px. */
@@ -131,9 +135,12 @@ export class InlineSheet {
 	#session: SheetSession
 	#unmount: (() => void) | null = null
 	#editing = false
-	/** While editing: ends its saving as Obsidian quits (`saveOnQuit`). */
+	/** While editing, and after it as long as something isn't saved: ends its saving as Obsidian quits (`saveOnQuit`). */
 	#notOnQuit: (() => void) | null = null
-	#saving = false
+	/** The save that is under way. */
+	#running: Promise<void> | null = null
+	/** Closed: nothing of it is on the page any more. */
+	#gone = false
 	/** Counts saves started, so a reload can tell its read overlapped one. */
 	#saves = 0
 	/** The `key` of the spreadsheet's text last loaded (see `reload`). */
@@ -302,13 +309,15 @@ export class InlineSheet {
 		if (cells && change.anchor && writeWithBlock) {
 			this.#session.commitEdit(null)
 			this.#saveSoon.cancel()
+			// (What others made of it comes in with a save that is still under way.)
+			while (this.#running) await this.#running
 			this.#session.apply((spreadsheet) => cells(spreadsheet))
 			const spreadsheet = this.#session.spreadsheet
 			// (Saved by this write: the block is destroyed while it lands, and must not save again on its way out.)
 			this.#dirty = false
 			this.#saves++
 			try {
-				this.#noteText = await writeWithBlock(spreadsheet, this.#session.workbook, change.section, change.anchor)
+				this.#noteText = await writeWithBlock(spreadsheet, this.#base ?? spreadsheet, this.#session.workbook, change.section, change.anchor)
 			} catch (error) {
 				this.#dirty = true
 				throw error
@@ -321,6 +330,11 @@ export class InlineSheet {
 		this.#session.apply((spreadsheet) => cells(spreadsheet))
 		this.#saveSoon.cancel()
 		await this.#save(false)
+	}
+
+	/** Whether nothing made here is in hand any more, nor just being saved. */
+	get idle() {
+		return !this.#editing && !this.#dirty && !this.#running
 	}
 
 	get editing() {
@@ -361,7 +375,7 @@ export class InlineSheet {
 		const textChanged = loaded.noteText !== this.#noteText
 		this.#noteText = loaded.noteText
 		// A read that overlapped one of our saves may hold the spreadsheet from before it: values only then.
-		const settled = !this.#dirty && !this.#saving && saves === this.#saves
+		const settled = !this.#dirty && !this.#running && saves === this.#saves
 		const first = this.#base === null
 		if (first) {
 			const spreadsheet = loaded.spreadsheet()
@@ -397,7 +411,7 @@ export class InlineSheet {
 		}
 		const target = this.#target()
 		this.#editing = true
-		this.#notOnQuit = saveOnQuit(() => this.#saveNow())
+		this.#notOnQuit ??= saveOnQuit(() => this.#saveNow())
 		if (target.kind === 'cells') {
 			this.#session.showSheet(target.sheetId)
 			const range = target.range ? shownArea(target.range, this.#session.usedSize(target.sheetId)) : null
@@ -427,8 +441,10 @@ export class InlineSheet {
 	destroy() {
 		this.#session.commitEdit(null)
 		this.#stopEditing()
+		this.#gone = true
 		this.#saveSoon.cancel()
-		if (this.#dirty) void this.#save(true)
+		// (What it still has goes with it, `savedAsItGoes`. Asked for until then: Obsidian may quit while a save before it runs.)
+		void this.#save(true).finally(() => this.#askedNoMore())
 		this.#unmount?.()
 		this.#unmount = null
 		this.#detachComments?.()
@@ -482,10 +498,16 @@ export class InlineSheet {
 		this.plugin.app.keymap.popScope(this.#scope)
 	}
 
-	#stopEditing() {
-		this.#editing = false
+	/** Obsidian quitting asks this one for nothing from here on. */
+	#askedNoMore() {
 		this.#notOnQuit?.()
 		this.#notOnQuit = null
+	}
+
+	#stopEditing() {
+		this.#editing = false
+		// (Kept here unsaved, as another program holds the file, it is asked for still.)
+		if (!this.#dirty && !this.#running) this.#askedNoMore()
 		this.#popScope()
 		this.#showTarget()
 	}
@@ -531,14 +553,28 @@ export class InlineSheet {
 
 	#saveSoon = debounce(() => void this.#save(false), 1500, true)
 
+	/**
+	 * Saves what isn't saved yet, after a save that is still under way: that one may fail, and quitting waits for both.
+	 * @param final - this is going: the last save there is (`savedAsItGoes`)
+	 */
 	async #save(final: boolean) {
+		const waited = !!this.#running
+		while (this.#running) await this.#running
 		if (!this.#dirty) return
+		await (this.#running = this.#write(final, waited).finally(() => (this.#running = null)))
+	}
+
+	/**
+	 * @param late - it had to wait: a pane that is closing has saved its editor by now, so what goes into that is in no file
+	 */
+	async #write(final: boolean, late: boolean) {
 		this.#dirty = false
 		this.#saves++
-		this.#saving = true
+		// (The text loaded before isn't what is shown any more: read again, it is to be shown again, as where this is drawn for another block by then.)
+		this.#loadedKey = null
 		const spreadsheet = this.#session.spreadsheet
 		try {
-			const save = (leaving: boolean) => this.source.save(spreadsheet, this.#base ?? spreadsheet, this.#session.workbook, leaving)
+			const save = (leaving: boolean) => this.source.save(spreadsheet, this.#base ?? spreadsheet, this.#session.workbook, leaving && !late)
 			const saved = await (final ? savedAsItGoes(save) : save(false))
 			// Changes from elsewhere came in with the save: show them, unless more was typed meanwhile. Then the
 			// base stays what the session started from, so the next save merges them in again rather than
@@ -549,26 +585,23 @@ export class InlineSheet {
 		} catch (error) {
 			this.#dirty = true
 			console.error('[Oxidian] Could not save the spreadsheet', error)
-			if (final) this.#tellLost(spreadsheet)
-			else new Notice('Oxidian: the spreadsheet could not be saved. It is kept here; press Done to try again.')
-		} finally {
-			this.#saving = false
+			// (Not in the note any more, or not to be told from another: no later try can work.)
+			const never = error instanceof BlockGone
+			if (final || never) {
+				this.#dirty = false
+				// (As it is now: more may have been made while it was tried.)
+				tellWith(this.#session.spreadsheet, (copy) => notInNote(error, 'spreadsheet', this.source.name(), copy))
+				// (An embed goes on being edited: from what is in the note, or each save from here on would be refused and told again.)
+				if (this.source.ownNote && !this.#gone && error instanceof BlockTaken) this.#session.load((this.#base = error.stands as Spreadsheet), false)
+			} else if (!this.#gone) new Notice('Oxidian: the spreadsheet could not be saved. It is kept here; press Done to try again.')
 		}
-	}
-
-	/** It went without its latest changes: said, with its block to copy. */
-	#tellLost(spreadsheet: Spreadsheet) {
-		const copy = reported('Spreadsheet: what couldn’t be saved could not be written out to copy.', () => sheetBlock(spreadsheet))
-		sheetNotice(lostInNote('spreadsheet', this.source.name(), copy !== undefined), { copy })
 	}
 
 	async #moveToNote() {
 		if (!this.source.moveToNote) return
 		this.#session.commitEdit(null)
 		this.#saveSoon.cancel()
-		this.#dirty = false
-		this.#stopEditing()
-		await this.source.moveToNote(this.#session.spreadsheet, this.#session.workbook)
+		await this.#turnsInto('moved to a note of its own', (spreadsheet, base, workbook) => this.source.moveToNote!(spreadsheet, base, workbook))
 	}
 
 	/** "Turn into Markdown table" (blocks): asks first, since formulas are lost. */
@@ -577,9 +610,29 @@ export class InlineSheet {
 		const ok = await confirmChoice(this.plugin.app, turnIntoTableQuestion(marksOn()))
 		if (!ok) return
 		this.#session.commitEdit(null)
+		await this.#turnsInto('turned into a table', (spreadsheet, base, workbook) => this.source.toTable!(spreadsheet, base, workbook))
+	}
+
+	/**
+	 * Has `turn` put something else in the block's place, made of what is here now. Where it can't, what wasn't saved before is.
+	 * @param turn - returns whether it did
+	 */
+	async #turnsInto(what: string, turn: (spreadsheet: Spreadsheet, base: Spreadsheet, workbook: Workbook) => Promise<boolean>) {
+		// (What others made of it comes in with a save that is still under way.)
+		while (this.#running) await this.#running
+		const unsaved = this.#dirty
 		this.#dirty = false
 		this.#stopEditing()
-		await this.source.toTable(this.#session.spreadsheet, this.#session.workbook)
+		let done = false
+		try {
+			done = await turn(this.#session.spreadsheet, this.#base ?? this.#session.spreadsheet, this.#session.workbook)
+		} catch (error) {
+			console.error(`[Oxidian] The spreadsheet could not be ${what}`, error)
+			new Notice(`Oxidian: the spreadsheet couldn’t be ${what}, so it stays here.`)
+		}
+		if (done) return
+		this.#dirty ||= unsaved
+		await this.#save(false)
 	}
 
 	/** Moves a block to a spreadsheet note of its own (from the block's menu). */
@@ -680,14 +733,18 @@ export class SheetEmbed extends Component {
 				sheetRenamed: (from, to) => void followSheetRename(app, this.file, from, to, renameNotice),
 				// Merged with what's on disk now, so a change made elsewhere meanwhile (sync, another pane) stays.
 				save: async (spreadsheet, base, workbook) => {
-					let saved: Spreadsheet = spreadsheet
+					let [saved, clash] = [spreadsheet, false]
 					await app.vault.process(this.file, (text) => {
-						saved = mergeSheets(base, spreadsheet, readSheetNote(text).spreadsheet).spreadsheet
+						const theirs = readSheetNote(text).spreadsheet
+						const joined = joinedInNote(base, spreadsheet, theirs)
+						if (!joined) throw new BlockTaken('Rows, columns or cells of the spreadsheet were moved', theirs)
+						;({ value: saved, clash } = joined)
 						const same = serializeSheet(saved) === serializeSheet(spreadsheet)
 						if (same) saved = spreadsheet
 						const calculated = same ? workbook : new Workbook(saved, this.cells.resolver(path))
 						return (this.#written = writeSheetWithValues(text, saved, calculated))
 					})
+					if (clash) tellWith(spreadsheet, (copy) => otherStands('spreadsheet', this.file.basename, true, copy))
 					return saved
 				}
 			},
@@ -795,8 +852,7 @@ async function renderNoteSection(plugin: OxidianPlugin, el: HTMLElement, file: T
 /** An `oxidian-sheet` block in any note: drawn as the grid, edited in place, saved back into the note. */
 export class BlockSheet extends MarkdownRenderChild {
 	#inline: InlineSheet
-	#source: string
-	#note: BlockNote
+	#note: BlockNote<Spreadsheet>
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -808,9 +864,8 @@ export class BlockSheet extends MarkdownRenderChild {
 		private createNote: (nearPath: string, text: string) => Promise<TFile>
 	) {
 		super(el)
-		this.#source = source
 		const path = ctx.sourcePath
-		this.#note = new BlockNote(plugin.app, path, el)
+		this.#note = new BlockNote(plugin.app, sheetBlocks, source, ctx, el)
 		this.#inline = new InlineSheet(
 			plugin,
 			el.createDiv(),
@@ -819,27 +874,34 @@ export class BlockSheet extends MarkdownRenderChild {
 				name: () => this.#note.name,
 				saveWhileEditing: false,
 				load: async () => {
+					if (this.#inline.idle) await this.#note.settle()
 					const text = await this.#note.text()
-					const source = this.#source
+					const { source } = this.#note
 					const spreadsheet = () => parseSheet(source)
 					if (text === null) return { key: source, spreadsheet, noteText: sheetBlock(spreadsheet()) }
-					return { key: source, spreadsheet, noteText: text, blockFrom: this.#locate(text)?.from }
+					return { key: source, spreadsheet, noteText: text, blockFrom: this.#note.locate(text)?.from }
 				},
-				external: (noteText, blockFrom) => (this.#isNotesOwnSheet() ? cells.resolver(path) : cells.resolverAt(path, noteText, blockFrom ?? this.#sectionOffset(noteText) ?? 0)),
-				save: (spreadsheet, _base, workbook, final) => this.#write(spreadsheet, workbook, final),
+				external: (noteText, blockFrom) => this.#external(noteText, blockFrom),
+				save: async (spreadsheet, base, workbook, leaving) => {
+					const { value, clash } = await this.#note.save(spreadsheet, base, (text, block, value) => this.#put(text, block, value, value === spreadsheet ? workbook : null), leaving)
+					if (clash) this.#tellClash(spreadsheet)
+					return value
+				},
 				canEdit: async () => {
+					if (this.#inline.idle && (await this.#note.settle())) await this.#inline.reload()
 					const text = await this.#note.text()
-					if (text !== null && this.#locate(text)) return null
+					if (text !== null && this.#note.locate(text)) return null
+					if (text !== null && this.#note.changedIn(text)) return 'this spreadsheet was just changed elsewhere. Try again in a moment, or close the note and open it again.'
 					return 'this spreadsheet is inside a callout, quote or list, so it can’t be saved back here. Move it out of there (or into a spreadsheet note) to edit it.'
 				},
-				moveToNote: (spreadsheet, workbook) => this.#moveToNote(spreadsheet, workbook),
-				toTable: (spreadsheet, workbook) => this.#toTable(spreadsheet, workbook),
+				moveToNote: (spreadsheet, base, workbook) => this.#moveToNote(spreadsheet, base, workbook),
+				toTable: (spreadsheet, base, workbook) => this.#toTable(spreadsheet, base, workbook),
 				// A spreadsheet note's own sheet, edited from its Markdown: other notes name its tabs.
 				sheetRenamed: (from, to) => {
 					const { file } = this.#note
 					if (file && this.#isNotesOwnSheet()) void followSheetRename(plugin.app, file, from, to, renameNotice)
 				},
-				writeWithBlock: (spreadsheet, workbook, section, anchor) => this.#writeWithBlock(spreadsheet, workbook, section, anchor)
+				writeWithBlock: (spreadsheet, base, workbook, section, anchor) => this.#writeWithBlock(spreadsheet, base, workbook, section, anchor)
 			},
 			{
 				menu: (menu) => {
@@ -883,40 +945,38 @@ export class BlockSheet extends MarkdownRenderChild {
 		return isNotesOwnSheet(info.text, lineOffset(info.text, info.lineStart), true)
 	}
 
-	/** Where Obsidian says this block's section starts, as an offset into `text`. */
-	#sectionOffset(text: string): number | undefined {
-		const info = this.ctx.getSectionInfo(this.containerEl)
-		return info ? lineOffset(text, info.lineStart) : undefined
+	/** Where its formulas read `$names` and `{{…}}`, for the block at `blockFrom` in `noteText`. */
+	#external(noteText: string, blockFrom: number | undefined): ExternalResolver {
+		const path = this.ctx.sourcePath
+		return this.#isNotesOwnSheet() ? this.cells.resolver(path) : this.cells.resolverAt(path, noteText, blockFrom ?? this.#note.sectionOffset(noteText) ?? 0)
 	}
 
-	#locate(text: string) {
-		return locateSheetBlock(text, this.#source, this.#sectionOffset(text))
-	}
-
-	/** The note's text with this block holding `spreadsheet`, or null when the block isn't found (or isn't closed). */
-	#rewritten(text: string, spreadsheet: Spreadsheet, workbook: Workbook, ownSheet: boolean): string | null {
-		const block = this.#locate(text)
-		if (!block) return null
-		const blocks = findSheetBlocks(text)
-		const fenced = blocks.find((b) => b.from === block.from)
-		if (!fenced?.closed) return null
+	/**
+	 * The note's text with `block` holding `spreadsheet`.
+	 * @param workbook - its values, where they are worked out already
+	 */
+	#put(text: string, block: FoundBlock, spreadsheet: Spreadsheet, workbook: Workbook | null): string {
 		// A spreadsheet note's own sheet (shown as Markdown): its values section is kept in step too.
-		if (ownSheet && blocks[0] === fenced) return writeSheetWithValues(text, spreadsheet, workbook)
+		if (this.#isNotesOwnSheet() && findSheetBlocks(text)[0].from === block.from) return writeSheetWithValues(text, spreadsheet, workbook ?? new Workbook(spreadsheet, this.cells.resolver(this.ctx.sourcePath)))
 		return text.slice(0, block.from) + sheetBlock(spreadsheet) + text.slice(block.to)
 	}
 
-	async #write(spreadsheet: Spreadsheet, workbook: Workbook, final: boolean) {
-		const ownSheet = this.#isNotesOwnSheet()
-		const ok = await this.#note.change((text) => this.#rewritten(text, spreadsheet, workbook, ownSheet), final)
-		if (!ok) throw new BlockGone('The spreadsheet block was not found in the note any more')
-		this.#source = blockSource(spreadsheet)
+	/** Tells that where others changed the same thing as here, theirs is in the note. */
+	#tellClash(spreadsheet: Spreadsheet) {
+		tellWith(spreadsheet, (copy) => otherStands('spreadsheet', this.#note.name, true, copy))
+	}
+
+	/** `BlockNote.joined`, with the values: `workbook`'s, unless others changed something. */
+	async #joined(spreadsheet: Spreadsheet, base: Spreadsheet, workbook: Workbook) {
+		const joined = await this.#note.joined(spreadsheet, base)
+		return { ...joined, values: joined.value === spreadsheet ? workbook : new Workbook(joined.value, this.#external(joined.text, joined.from)) }
 	}
 
 	/** A new or deleted thread: the block (its cell) and the thread's lines, one undo step of the note. */
-	async #writeWithBlock(spreadsheet: Spreadsheet, workbook: Workbook, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<string> {
+	async #writeWithBlock(spreadsheet: Spreadsheet, base: Spreadsheet, workbook: Workbook, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<string> {
 		const path = this.ctx.sourcePath
-		const source = blockSource(spreadsheet)
-		const ownSheet = this.#isNotesOwnSheet()
+		const { value, values, clash, place } = await this.#joined(spreadsheet, base, workbook)
+		const source = blockSource(value)
 		// (Left before writing: Live Preview draws the block anew while the write lands.)
 		expectRedraw(path, source, { thread: anchor.kind === 'add' ? anchor.thread : null })
 		let written: string
@@ -924,50 +984,395 @@ export class BlockSheet extends MarkdownRenderChild {
 			written = await writeNoteComments(this.plugin, path, section, {
 				kind: anchor.kind,
 				edits: (text) => {
-					const next = this.#rewritten(text, spreadsheet, workbook, ownSheet)
-					return next === null ? null : [changedRange(text, next)]
+					const block = place(text)
+					return block && [changedRange(text, this.#put(text, block, value, values))]
 				}
 			})
 		} catch (error) {
 			forgetRedraw(path, source)
 			throw error
 		}
-		this.#source = source
+		this.#note.wrote(source)
+		if (clash) this.#tellClash(spreadsheet)
 		return written
 	}
 
-	async #moveToNote(spreadsheet: Spreadsheet, workbook: Workbook) {
-		const file = await this.createNote(this.ctx.sourcePath, writeSheetWithValues(newSheetNote(), spreadsheet, workbook))
+	/** Moves the spreadsheet into a note of its own, with what others made of it meanwhile. Returns whether it is gone from this one. */
+	async #moveToNote(spreadsheet: Spreadsheet, base: Spreadsheet, workbook: Workbook): Promise<boolean> {
+		const { value, values, clash, place } = await this.#joined(spreadsheet, base, workbook)
+		const file = await this.createNote(this.ctx.sourcePath, writeSheetWithValues(newSheetNote(), value, values))
 		// The embed only shows as a spreadsheet once Obsidian has read the new note's properties.
 		await waitForMetadata(this.plugin.app, file)
 		const link = this.plugin.app.fileManager.generateMarkdownLink(file, this.ctx.sourcePath)
 		const ok = await this.#note.change((text) => {
-			const block = this.#locate(text)
+			const block = place(text)
 			return block && text.slice(0, block.from) + `!${link}` + text.slice(block.to)
 		})
 		if (!ok) new Notice(`Oxidian: created ${file.basename}, but the block couldn't be replaced in this note.`)
+		else if (clash) this.#tellClash(spreadsheet)
+		return ok
 	}
 
-	async #toTable(spreadsheet: Spreadsheet, workbook: Workbook) {
+	async #toTable(spreadsheet: Spreadsheet, base: Spreadsheet, workbook: Workbook): Promise<boolean> {
+		const { value, values, clash, place } = await this.#joined(spreadsheet, base, workbook)
 		// (A cell still waiting would be `#N/A` in the table for good: `turnBlockIntoTable`.)
-		if (workbook.waiting) {
+		if (values.waiting) {
 			new Notice(answersStillWorking)
-			return
+			return false
 		}
 		// The looks go as marks, their rules into the note's formatting section, in the same write. An
 		// unclosed block is left alone, as #write leaves it: where it ends isn't known.
 		const ok = await this.#note.change((text) => {
-			const block = this.#locate(text)
-			if (!block?.closed) return null
-			return applyEdits(text, styledTableEdits(text, block.from, block.to, (markersFor) => blockAsMarkdown(spreadsheet, workbook, markersFor), marksOn()))
+			const block = place(text)
+			return block && applyEdits(text, styledTableEdits(text, block.from, block.to, (markersFor) => blockAsMarkdown(value, values, markersFor), marksOn()))
 		})
 		if (!ok) new Notice('Oxidian: the spreadsheet block was not found in the note any more.')
+		else if (clash) this.#tellClash(spreadsheet)
+		return ok
 	}
+}
+
+/**
+ * Tells what became of `spreadsheet`, with its block to copy.
+ * @param say - the sentence, told whether there is anything to copy
+ */
+function tellWith(spreadsheet: Spreadsheet, say: (copy: boolean) => string) {
+	const copy = reported('Spreadsheet: what couldn’t be saved could not be written out to copy.', () => sheetBlock(spreadsheet))
+	sheetNotice(say(copy !== undefined), { copy })
 }
 
 /** A block's text between its fences, as the code block processor passes it. */
 function blockSource(spreadsheet: Spreadsheet): string {
 	return sheetBlock(spreadsheet).split('\n').slice(1, -1).join('\n')
+}
+
+/** A reference to a cell in a formula, or a tab's name, which may look like one. */
+const cellOrTab = /'(?:[^']|'')*'!|\$?[A-Z]{1,3}\$?\d+/gi
+
+/** The same, but for the cells it reads in a tab it names, as those stay what they are when its own rows move. */
+const ownCellOrTab = new RegExp(`(?:'(?:[^']|'')*')?!\\$?[A-Z]{1,3}\\$?\\d+(?::\\$?[A-Z]{1,3}\\$?\\d+)?|${cellOrTab.source}`, 'gi')
+
+/**
+ * A formula with `#` for each cell it reads, which move with it, and those cells.
+ * @param own - leave those in a tab it names as they are
+ */
+function readCells(formula: string, own = false): { shape: string; reads: string[] } {
+	const reads: string[] = []
+	const shape = formula.replace(own ? ownCellOrTab : cellOrTab, (text) => (text.includes('!') ? text : (reads.push(text.replace(/\$/g, '')), '#')))
+	return { shape, reads }
+}
+
+/**
+ * Whether rows or columns were put in, taken out or sorted between `before` and `after`, or cells moved, as far as the two
+ * tell: more of the lines `before` had are still there than stand where they stood, or something that is there once, elsewhere;
+ * or a line is empty now, and a formula reads that much less.
+ * → NOTE: two edits that look like that count too, such as two cells swapped by typing: rather not joined than joined wrong.
+ * → NOTE: of several lines that read the same, some taken out read as if the last of them were cleared. That is joined: each
+ *   value still stands beside its own. Only a formula that got shorter with them would leave out what is typed in those now.
+ */
+function cellsMoved(before: Spreadsheet, after: Spreadsheet): boolean {
+	/** What each row, each column, and each text that stands once is and where, a formula's references left out: they move with it. */
+	const read = ({ cells }: Spreadsheet, own: boolean) => {
+		const [rows, cols, once] = [new Map<string, string>(), new Map<string, string>(), new Map<string, string | null>()]
+		for (const { sheet, cell, input } of [...cells].sort((a, b) => (a.sheet + a.cell < b.sheet + b.cell ? -1 : 1))) {
+			const at = input ? parseCell(cell) : null
+			if (!at) continue
+			const text = input!.startsWith('=') ? readCells(input!, own).shape : input!
+			rows.set(`${sheet} ${at.row}`, `${rows.get(`${sheet} ${at.row}`) ?? sheet}\n${at.col} ${text}`)
+			cols.set(`${sheet} ${at.col}`, `${cols.get(`${sheet} ${at.col}`) ?? sheet}\n${at.row} ${text}`)
+			once.set(text, once.has(text) ? null : `${sheet} ${cell}`)
+		}
+		return { rows, cols, once }
+	}
+	// (A tab that is gone took its lines along, and moved none.)
+	const tabs = new Set(after.sheets.map(({ sheet }) => sheet))
+	const there = { ...before, cells: before.cells.filter(({ sheet }) => tabs.has(sheet)) }
+
+	const lines = (old: Map<string, string>, now: Map<string, string>) => {
+		const left = new Map<string, number>()
+		for (const line of now.values()) left.set(line, (left.get(line) ?? 0) + 1)
+		let [inPlace, anywhere] = [0, 0]
+		for (const [at, line] of old) {
+			if (now.get(at) === line) inPlace++
+			const more = left.get(line) ?? 0
+			if (more > 0) anywhere++
+			left.set(line, more - 1)
+		}
+		return anywhere > inPlace
+	}
+	const shorter = () => {
+		const formulas = new Map(after.cells.map(({ sheet, cell, input }) => [`${sheet} ${cell}`, input]))
+		return before.cells.some(({ sheet, cell, input }) => {
+			const now = formulas.get(`${sheet} ${cell}`)
+			if (!input?.startsWith('=') || !now || now === input) return false
+			const [old, next] = [readCells(input), readCells(now)]
+			const [from, to] = [old, next].map(({ reads }) => reads.map((one) => parseCell(one)))
+			return old.shape === next.shape && from.every((one, n) => !!one && !!to[n] && to[n].row <= one.row && to[n].col <= one.col)
+		})
+	}
+	const moved = (own: boolean) => {
+		const [was, is] = [read(there, own), read(after, own)]
+		// (One gone, and not fewer of them: somebody may have written a line below as well.)
+		const gone = (old: Map<string, string>, now: Map<string, string>) => [...old.keys()].some((at) => !now.has(at))
+		return lines(was.rows, is.rows) || lines(was.cols, is.cols) || [...was.once].some(([text, at]) => at !== null && !!is.once.get(text) && is.once.get(text) !== at) || ((gone(was.rows, is.rows) || gone(was.cols, is.cols)) && shorter())
+	}
+	// (Rows that read `=People!A2`, `=People!A3` and so on are all the same with those left out; and another tab's rows may have moved as well.)
+	return moved(false) || ([before, after].some(({ cells }) => cells.some(({ input }) => input?.startsWith('=') && input.includes('!'))) && moved(true))
+}
+
+/** What is no reference in a formula, whatever it looks like: a text, and a note's value. */
+const noCells = /"(?:[^"]|"")*"|\{\{[^}]*\}\}/g
+
+/** Cells in a row, whole rows or whole columns, as a formula or a name reads them, with the tab they are in. */
+const someCells = /(?:('(?:[^']|'')*'|[^\s'"!(),;:=+*/^&<>-]+)!)?(\$?[A-Z]{1,3}\$?\d+:\$?[A-Z]{1,3}\$?\d+|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d+:\$?\d+)/gi
+
+/**
+ * Whether a formula or a name reads fewer cells in `after` than in `before`, and one it doesn't read any more was typed in by
+ * somebody else, in `typed`: of rows that read the same, he took one out, and what she typed in the last isn't in the sum.
+ * → NOTE: one that he makes shorter at its end by hand looks the same, and counts too. One that he points elsewhere, or that
+ *   begins later, doesn't: rows taken out never move its beginning down.
+ */
+function leftOut(before: Spreadsheet, after: Spreadsheet, typed: Spreadsheet): boolean {
+	const inputs = ({ cells }: Spreadsheet) => new Map(cells.map(({ sheet, cell, input }) => [`${sheet} ${cell}`, input]))
+	const [was, now] = [inputs(before), inputs(after)]
+	const made = typed.cells.flatMap(({ sheet, cell, input }) => (input && input !== was.get(`${sheet} ${cell}`) ? [{ sheet, at: parseCell(cell) }] : []))
+	if (!made.length) return false
+
+	/** Whether `text`, on the tab `on`, reads one of those in its nth cells, and `next` doesn't. */
+	const misses = (on: string, text: string, next: string) => {
+		const said = [text, next].map((one) => one.replace(noCells, '""'))
+		const [old, fresh] = said.map((one) => [...one.matchAll(someCells)].map(([, tab, range]) => ({ tab, range: parseRange(range) })))
+		const shapes = said.map((one) => one.replace(someCells, (_, tab) => `${tab ?? ''}#`).replace(cellOrTab, (one) => (one.endsWith('!') ? one : '#')))
+		if (shapes[0] !== shapes[1]) return false
+		const reads = (range: CellRange, at: { row: number; col: number } | null) => !!at && at.row >= range.start.row && at.row <= range.end.row && at.col >= range.start.col && at.col <= range.end.col
+		const size = ({ start, end }: CellRange) => (end.row - start.row + 1) * (end.col - start.col + 1)
+		const shorter = (from: CellRange, to: CellRange) => size(to) < size(from) && to.start.row <= from.start.row && to.start.col <= from.start.col
+		return old.some(({ tab, range }, n) => {
+			const to = fresh[n].range
+			if (!range || !to || !shorter(range, to)) return false
+			const name = tab?.replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase()
+			const sheet = name === undefined ? on : before.sheets.find((one) => one.name.toLowerCase() === name)?.sheet
+			return made.some((one) => one.sheet === sheet && reads(range, one.at) && !reads(to, one.at))
+		})
+	}
+	const names = new Map(after.names.map(({ name, range }) => [name, range]))
+	return (
+		before.cells.some(({ sheet, cell, input }) => {
+			const next = now.get(`${sheet} ${cell}`)
+			return !!input?.startsWith('=') && !!next && next !== input && misses(sheet, input, next)
+		}) || before.names.some(({ name, range }) => range !== (names.get(name) ?? range) && misses('', range, names.get(name)!))
+	)
+}
+
+/** What a tab is called while two versions are joined, whatever its name is in each: a formula names the tab it means then. */
+const byId = (sheet: string) => `⟦${sheet}⟧`
+
+/** `spreadsheet` with some tabs named anew, those not there any more too, and what reads them: by id, the name each has and gets. */
+function withTabNames(spreadsheet: Spreadsheet, names: ReadonlyMap<string, readonly [from: string, to: string]>): Spreadsheet {
+	if (!names.size) return spreadsheet
+	const all = [...names.values()].map(([from, to]) => ({ from, to, written: from.replace(/'/g, "''").toLowerCase() }))
+	const rename = (formula: string) => all.reduce((now, { from, to, written }) => (now.toLowerCase().includes(written) ? renameSheet(now, from, to) : now), formula)
+	return {
+		...spreadsheet,
+		sheets: spreadsheet.sheets.map((one) => (names.has(one.sheet) ? { ...one, name: names.get(one.sheet)![1] } : one)),
+		cells: spreadsheet.cells.map((cell) => (cell.input?.includes('=') ? { ...cell, input: rename(cell.input) } : cell)),
+		names: spreadsheet.names.map((named) => ({ ...named, range: rewriteRangeText(named.range, rename) ?? named.range })),
+		charts: spreadsheet.charts.map((chart) => withRewrittenRanges(chart, rename))
+	}
+}
+
+const hasTab = ({ sheets }: Spreadsheet, id: string) => sheets.some(({ sheet }) => sheet === id)
+const nameOf = ({ sheets }: Spreadsheet, id: string) => sheets.find(({ sheet }) => sheet === id)?.name
+
+/** `spreadsheet` without these tabs, be they all it has. */
+function withoutTabs(spreadsheet: Spreadsheet, tabs: readonly string[]): Spreadsheet {
+	const spare = { sheet: '', name: byId(''), order: Infinity }
+	const left = tabs.filter((tab) => hasTab(spreadsheet, tab)).reduce(deleteSheet, { ...spreadsheet, sheets: [...spreadsheet.sheets, spare] })
+	return { ...left, sheets: left.sheets.filter((one) => one !== spare) }
+}
+
+/** `ours` with the tabs `back`, of those deleted here (`gone`), as `base` has them, and what read them reading them again. */
+function withTabsBack(ours: Spreadsheet, base: Spreadsheet, gone: readonly string[], back: readonly string[]): Spreadsheet {
+	if (!back.length) return ours
+	const [without, before] = [withoutTabs(base, gone), withoutTabs(base, gone.filter((tab) => !back.includes(tab)))]
+	const on = <T extends { sheet: string }>(all: readonly T[]) => all.filter(({ sheet }) => back.includes(sheet))
+	/** `all`, where `text` is what the deleting made of it, with the text it had. */
+	const undone = <T extends object>(all: readonly T[], of: (one: Spreadsheet) => readonly T[], key: (one: T) => string, text: keyof T) => {
+		const [now, was] = [without, before].map((one) => new Map(of(one).map((record) => [key(record), record[text]])))
+		return all.map((record) => (was.get(key(record)) !== undefined && now.get(key(record)) === record[text] ? { ...record, [text]: was.get(key(record)) } : record))
+	}
+	return {
+		...ours,
+		sheets: [...ours.sheets, ...on(before.sheets)],
+		cells: [...undone(ours.cells, ({ cells }) => cells, ({ sheet, cell }) => `${sheet} ${cell}`, 'input'), ...on(before.cells)],
+		names: undone(ours.names, ({ names }) => names, ({ name }) => name.toLowerCase(), 'range'),
+		charts: [...ours.charts, ...on(before.charts)]
+	}
+}
+
+/**
+ * `one` with a bare record for each cell it cleared of which `other` changed only the look: a cell that is gone as a whole on one
+ * side and changed on the other would come back with its text, and all of its look.
+ */
+function withClearedCells(one: Spreadsheet, base: Spreadsheet, other: Spreadsheet): Spreadsheet {
+	const key = ({ sheet, cell }: { sheet: string; cell: string }) => `${sheet} ${cell}`
+	const [here, there] = [one, other].map(({ cells }) => new Map(cells.map((cell) => [key(cell), cell])))
+	const cleared = base.cells.filter((cell) => {
+		const left = there.get(key(cell))
+		return !here.has(key(cell)) && left && left.input === cell.input && !same(left, cell)
+	})
+	return cleared.length ? { ...one, cells: [...one.cells, ...cleared.map(({ sheet, cell }) => ({ sheet, cell }))] } : one
+}
+
+/**
+ * `ours` without the charts and named ranges that they took out, changed here or not; and with a filter that was taken off here
+ * while they changed it: theirs stands.
+ */
+function withTheirsStanding(ours: Spreadsheet, base: Spreadsheet, theirs: Spreadsheet): Spreadsheet {
+	const takenOut = <T>(of: (one: Spreadsheet) => readonly T[], key: (one: T) => string) => {
+		const there = new Set(of(theirs).map(key))
+		return new Set(of(base).map(key).filter((one) => !there.has(one)))
+	}
+	const [charts, names] = [takenOut(({ charts }) => charts, ({ chart }) => chart), takenOut(({ names }) => names, ({ name }) => name.toLowerCase())]
+	return {
+		...ours,
+		charts: ours.charts.filter(({ chart }) => !charts.has(chart)),
+		names: ours.names.filter(({ name }) => !names.has(name.toLowerCase())),
+		sheets: ours.sheets.map((sheet) => {
+			const [before, there] = [base, theirs].map(({ sheets }) => sheets.find((one) => one.sheet === sheet.sheet)?.filter)
+			return before && there && !sheet.filter && !same(before, there) ? { ...sheet, filter: before } : sheet
+		})
+	}
+}
+
+/** Lists of a tab or its filter in which each entry stands for itself. */
+const entries = new Set(['merges', 'hiddenRows', 'hiddenCols', 'hidden'])
+
+/** Each single thing that `spreadsheet` holds, by where it is; but for its tabs' names and order. */
+function thingsIn({ header, sheets, cells, names, charts }: Spreadsheet): Map<string, unknown> {
+	const things = new Map<string, unknown>()
+	const add = (at: string, value: unknown, key = '') => {
+		if (Array.isArray(value) && key === 'comments') for (const one of value) add(`${at} ${one.thread}`, one)
+		else if (Array.isArray(value) && entries.has(key)) for (const one of value) things.set(`${at} ${one}`, true)
+		else if (typeof value === 'object' && value !== null && !Array.isArray(value)) for (const [one, inner] of Object.entries(value)) add(`${at} ${one}`, inner, one)
+		else if (value !== undefined && value !== '') things.set(at, value)
+	}
+	add('header', header)
+	for (const { name: _, order: __, ...sheet } of sheets) add(`tab ${sheet.sheet}`, sheet)
+	for (const { sheet, cell, ...typed } of cells) add(`cell ${sheet} ${cell}`, typed)
+	for (const { name, ...named } of names) add(`name ${name.toLowerCase()}`, named)
+	for (const chart of charts) add(`chart ${chart.chart}`, chart)
+	return things
+}
+
+/** Whether something that was changed here, from `base` to `ours`, isn't so in `value`. */
+function lacks(value: Spreadsheet, base: Spreadsheet, ours: Spreadsheet): boolean {
+	const [was, mine, is] = [base, ours, value].map(thingsIn)
+	const differ = (one: unknown, other: unknown) => one !== other && !same(one, other)
+	for (const at of new Set([...was.keys(), ...mine.keys()])) if (differ(was.get(at), mine.get(at)) && differ(mine.get(at), is.get(at))) return true
+	const [before, here, now] = [base, ours, value].map((one) => new Map(sortedSheets(one).map(({ sheet }, n) => [sheet, n])))
+	const tabs = [...before.keys()].filter((tab) => here.has(tab) && now.has(tab))
+	const first = (places: Map<string, number>, one: string, other: string) => places.get(one)! < places.get(other)!
+	return tabs.some((one) => tabs.some((other) => first(here, one, other) !== first(before, one, other) && first(here, one, other) !== first(now, one, other)))
+}
+
+/**
+ * What the tabs of what was joined are called, by id: as each side named them. Where both gave one tab a name, or gave two tabs the
+ * same, theirs has it: one renamed here has the name it had again (`clash`), one that is new here a name near hers.
+ * @param taken - the names that other tabs have, in small letters; those given here are added
+ */
+function settledNames(tabs: readonly string[], taken: Set<string>, base: Spreadsheet, ours: Spreadsheet, theirs: Spreadsheet): { names: Map<string, string>; clash: boolean } {
+	const names = new Map<string, string>()
+	const give = (tab: string, name: string) => {
+		names.set(tab, nearName(name, taken))
+		taken.add(names.get(tab)!.toLowerCase())
+	}
+	const named = tabs.map((tab) => ({ tab, was: nameOf(base, tab), here: nameOf(ours, tab), there: nameOf(theirs, tab) }))
+	const renamedHere = named.filter(({ was, here }) => was !== undefined && here !== undefined && here !== was)
+	let clash = renamedHere.some(({ was, here, there }) => there !== was && there !== here)
+	let own = renamedHere.filter(({ was, there }) => there === was)
+	for (const { tab, there } of named) if (there !== undefined && !own.some((one) => one.tab === tab)) give(tab, there)
+	// (One that has its old name again may take that from another one renamed here.)
+	for (let next; (next = own.find(({ here }) => taken.has(here!.toLowerCase()))); own = own.filter((one) => one !== next)) {
+		give(next.tab, next.was!)
+		clash = true
+	}
+	for (const { tab, here } of [...own, ...named.filter(({ tab }) => !names.has(tab) && !own.some((one) => one.tab === tab))]) give(tab, here!)
+	return { names, clash }
+}
+
+/** `name`, or where it is taken one near it: `Budget (2)`. */
+function nearName(name: string, taken: ReadonlySet<string>): string {
+	let near = name
+	for (let n = 2; taken.has(near.toLowerCase()); n++) near = `${name} (${n})`
+	return near
+}
+
+/**
+ * What was typed here (`here`) and elsewhere (`there`), both from `begun`, in one spreadsheet, cell by cell. Where both changed the
+ * same thing, theirs stands, and `clash` says that something of hers isn't there: a tab that they deleted stays so whatever was
+ * changed on it here, and one deleted here that they changed is there as they have it. Tabs are told by their ids all along, and
+ * have their names again at the end: a formula reads the tab that was meant as it was typed.
+ * @returns null where the two can't be joined by the cells' addresses: with rows or columns moved on either side, a value would
+ *   stand beside another record
+ */
+export function joinedInNote(begun: Spreadsheet, here: Spreadsheet, there: Spreadsheet): { value: Spreadsheet; clash: boolean } | null {
+	const all = [begun, here, there]
+	// (Only those whose name isn't the same in all three: nobody else can have that.)
+	const tabs = [...new Set(all.flatMap(({ sheets }) => sheets.map(({ sheet }) => sheet)))].filter((tab) => new Set(all.map((one) => nameOf(one, tab))).size > 1)
+	const [base, ours, theirs] = all.map((one) => {
+		// (A chart still names a tab that is deleted.)
+		const names = tabs.flatMap((tab) => {
+			const name = nameOf(one, tab) ?? nameOf(begun, tab)
+			return name !== undefined && (hasTab(one, tab) || !one.sheets.some((other) => other.name.toLowerCase() === name.toLowerCase())) ? [[tab, [name, byId(tab)]] as const] : []
+		})
+		return withTabNames(one, new Map(names))
+	})
+	if (serializeSheet(begun) !== serializeSheet(there) && (cellsMoved(base, theirs) || cellsMoved(base, ours) || leftOut(base, theirs, ours) || leftOut(base, ours, theirs))) return null
+
+	const [goneHere, goneThere] = [ours, theirs].map((one) => base.sheets.map(({ sheet }) => sheet).filter((tab) => !hasTab(one, tab)))
+	/** Whether what was made of `one`, since the tabs that the other side left were as in `base`, is on this tab or reads it. */
+	const needs = (one: Spreadsheet, was: Spreadsheet, tab: string) => lacks(withTabNames(withoutTabs(one, [tab]), new Map([[tab, [byId(tab), '']]])), was, one)
+	const asBefore = withoutTabs(base, goneThere)
+	const noneLeft = [...ours.sheets, ...theirs.sheets].every(({ sheet }) => goneHere.includes(sheet) || goneThere.includes(sheet))
+	const back = goneHere.filter((tab) => hasTab(theirs, tab) && (noneLeft || nameOf(there, tab) !== nameOf(begun, tab) || needs(theirs, asBefore, tab)))
+	const gone = [...new Set([...goneThere, ...goneHere.filter((tab) => !back.includes(tab))])]
+
+	const [before, others] = [base, theirs].map((one) => withoutTabs(one, gone))
+	const mine = withTheirsStanding(withoutTabs(withTabsBack(ours, base, goneHere, back), gone), before, others)
+	const joined = mergeSheets(before, withClearedCells(others, before, mine), withClearedCells(mine, before, others)).spreadsheet
+	const value = { ...joined, cells: joined.cells.filter(hasContent) }
+
+	const taken = new Set(value.sheets.map(({ name }) => name.toLowerCase()))
+	const settled = settledNames(tabs.filter((tab) => hasTab(value, tab)), taken, begun, here, there)
+	// (What still names a tab that is gone, a chart, isn't to read another one that has its name now.)
+	const goneNames = tabs.filter((tab) => !hasTab(value, tab)).map((tab) => [tab, [byId(tab), nearName(nameOf(begun, tab) ?? tab, taken)]] as const)
+	const named = withTabNames(value, new Map(goneNames))
+	const renamedInVain = goneThere.some((tab) => hasTab(here, tab) && nameOf(here, tab) !== nameOf(begun, tab))
+	return {
+		value: withTabNames(named, new Map([...settled.names].map(([tab, name]) => [tab, [byId(tab), name]]))),
+		clash: settled.clash || back.length > 0 || renamedInVain || lacks(named, withoutTabs(base, goneHere), ours)
+	}
+}
+
+/**
+ * `oxidian-sheet` blocks. One changed by others still has most of its cells as they were, or something of them where rows and
+ * columns moved them, unless there was next to nothing in it or they took all out.
+ */
+const sheetBlocks: BlockKind<Spreadsheet> = {
+	find: findSheetBlocks,
+	locate: locateSheetBlock,
+	read: parseSheet,
+	write: blockSource,
+	merge: joinedInNote,
+	kin(base, theirs) {
+		const cells = new Set(theirs.cells.map(({ sheet, cell, input }) => `${sheet} ${cell} ${input}`))
+		const kept = base.cells.filter(({ sheet, cell, input }) => cells.has(`${sheet} ${cell} ${input}`))
+		if (!base.cells.length || !theirs.cells.length) return 'maybe'
+		if (kept.length * 2 >= base.cells.length) return 'surely'
+		const inputs = new Set(theirs.cells.map(({ input }) => input))
+		return base.cells.some(({ input }) => input !== undefined && inputs.has(input)) ? 'maybe' : 'no'
+	}
 }
 
 /**

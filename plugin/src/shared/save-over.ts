@@ -53,6 +53,9 @@ export interface Saving {
 	data?: string | null
 }
 
+/** What `view` last saved or loaded, or null where it has nothing. */
+export const lastSavedOf = (view: object): string | null => (view as Saving).lastSavedData ?? null
+
 /**
  * A view's file, and how it's read where another program saved it.
  * → KEY: a note is read at once, also while a program has just emptied it to fill it again (`JustWritten` puts all of it back). The tab may be closed or put
@@ -164,7 +167,8 @@ export async function saveOver(view: Saver, { path, adapter, replaces, read }: P
  * @description A spreadsheet's or a drawing's own save (`TextFileView.writeData`, which `save` calls in Obsidian 1.16.2): `saveOver`, and else as Obsidian
  *   does. What the file then holds, as far as the view knows, is its `lastSavedData`.
  * @param takeIn - has the view take in what its file holds now
- * @param saving - told of each text that is about to be saved
+ * @param saving - told of each text that is about to be saved, and with null that it wasn't
+ * @param saved - told of what the file held, and holds now
  */
 export async function saveViewFile(
 	view: TextFileView,
@@ -173,7 +177,8 @@ export async function saveViewFile(
 	text: string,
 	before: string | null,
 	takeIn: () => Promise<void>,
-	saving?: (text: string) => void
+	saving?: (text: string | null) => void,
+	saved?: (before: string | null, text: string) => void
 ): Promise<void> {
 	const [own, { path }] = [view as unknown as Saving, file]
 	const knows = (text: string) => void (own.lastSavedData = text)
@@ -186,11 +191,17 @@ export async function saveViewFile(
 				knows(text)
 				saving?.(text)
 			},
-			held: knows,
+			held: (text) => {
+				knows(text)
+				saving?.(null)
+			},
 			takeIn,
 			text: () => view.getViewData(),
 			later: () => view.requestSave(),
-			saved: (before, text) => files.saved(path, before, text)
+			saved: (before, text) => {
+				files.saved(path, before, text)
+				saved?.(before, text)
+			}
 		}
 		const { adapter } = view.app.vault
 		left = await saveOver(saver, { path, adapter, replaces: files.replaces, read: () => readFilled(() => adapter.read(path), before) }, text, before)
@@ -198,6 +209,8 @@ export async function saveViewFile(
 	if (!left) return
 	await (TextFileView.prototype as unknown as Saving).writeData?.call(view, file, left.text, left.before)
 	if (left.before !== null) files?.saved(path, left.before, left.text)
+	// (Over whatever was there.)
+	saved?.(null, left.text)
 }
 
 /**

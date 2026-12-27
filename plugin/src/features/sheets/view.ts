@@ -62,7 +62,9 @@ import { kindAndPlace } from '@oxidian/protocol'
 import { plainBreaks } from '@oxidian/content'
 import { copyOffer, NotSaved } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
-import { mergeAround, noteFilesOf, readFilled, saveViewFile } from '../../shared/save-over'
+import { saveOnQuit } from '../../shared/quit-saves'
+import { boundHere, changedFrom, endSaving, letGoHere, missedHere, newerHere, savingHere, tookHere, turnsOf } from '../../shared/disk-seen'
+import { lastSavedOf, mergeAround, noteFilesOf, readFilled, saveViewFile } from '../../shared/save-over'
 import { renameNotice } from '../drawings/rename-notice'
 import { renderCellMarkdown } from './cell-markdown'
 import { resolveEmbedTarget } from './embed-target'
@@ -171,42 +173,6 @@ function lostCells(conflicts: readonly string[], theirs: Spreadsheet): string[] 
 	return conflicts.flatMap((conflict) => lines.get(conflict) ?? [])
 }
 
-/**
- * What this device last knew of a note's file, by the note's awareness (one per device and note, shared by its panes;
- * it follows a rename and goes with the note): the file's text (`latest`), the text it changed from (`from`:
- * the same text when a pane here saved it), and what a pane here is just saving into it (`saving`). See `changedFrom`.
- */
-const diskSeen = new WeakMap<object, { latest: string; from: string; saving?: string }>()
-
-/** A pane bound live to the note whose awareness `awareness` is saved `text`: a read of it is that save coming back. */
-function savedHere(awareness: object, text: string): void {
-	diskSeen.set(awareness, { latest: text, from: text })
-}
-
-/**
- * Such a pane is about to save `text` over `had`: a read of it is that save. Of anything else it isn't what the file held before, as a program may
- * have saved there first: what is new in `text` would look taken out by that.
- */
-function savingHere(awareness: object, text: string, had: string): void {
-	diskSeen.set(awareness, { ...(diskSeen.get(awareness) ?? { latest: had, from: had }), saving: text })
-}
-
-/**
- * The text the note's file changed from, read as `text` (`#diskChange`): the same for every pane of the note, the
- * first to read it deciding. Obsidian tells every view of the file of a change, and a read returns the file as it is
- * now, so the base is what the device knew of the file just before: a save of a pane here (whose held cells another
- * pane mustn't take for an outside edit), or the last text read. `text` itself when it is a save here coming back. An
- * outside edit that puts back an earlier text is a change from the latest, never taken for that earlier save.
- * @param fallback - this view's own last disk text, when the device knew nothing of the file yet
- */
-function changedFrom(awareness: object, text: string, fallback: string): string {
-	const seen = diskSeen.get(awareness)
-	if (seen?.latest === text) return seen.from
-	const from = seen?.saving === text ? text : (seen?.latest ?? fallback)
-	diskSeen.set(awareness, { ...seen, latest: text, from })
-	return from
-}
-
 /** A wait of `SheetView.#agreedBeforeLeaving`, ended (`settle`) once the view holds its sends no more (`#settled`). */
 function waitToSettle(): { settled: Promise<void>; settle: () => void } {
 	let settle = () => {}
@@ -272,10 +238,22 @@ export class SheetView extends TextFileView implements LiveHost {
 	#lately: string[] = []
 	/** What the file holds after a save, as far as this view knows, where that isn't just what was to be saved (`writeData`). */
 	#inFile: string | null = null
+	/** The awareness of the note let go of last, which has `#agreed`; or null. */
+	#leftNote: object | null = null
+	/** The awareness of the note that has all that is just being saved (`#savesNow`), or null. */
+	#savingNote: object | null = null
+	/** The file of the note that `#live` is of: this view may show another one already. */
+	#boundTo: TFile | null = null
+	/** Closed, with nothing left to save. */
+	#closed = false
+	/** What the file changed to as this view wrote over it, and from what, where the note lacks that (`missedHere`). */
+	#missed: { from: string; now: string } | null = null
 	/** The view is closing (`onClose`): already gone from its pane, so a failed last save can't keep the note here. */
 	#leaving = false
 	/** It closed and its last save failed: the next is the only other try (`#saveLate`). */
 	#late = false
+	/** Until then, ends its being asked for as Obsidian quits (`saveOnQuit`). */
+	#notOnQuit: (() => void) | null = null
 	/** Bound to the note's live document by sync, or null. */
 	#live: LiveLink | null = null
 	/** The spreadsheet changed since `data` was last written from it. */
@@ -404,6 +382,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.registerEvent(onValuesArrived(this.app, (answers) => (answers ? this.#session.refreshPending() : this.#refreshValues())))
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
 		this.register(this.plugin.settings.onChange(() => this.#applyOptions()))
+		// (Obsidian's own save as it quits knows of no cell that is still being typed.)
+		this.register(saveOnQuit(() => {
+			this.#session.commitEdit(null)
+			return this.save()
+		}))
 	}
 
 	async onUnloadFile(file: TFile) {
@@ -487,6 +470,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#session.markdown.clear()
 		// Obsidian's own close makes the last save (`loadFile(null)` → `onUnloadFile`, which commits what is
 		// being typed, → `save(true)`): without it, finished edits waited for the 2 s timer and quitting lost them.
+		// (Nothing that waits runs any more once Obsidian quits, and it doesn't wait for this save by itself.)
+		this.#notOnQuit = saveOnQuit(() => this.save())
 		try {
 			await super.onClose()
 		} catch (error) {
@@ -498,6 +483,7 @@ export class SheetView extends TextFileView implements LiveHost {
 			throw error
 		} finally {
 			this.#notSaved.end()
+			if (!this.#late) this.#endsHere()
 		}
 	}
 
@@ -509,8 +495,10 @@ export class SheetView extends TextFileView implements LiveHost {
 	setViewData(data: string, clear: boolean): void {
 		this.data = data
 		this.#onDisk = data
+		this.#forgetLeft()
 		this.#lately = []
 		this.#fileHolds(data)
+		if (this.#bound) this.#joins(this.#bound)
 		this.#pending = false
 		this.#dirty = false
 		this.#unread = false
@@ -558,16 +546,19 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * that is read first. Failing too, it is said, once; with nothing here that isn't in the note or sent, nothing is written.
 	 */
 	async #saveLate() {
-		if (!this.file || !this.#pending) return
+		if (!this.file || !this.#pending) return this.#endsHere()
 		this.#unread = true
 		try {
 			await this.#saveNow()
+			// (Nothing threw, and it isn't in the file all the same: a program wrote there at every try, or another file is there by now.)
+			if (!this.#allInFile) this.#tellNotSaved(true)
 		} catch (error) {
 			this.#tellNotSaved(true)
 			throw error
 		} finally {
 			this.#pending = false
 			this.#notSaved.end()
+			this.#endsHere()
 		}
 	}
 
@@ -601,15 +592,17 @@ export class SheetView extends TextFileView implements LiveHost {
 			// Obsidian writes the text as it is now; changes made while that write is under way are still unsaved.
 			written = this.data
 			// Bound live, text written straight into `data` (comments) goes to the live document too.
-			if (this.#live && written !== this.#onDisk) {
+			if (this.#bound && written !== this.#onDisk) {
 				this.#pending = true
-				this.#live.changed()
+				this.#bound.changed()
 			}
 			this.#inFile = null
-			if (this.#live && !left) savingHere(this.#live.awareness, written, this.#diskText)
+			this.#savesNow(left ? null : written)
+			const had = lastSavedOf(this)
 			await super.save(clear)
+			// (An older Obsidian saves by itself, without `writeData`, over whatever is there. So nobody knows what it held.)
+			if (this.#inFile === null && had !== null && had !== written) this.#saved(null, written)
 			written = this.#inFile ?? written
-			if (this.#live && !left) savedHere(this.#live.awareness, written)
 		} catch (error) {
 			// (What another program saved couldn't be taken in as this was to be saved: nothing was written.)
 			if (this.#unread) made = false
@@ -624,23 +617,81 @@ export class SheetView extends TextFileView implements LiveHost {
 				if (!made && !this.#leaving) this.#tellNotSaved(false)
 			}
 			throw error
+		} finally {
+			this.#savesNow(null)
 		}
 		// (This view's reads of the file wait for its save, `#serial`: one telling of a change that landed mid-write comes
 		// after this.)
 		this.#fileHolds(written)
 		this.#heldAtSave(written)
-		if (!this.#live) {
+		this.#takeMissed()
+		if (!this.#bound) {
 			this.#onDisk = written
 			this.#pending = this.#dirty || this.data !== written
 		}
 		this.#comments?.textChanged()
 	}
 
+	/**
+	 * What is just being saved, said to the note's other panes here (`disk-seen.ts`), or null once that is over. Let go of the
+	 * note, only what that had by then is in it: anything after that is for the others to take in from the file.
+	 */
+	#savesNow(text: string | null) {
+		if (this.#savingNote) endSaving(this.#savingNote, this)
+		this.#savingNote = null
+		if (text === null) return
+		if (this.#bound) this.#savingNote = this.#notSaved.unsent ? null : this.#bound.awareness
+		else if (text === this.#agreed) this.#savingNote = this.#leftNote
+		if (this.#savingNote) savingHere(this.#savingNote, this, text)
+	}
+
+	/** The file holds `text` now, and held `before`: said to the note's other panes here, where the note has all of it. */
+	#saved(before: string | null, text: string) {
+		const note = this.#savingNote
+		if (!note) return
+		const missed = before === null ? null : missedHere(note, this, before, text)
+		// (Let go of, the others take what is new in it from the file, and what went.)
+		if (missed !== null && !this.#bound) return
+		if (missed !== null) this.#missed = { from: missed, now: before! }
+		tookHere(note, this, text)
+	}
+
+	/** The live note this view shows: none while it shows another one already, which sync hasn't bound yet. */
+	get #bound(): LiveLink | null {
+		return this.file === this.#boundTo ? this.#live : null
+	}
+
+	/** Lets go of the live note: its last save may still come, unless this view shows another one already or has closed. */
+	#leaves() {
+		this.#forgetLeft()
+		// (Let go of before anything was sent or taken in, what was agreed would be none, or an earlier note's.)
+		if (this.#bound && !this.#closed) [this.#leftNote, this.#agreed] = [this.#bound.awareness, this.#onDisk]
+		else if (this.#live) letGoHere(this.#live.awareness, this)
+	}
+
+	/** Nothing of the note let go of last is to be saved here any more. */
+	#forgetLeft() {
+		if (this.#leftNote) letGoHere(this.#leftNote, this)
+		this.#leftNote = null
+	}
+
+	/** Closed, and all of it saved, or told that it isn't. */
+	#endsHere() {
+		this.#closed = true
+		this.#forgetLeft()
+		this.#notOnQuit?.()
+	}
+
+	/** Bound to `link`: a change in the file as this view loaded it, which the note hasn't, is taken in. No other pane may be able to. */
+	#joins({ awareness }: LiveLink) {
+		const { file } = this
+		if (!boundHere(awareness, this, this.#diskText) && file) this.onModify(file)
+	}
+
 	/** Obsidian's own write of a save (`TextFileView.save`), so only from inside `#serial`: over what this view knows to be in the file, and nothing else. */
 	async writeData(file: TFile, text: string, before: string | null): Promise<void> {
-		const saving = (text: string) => this.#live && savingHere(this.#live.awareness, text, this.#diskText)
-		await saveViewFile(this, noteFilesOf(this.plugin), file, text, before, () => this.#fileChanged(file), saving)
-		this.#inFile = (this as unknown as { lastSavedData?: string | null }).lastSavedData ?? null
+		await saveViewFile(this, noteFilesOf(this.plugin), file, text, before, () => this.#fileChanged(file), (saving) => this.#savesNow(saving), (before, text) => this.#saved(before, text))
+		this.#inFile = lastSavedOf(this)
 	}
 
 	/**
@@ -1285,8 +1336,7 @@ export class SheetView extends TextFileView implements LiveHost {
 			this.#advertise(link)
 			return
 		}
-		// (Let go of before anything was sent or taken in, it would be none, or an earlier note's.)
-		if (this.#live && !link) this.#agreed = this.#onDisk
+		this.#leaves()
 		const sent = this.#allSent
 		this.#opsSinceWrite = []
 		this.#lost = []
@@ -1296,6 +1346,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		// (Bound afresh, or let go: what was held is in the live document, which a binding hands over whole.)
 		this.#held = null
 		this.#live = link
+		this.#boundTo = link && this.file
+		if (link) this.#joins(link)
 		this.#session.live = link
 		this.#joinAgreement(link)
 		this.#settled()
@@ -1370,9 +1422,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * → GOTCHA: before, one error here was all it took for the next save to write over what somebody else had saved.
 	 */
 	async #fileChanged(file: TFile) {
-		const missed = this.#unread
 		this.#unread = true
-		await (this.#live ? this.#diskChange(file, missed) : this.#outsideChange(file))
+		await (this.#bound ? this.#diskChange(file) : this.#outsideChange(file))
 		this.#unread = false
 		this.#notSaved.tell('file', false)
 	}
@@ -1384,9 +1435,11 @@ export class SheetView extends TextFileView implements LiveHost {
 		// The pane may have moved to another note while reading.
 		if (this.file?.path !== file.path) return
 		// (Or have been bound live: its text is the base then.)
-		if (this.#live) return this.#diskChange(file, true)
+		if (this.#bound) return this.#diskChange(file)
 		this.#writeData()
-		if (text !== this.data && text !== this.#onDisk) this.#takeIn(theirs)
+		if (text !== this.data && text !== this.#onDisk) {
+			this.#takeIn(theirs)
+		}
 		if (theirs !== text) this.#dirty = true
 		this.#nowOnDisk(text)
 		this.#onDisk = text
@@ -1426,45 +1479,74 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * Bound live, the file changed on disk. Mostly Obsidian's own save coming back (possibly older than what
 	 * arrived live since): ignored. A real edit from elsewhere (the properties sidebar, another app) is merged
 	 * against the disk's previous text and sent on, as a local change.
-	 * @param missed - a change before this one couldn't be taken in
 	 */
-	async #diskChange(file: TFile, missed: boolean): Promise<void> {
+	async #diskChange(file: TFile): Promise<void> {
+		const [note, turns] = [this.#bound?.awareness, this.#bound ? turnsOf(this.#bound.awareness) : 0]
+		/** Whether another pane of the note saved, or took something in, since this began: what was read may be older than that. */
+		const outdated = () => !!note && this.#bound?.awareness === note && turnsOf(note) !== turns
+		const asked = this.#live
 		const text = await this.#read(file)
-		// (Another file may have been put there, of which nothing goes to the others from here.)
-		if (text !== this.#diskText && (await this.#live?.mayTakeIn?.(text, this.#diskText)) === false) {
+		// (Another file may have been put there, of which nothing goes to the others from here. Also where another pane asked meanwhile, and all were let go of.)
+		if (text !== this.#diskText && (await asked?.mayTakeIn?.(text, this.#diskText)) === false) {
 			// (What was made here is in the note, which was let go of, and doesn't go into that file as well. Only what the note lacks does.)
 			this.#writeData()
 			this.#onDisk = this.#agreed
 			this.#pending = this.data !== this.#agreed
 			return this.#outsideChange(file)
 		}
-		const bound = this.#live
-		if (!bound || this.file?.path !== file.path) return
+		const bound = this.#bound
+		if (this.file?.path !== file.path) return
+		// (Let go of meanwhile, as a pane closed right after it opened: the file is the base again. Passed over, the last save took it out.)
+		if (!bound) return this.#outsideChange(file)
+		if (outdated()) return this.#diskChange(file)
 		this.#writeData()
 		// (Read before: Obsidian telling of one change again, or this view's own save. Taken in once.)
-		if (text === this.#diskText) return
+		if (text === this.#diskText && !newerHere(bound.awareness, this)) return
 		// Merged against what the file changed from, as this device saw it (`changedFrom`): a save of another pane of the
 		// note here, coming back, is no outside edit. What that pane holds back while holding for another device's change,
 		// taken in here as one, would be sent from here at the cells' places before that change, beside other records;
 		// that pane sends it itself, moved with the change.
-		const from = changedFrom(bound.awareness, text, this.#diskText)
-		// → GOTCHA: with one before it missed, `from` has that one, which this view never took in: merged against it, what it
-		//   changed looked like something taken out here, and went back to the old values for everybody.
-		const base = missed ? this.#diskText : from
-		if (from === text || text === this.data || text === this.#onDisk) return this.#nowOnDisk(text)
+		const base = changedFrom(bound.awareness, text, this.#diskText)
+		if (base === text || text === this.data || text === this.#onDisk) {
+			tookHere(bound.awareness, this, text)
+			return this.#nowOnDisk(text)
+		}
 		const theirs = await this.#ofLast(file, text, base)
 		if (this.file?.path !== file.path) return
+		if (outdated()) return this.#diskChange(file)
 		// (Let go of meanwhile: the file is the base again.)
-		const live = this.#live
+		const live = this.#bound
 		if (!live) return this.#outsideChange(file)
 		this.#writeData()
 		if (live.readOnly) {
 			this.#nowOnDisk(text)
+			tookHere(live.awareness, this, text)
 			// A reader's change (the properties sidebar) can't be sent (the server refuses a reader's edits): said
 			// now, rather than lost without a word later.
 			new Notice(`Oxidian: you can only read ${file.basename}, so this change to it isn't kept.`)
 			return
 		}
+		this.#putIn(live, base, theirs, theirs !== text)
+		if (theirs !== text) this.#saveAtOnce()
+		this.#nowOnDisk(text)
+		tookHere(live.awareness, this, text)
+	}
+
+	/** Puts into the live note what the file held in between, which another pane had taken in and this one has written over. */
+	#takeMissed() {
+		const [missed, live] = [this.#missed, this.#bound]
+		this.#missed = null
+		if (!missed || !live || live.readOnly) return
+		this.#putIn(live, missed.from, missed.now, true)
+		this.requestSave()
+	}
+
+	/**
+	 * Merges what somebody made of `base`, `theirs`, into the live note as a change from here.
+	 * @param afresh - the values that go with it aren't in the file as they should be
+	 */
+	#putIn(live: LiveLink, base: string, theirs: string, afresh: boolean) {
+		this.#writeData()
 		// Lines changed on both sides: the sheet merged cell by cell, the rest of the note line by line.
 		let sheet: Spreadsheet | null = null
 		const data = mergeAround(base, this.data, theirs, () => {
@@ -1474,9 +1556,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		const next = sheet ?? readSheetNote(data).spreadsheet
 		if (serializeSheet(next) !== serializeSheet(this.#session.spreadsheet)) this.#session.load(next, false)
 		this.data = data
-		if (sheet || theirs !== text) this.#dirty = true
-		if (theirs !== text) this.#saveAtOnce()
-		this.#nowOnDisk(text)
+		if (sheet || afresh) this.#dirty = true
 		this.#own.seen(this.#session.spreadsheet)
 		this.#pending = true
 		live.changed()

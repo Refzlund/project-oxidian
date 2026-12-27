@@ -2,11 +2,11 @@ import { onValuesArrived } from '../../shared/values-arrived'
 import { Component, debounce, Keymap, MarkdownRenderChild, Notice, Scope, setIcon, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
-import { BlockGone, BlockNote, savedAsItGoes } from '../../shared/block-note'
-import { lostInNote } from '../../shared/not-saved'
+import { BlockGone, BlockNote, notInNote, savedAsItGoes, type BlockKind, type FoundBlock } from '../../shared/block-note'
+import { otherStands } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
 import { saveOnQuit } from '../../shared/quit-saves'
-import { changedRange, drawingBlock, drawingProperty, findDrawingBlocks, hasDrawingFlag, lineOffset, locateBlock, newDrawingNote, parseDrawing, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { changedRange, drawingBlock, drawingProperty, findDrawingBlocks, hasDrawingFlag, locateBlock, newDrawingNote, parseDrawing, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
 import { mergeDrawings } from './merge'
 import { mountDrawing } from './mount'
 import { loadView, saveView } from './camera-store'
@@ -50,7 +50,8 @@ interface Source {
 	saveWhileEditing: boolean
 	/** Whether the drawing can be edited here (blocks inside callouts and lists can't be written back). */
 	canEdit?(): Promise<string | null>
-	moveToNote?(drawing: ParsedDrawing): Promise<void>
+	/** A block: moves it, made from `base`, into a drawing note of its own. False: it is still here, and the person is told. */
+	moveToNote?(drawing: ParsedDrawing, base: ParsedDrawing): Promise<boolean>
 	/** The drawing is a note of its own (embeds), whose properties can be edited on it. */
 	ownNote?: boolean
 	/**
@@ -74,12 +75,12 @@ interface InlineComments {
 	 */
 	write(section: (text: string) => readonly Edit[]): Promise<void>
 	/**
-	 * A block in a note: writes the drawing as it is now (a pin just added or taken away) and the thread's
+	 * A block in a note: writes the drawing as it is now, made from `base` (a pin just added or taken away), and the thread's
 	 * section edits into the note as ONE undo step, then is drawn anew editing, the thread's card open
 	 * (`block-redraw.ts`). Absent for an embed, which saves its drawing note as it goes.
 	 * @throws when the note can't be written; nothing is written then
 	 */
-	writeWithBlock?(drawing: ParsedDrawing, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<void>
+	writeWithBlock?(drawing: ParsedDrawing, base: ParsedDrawing, section: (text: string) => readonly Edit[], anchor: { kind: 'add' | 'remove'; thread: string }): Promise<void>
 }
 
 /**
@@ -92,9 +93,14 @@ export class InlineDrawing {
 	/** Stops following the settings (`destroy`). */
 	#settingsOff: () => void
 	#editing = false
-	/** While editing: ends its saving as Obsidian quits (`saveOnQuit`). */
+	/** While editing, and after it as long as something isn't saved: ends its saving as Obsidian quits (`saveOnQuit`). */
 	#notOnQuit: (() => void) | null = null
-	#saving = false
+	/** The save that is under way. */
+	#running: Promise<void> | null = null
+	/** It is being moved to a note of its own: until that is done, what is here may be nowhere else. */
+	#moving = false
+	/** Closed: nothing of it is on the page any more. */
+	#gone = false
 	/** Counts saves started, so a reload can tell its read overlapped one. */
 	#saves = 0
 	#dirty = false
@@ -233,6 +239,11 @@ export class InlineDrawing {
 		return this.#editing
 	}
 
+	/** Whether nothing made here is in hand any more, nor just being saved. */
+	get idle() {
+		return !this.#editing && !this.#dirty && !this.#running && !this.#moving
+	}
+
 	/** Reads the drawing again; while there are unsaved changes here, only the values. */
 	async reload() {
 		const saves = this.#saves
@@ -245,7 +256,7 @@ export class InlineDrawing {
 		// Reloads also come for values (any note's metadata changing): only a drawing that really changed
 		// replaces the one shown, which would end its undo history and any stroke being drawn.
 		// A read that overlapped one of our saves may hold the drawing from before it: values only then.
-		const settled = !this.#dirty && !this.#saving && saves === this.#saves
+		const settled = !this.#dirty && !this.#running && !this.#moving && saves === this.#saves
 		if (settled && serializeDrawing(loaded.drawing) !== serializeDrawing(this.#session.drawing)) {
 			this.#session.drawing = loaded.drawing
 		}
@@ -266,7 +277,7 @@ export class InlineDrawing {
 			return
 		}
 		this.#editing = true
-		this.#notOnQuit = saveOnQuit(() => this.#saveNow())
+		this.#notOnQuit ??= saveOnQuit(() => this.#saveNow())
 		// A frame's embed opens the editor on that frame.
 		if (this.options.frame) this.#session.pendingFrame = this.options.frame
 		this.#pushScope()
@@ -292,8 +303,10 @@ export class InlineDrawing {
 		this.#settingsOff()
 		this.#session.finishTyping?.()
 		this.#stopEditing()
+		this.#gone = true
 		this.#saveSoon.cancel()
-		if (this.#dirty) void this.#save(true)
+		// (What it still has goes with it, `savedAsItGoes`. Asked for until then: Obsidian may quit while a save before it runs.)
+		void this.#save(true).finally(() => this.#askedNoMore())
 		this.#unmount?.()
 		this.#unmount = null
 	}
@@ -346,13 +359,15 @@ export class InlineDrawing {
 	 */
 	async #writeWithBlock(write: NonNullable<InlineComments['writeWithBlock']>, section: (text: string) => readonly Edit[], block: () => void, anchor: { kind: 'add' | 'remove'; thread: string }) {
 		this.#saveSoon.cancel()
+		// (What others made of it comes in with a save that is still under way.)
+		while (this.#running) await this.#running
 		block()
 		const drawing = this.#session.drawing
 		// (Saved by this write: the block is destroyed while it lands, and must not save again on its way out.)
 		this.#dirty = false
 		this.#saves++
 		try {
-			await write(drawing, section, anchor)
+			await write(drawing, this.#base ?? drawing, section, anchor)
 		} catch (error) {
 			this.#dirty = true
 			throw error
@@ -387,10 +402,16 @@ export class InlineDrawing {
 		this.plugin.app.keymap.popScope(this.#scope)
 	}
 
-	#stopEditing() {
-		this.#editing = false
+	/** Obsidian quitting asks this one for nothing from here on. */
+	#askedNoMore() {
 		this.#notOnQuit?.()
 		this.#notOnQuit = null
+	}
+
+	#stopEditing() {
+		this.#editing = false
+		// (Kept here unsaved, as another program holds the file, it is asked for still.)
+		if (!this.#dirty && !this.#running) this.#askedNoMore()
 		this.#popScope()
 	}
 
@@ -413,41 +434,68 @@ export class InlineDrawing {
 
 	#saveSoon = debounce(() => void this.#save(false), 1500, true)
 
+	/**
+	 * Saves what isn't saved yet, after a save that is still under way: that one may fail, and quitting waits for both.
+	 * @param final - this is going: the last save there is (`savedAsItGoes`)
+	 */
 	async #save(final: boolean) {
+		const waited = !!this.#running
+		while (this.#running) await this.#running
 		if (!this.#dirty) return
+		await (this.#running = this.#write(final, waited).finally(() => (this.#running = null)))
+	}
+
+	/**
+	 * @param late - it had to wait: a pane that is closing has saved its editor by now, so what goes into that is in no file
+	 */
+	async #write(final: boolean, late: boolean) {
 		this.#dirty = false
 		this.#saves++
-		this.#saving = true
 		const drawing = this.#session.drawing
 		try {
-			const save = (leaving: boolean) => this.source.save(drawing, this.#base ?? drawing, leaving)
+			const save = (leaving: boolean) => this.source.save(drawing, this.#base ?? drawing, leaving && !late)
 			const saved = await (final ? savedAsItGoes(save) : save(false))
-			this.#base = saved ?? drawing
-			// Changes from elsewhere came in with the save: show them, unless more was drawn meanwhile.
-			if (saved && saved !== drawing && !this.#dirty) this.#session.drawing = saved
+			// Changes from elsewhere came in with the save: show them, unless more was drawn meanwhile. Then the base stays what
+			// the session has, so the next save joins them again rather than reading them as taken out here.
+			const showSaved = !!saved && saved !== drawing && !this.#dirty
+			if (showSaved) this.#session.drawing = saved
+			this.#base = showSaved ? saved : drawing
 		} catch (error) {
 			this.#dirty = true
 			console.error('[Oxidian] Could not save the drawing', error)
-			if (final) this.#tellLost(drawing)
-			else new Notice('Oxidian: the drawing could not be saved. It is kept here; press Done to try again.')
-		} finally {
-			this.#saving = false
+			// (Not in the note any more, or not to be told from another: no later try can work.)
+			const never = error instanceof BlockGone
+			if (final || never) {
+				this.#dirty = false
+				// (As it is now: more may have been made while it was tried.)
+				tellWith(this.#session.drawing, (copy) => notInNote(error, 'drawing', this.source.name(), copy))
+			} else if (!this.#gone) new Notice('Oxidian: the drawing could not be saved. It is kept here; press Done to try again.')
 		}
-	}
-
-	/** It went without its latest changes: said, with its block to copy. */
-	#tellLost(drawing: ParsedDrawing) {
-		const copy = reported('Drawing: what couldn’t be saved could not be written out to copy.', () => drawingBlock(drawing))
-		sheetNotice(lostInNote('drawing', this.source.name(), copy !== undefined), { copy })
 	}
 
 	async #moveToNote() {
 		if (!this.source.moveToNote) return
 		this.#session.finishTyping?.()
 		this.#saveSoon.cancel()
+		// (What others made of it comes in with a save that is still under way.)
+		while (this.#running) await this.#running
+		const unsaved = this.#dirty
 		this.#dirty = false
 		this.#stopEditing()
-		await this.source.moveToNote(this.#session.drawing)
+		this.#moving = true
+		let done = false
+		try {
+			done = await this.source.moveToNote(this.#session.drawing, this.#base ?? this.#session.drawing)
+		} catch (error) {
+			console.error('[Oxidian] Could not move the drawing to its own note', error)
+			new Notice('Oxidian: the drawing couldn’t be moved to a note of its own, so it stays here.')
+		} finally {
+			this.#moving = false
+		}
+		if (done) return
+		// (Still in the note as it was: what wasn't saved before isn't there.)
+		this.#dirty ||= unsaved
+		await this.#save(false)
 	}
 }
 
@@ -509,11 +557,12 @@ export class DrawingEmbed extends Component {
 					},
 					// Merged with what's on disk now, so a change made elsewhere meanwhile (sync, another pane) stays.
 					save: async (drawing, base) => {
-						let saved: ParsedDrawing = drawing
+						let [saved, clash] = [drawing, false]
 						await app.vault.process(this.file, (text) => {
-							saved = mergeDrawings(base, drawing, readDrawingNote(text).drawing).drawing
+							;({ value: saved, clash } = joinedDrawings(base, drawing, readDrawingNote(text).drawing))
 							return (this.#text = this.#written = writeDrawingNote(text, saved))
 						})
+						if (clash) tellWith(drawing, (copy) => otherStands('drawing', this.file.basename, true, copy))
 						return serializeDrawing(saved) === serializeDrawing(drawing) ? drawing : saved
 					}
 				},
@@ -547,8 +596,7 @@ export class DrawingEmbed extends Component {
 /** An `oxidian-drawing` block in any note: drawn as a picture, edited in place, saved back into the note. */
 export class BlockDrawing extends MarkdownRenderChild {
 	#inline: InlineDrawing
-	#source: string
-	#note: BlockNote
+	#note: BlockNote<ParsedDrawing>
 	/** The note's text as last read or written, for its comments (a block's threads are the note's). */
 	#text = ''
 
@@ -560,33 +608,39 @@ export class BlockDrawing extends MarkdownRenderChild {
 		private ctx: MarkdownPostProcessorContext
 	) {
 		super(el)
-		this.#source = source
-		this.#note = new BlockNote(plugin.app, ctx.sourcePath, el)
+		this.#note = new BlockNote(plugin.app, drawingBlocks, source, ctx, el)
 		this.#inline = new InlineDrawing(plugin, service, el.createDiv(), {
 			path: ctx.sourcePath,
 			name: () => this.#note.name,
 			saveWhileEditing: false,
 			load: async () => {
+				if (this.#inline.idle) await this.#note.settle()
 				const text = await this.#note.text()
-				const drawing = parseDrawing(this.#source)
+				const drawing = parseDrawing(this.#note.source)
 				this.#text = text ?? ''
 				if (text === null) return { drawing, noteText: drawingBlock(drawing) }
-				const block = this.#locate(text)
-				return { drawing, noteText: text, blockFrom: block?.from }
+				return { drawing, noteText: text, blockFrom: this.#note.locate(text)?.from }
 			},
-			save: (drawing, _base, final) => this.#write(drawing, final),
+			save: async (drawing, base, leaving) => {
+				// (The text kept too: Obsidian tells of the change only later, and until then no comment could be written into it.)
+				const { value, clash } = await this.#note.save(drawing, base, (text, block, value) => (this.#text = this.#put(text, block, value)), leaving)
+				if (clash) this.#tellClash(drawing)
+				return value
+			},
 			canEdit: async () => {
+				if (this.#inline.idle && (await this.#note.settle())) await this.#inline.reload()
 				const text = await this.#note.text()
-				if (text !== null && this.#locate(text)) return null
+				if (text !== null && this.#note.locate(text)) return null
+				if (text !== null && this.#note.changedIn(text)) return 'this drawing was just changed elsewhere. Try again in a moment, or close the note and open it again.'
 				return 'this drawing is inside a callout, quote or list, so it can\u2019t be saved back here. Move it out of there (or into a drawing note) to edit it.'
 			},
-			moveToNote: (drawing) => this.#moveToNote(drawing),
+			moveToNote: (drawing, base) => this.#moveToNote(drawing, base),
 			owner: this,
 			comments: {
 				text: () => this.#text,
 				cannotWrite: () => {
 					if (endsInsideCodeFence(this.#text)) return unclosedFenceReason
-					if (!this.#locate(this.#text)) return 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
+					if (!this.#note.locate(this.#text)) return 'this drawing block can\u2019t be found in the note, so comments can\u2019t be saved'
 					return noteEditorRefusal(plugin.app, ctx.sourcePath)
 				},
 				// Through the note's open editor outside its undo, or on disk (`comments/hosts/note-comments.ts`).
@@ -594,24 +648,25 @@ export class BlockDrawing extends MarkdownRenderChild {
 					this.#text = await writeNoteComments(plugin, ctx.sourcePath, section)
 				},
 				// A new or deleted thread: the block (its pin) and the thread's lines, one undo step of the note.
-				writeWithBlock: async (drawing, section, anchor) => {
-					const isDrawingNote = this.#isDrawingNote()
-					const source = this.#sourceWith(this.#text, drawing, isDrawingNote)
+				writeWithBlock: async (drawing, base, section, anchor) => {
+					const { value, clash, place, written } = await this.#note.joined(drawing, base)
+					const source = written((text, block) => this.#put(text, block, value)) ?? innerSource(value)
 					// (Left before writing: Live Preview draws the block anew while the write lands.)
 					expectRedraw(ctx.sourcePath, source, { thread: anchor.kind === 'add' ? anchor.thread : null })
 					try {
 						this.#text = await writeNoteComments(plugin, ctx.sourcePath, section, {
 							kind: anchor.kind,
 							edits: (text) => {
-								const next = this.#rewritten(text, drawing, isDrawingNote)
-								return next === null ? null : [changedRange(text, next)]
+								const block = place(text)
+								return block && [changedRange(text, this.#put(text, block, value))]
 							}
 						})
 					} catch (error) {
 						forgetRedraw(ctx.sourcePath, source)
 						throw error
 					}
-					this.#source = source
+					this.#note.wrote(source)
+					if (clash) this.#tellClash(drawing)
 				}
 			}
 		})
@@ -635,66 +690,105 @@ export class BlockDrawing extends MarkdownRenderChild {
 
 	#refresh = debounce(() => void this.#inline.reload(), 300, true)
 
-	#locate(text: string) {
-		const info = this.ctx.getSectionInfo(this.containerEl)
-		const near = info ? lineOffset(text, info.lineStart) : undefined
-		return locateBlock(text, this.#source, near)
-	}
-
 	/** Whether the note is a drawing note (its first block is its own drawing, shown here as Markdown). */
 	#isDrawingNote(): boolean {
 		const { file } = this.#note
 		return hasDrawingFlag(file ? this.plugin.app.metadataCache.getFileCache(file)?.frontmatter : null)
 	}
 
-	/** The note's text with this block holding `drawing`, or null when the block isn't found (or isn't closed). */
-	#rewritten(text: string, drawing: ParsedDrawing, isDrawingNote: boolean): string | null {
-		const block = this.#locate(text)
-		if (!block) return null
-		const blocks = findDrawingBlocks(text)
-		const fenced = blocks.find((b) => b.from === block.from)
-		if (!fenced?.closed) return null
+	/** The note's text with `block` holding `drawing`. */
+	#put(text: string, block: FoundBlock, drawing: ParsedDrawing): string {
 		// A drawing note's own drawing (shown as Markdown): its text section is kept in step too.
-		if (isDrawingNote && blocks[0] === fenced) return writeDrawingNote(text, drawing)
+		if (this.#isDrawingNote() && findDrawingBlocks(text)[0].from === block.from) return writeDrawingNote(text, drawing)
 		return text.slice(0, block.from) + drawingBlock(drawing) + text.slice(block.to)
 	}
 
-	/**
-	 * What stands between this block's fences once `#rewritten` put `drawing` into `text`: the block is found by it from then on.
-	 * (A drawing note's own drawing keeps the lines of a shape that aren't shown, `record-lines.ts`.)
-	 */
-	#sourceWith(text: string, drawing: ParsedDrawing, isDrawingNote: boolean): string {
-		const isOwn = isDrawingNote && findDrawingBlocks(text)[0]?.from === this.#locate(text)?.from
-		return innerSource(drawing, isOwn ? this.#source : undefined)
+	/** Tells that where others changed the same thing as here, theirs is in the note. */
+	#tellClash(drawing: ParsedDrawing) {
+		tellWith(drawing, (copy) => otherStands('drawing', this.#note.name, true, copy))
 	}
 
-	async #write(drawing: ParsedDrawing, final: boolean) {
-		const isDrawingNote = this.#isDrawingNote()
-		let source = this.#source
-		const ok = await this.#note.change((text) => {
-			source = this.#sourceWith(text, drawing, isDrawingNote)
-			return this.#rewritten(text, drawing, isDrawingNote)
-		}, final)
-		if (!ok) throw new BlockGone('The drawing block was not found in the note any more')
-		this.#source = source
-	}
-
-	async #moveToNote(drawing: ParsedDrawing) {
-		const file = await createDrawingNote(this.plugin, drawing, this.ctx.sourcePath)
+	/** Moves the drawing into a note of its own, with what others made of it meanwhile. Returns whether it is gone from this one. */
+	async #moveToNote(drawing: ParsedDrawing, base: ParsedDrawing): Promise<boolean> {
+		const { value, clash, place } = await this.#note.joined(drawing, base)
+		const file = await createDrawingNote(this.plugin, value, this.ctx.sourcePath)
 		// The embed only shows as a drawing once Obsidian has read the new note's properties.
 		await waitForMetadata(this.plugin, file)
 		const link = this.plugin.app.fileManager.generateMarkdownLink(file, this.ctx.sourcePath)
 		const ok = await this.#note.change((text) => {
-			const block = this.#locate(text)
+			const block = place(text)
 			return block && text.slice(0, block.from) + `!${link}` + text.slice(block.to)
 		})
 		if (!ok) new Notice(`Oxidian: created ${file.basename}, but the block couldn't be replaced in this note.`)
+		else if (clash) this.#tellClash(drawing)
+		return ok
 	}
+}
+
+/**
+ * Tells what became of `drawing`, with its block to copy.
+ * @param say - the sentence, told whether there is anything to copy
+ */
+function tellWith(drawing: ParsedDrawing, say: (copy: boolean) => string) {
+	const copy = reported('Drawing: what couldn’t be saved could not be written out to copy.', () => drawingBlock(drawing))
+	sheetNotice(say(copy !== undefined), { copy })
 }
 
 /** A drawing's block text between its fences, as the code block processor passes it. */
 function innerSource(drawing: ParsedDrawing, over?: string): string {
 	return drawingBlock(drawing, over).split('\n').slice(1, -1).join('\n')
+}
+
+/**
+ * What was drawn here (`ours`) and elsewhere (`theirs`), both from `base`, in one drawing. Where both changed the same thing,
+ * theirs stands (`clash`).
+ */
+function joinedDrawings(base: ParsedDrawing, ours: ParsedDrawing, theirs: ParsedDrawing): { value: ParsedDrawing; clash: boolean } {
+	const { drawing, conflicts } = mergeDrawings(base, ours, theirs)
+	if (!conflicts.length && !stackedAnew(base, theirs)) return { value: drawing, clash: false }
+	// (The order of the shapes, which one lies over which, is that of the drawing named first.)
+	const value = mergeDrawings(base, theirs, ours).drawing
+	// (A shape changed on one side stays though the other deleted it: only what isn't there of hers is a clash to tell of.)
+	return { value, clash: mergeDrawings(base, ours, value).conflicts.length > 0 || stackedBack(base, ours, value) }
+}
+
+/** Whether two shapes that `ours` stacked the other way round than `base` are in `value` as they were in `base`. */
+function stackedBack(base: ParsedDrawing, ours: ParsedDrawing, value: ParsedDrawing): boolean {
+	const [was, is] = [base, value].map(({ elements }) => new Map(elements.map(({ id }, n) => [id, n])))
+	/** The highest place in `value` of any shape so far that was at `n` or above it in `base`, for all `n` in one tree (Fenwick). */
+	const highest = new Array<number>(was.size + 1).fill(-1)
+	for (const { id } of ours.elements) {
+		const [before, now] = [was.get(id), is.get(id)]
+		if (before === undefined || now === undefined) continue
+		// (One below it here that was above it before, and is again.)
+		for (let n = was.size - before; n > 0; n -= n & -n) if (highest[n] > now) return true
+		for (let n = was.size - before; n <= was.size; n += n & -n) highest[n] = Math.max(highest[n], now)
+	}
+	return false
+}
+
+/** Whether the shapes that both drawings have lie over each other in another order in `after`. */
+function stackedAnew(before: ParsedDrawing, after: ParsedDrawing): boolean {
+	const order = (one: ParsedDrawing, other: ParsedDrawing) => {
+		const ids = new Set(other.elements.map(({ id }) => id))
+		return one.elements.map(({ id }) => id).filter((id) => ids.has(id))
+	}
+	const now = order(after, before)
+	return order(before, after).some((id, n) => id !== now[n])
+}
+
+/** `oxidian-drawing` blocks. One changed by others still has a shape it had, unless it had none or they took all out. */
+const drawingBlocks: BlockKind<ParsedDrawing> = {
+	find: findDrawingBlocks,
+	locate: locateBlock,
+	read: parseDrawing,
+	write: innerSource,
+	merge: joinedDrawings,
+	kin(base, theirs) {
+		const ids = new Set(theirs.elements.map(({ id }) => id))
+		if (base.elements.some(({ id }) => ids.has(id))) return 'surely'
+		return !base.elements.length || !ids.size ? 'maybe' : 'no'
+	}
 }
 
 function waitForMetadata(plugin: OxidianPlugin, file: TFile, timeoutMs = 3000): Promise<void> {

@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { EditorState, Transaction, type TransactionSpec } from '@codemirror/state'
 import { appendLines, applyEdits, readLines, type Edit } from '@oxidian/comments/section'
 import { defaultSettings } from '../../settings/settings'
+import { expectRedraw } from '../comments/hosts/block-redraw'
 import { drawingBlock, findDrawingBlocks, newDrawingNote, readDrawingNote, writeDrawingNote, type ParsedDrawing } from './format'
 import type { DrawingElement } from './model'
 
@@ -25,6 +26,10 @@ class ElementStandIn {
 	static opens: (event: unknown) => void = () => {}
 	addEventListener(type: string, listener: (event: unknown) => void) {
 		if (type === 'dblclick') ElementStandIn.opens = listener
+	}
+	/** (In no editor's own page: a block is found by its text alone here.) */
+	closest() {
+		return null
 	}
 	querySelector() {
 		return null
@@ -120,12 +125,12 @@ const placeholderEngine = { placeholderOf: () => ({ size: 10 }), placeholderMayC
 
 /**
  * A block in `Plan.md`, with `Plan.md` open in an editor (read-only when asked, or none when `closed`) and
- * comments set up; `live`: the editor a real editor state, `engine`: sync's files on demand, `drawingNote`: the text of a drawing
- * note, which this block is the drawing of.
+ * comments set up; `live`: the editor a real editor state, `engine`: sync's files on demand, `editing`: it is being edited,
+ * `drawingNote`: the text of a drawing note, which this block is the drawing of.
  */
-async function blockInOpenNote(readOnly = false, closed = false, { live: isLive = false, engine, drawingNote }: { live?: boolean; engine?: typeof placeholderEngine; drawingNote?: string } = {}) {
+async function blockInOpenNote(readOnly = false, closed = false, { live: isLive = false, engine, editing = false, drawingNote }: { live?: boolean; engine?: typeof placeholderEngine; editing?: boolean; drawingNote?: string } = {}) {
 	const onDisk = drawingNote ?? `# Plan\n\n${drawingBlock({ version: 1, elements: [] })}\n`
-	const disk = { text: onDisk, writes: 0 }
+	const disk = { text: onDisk, writes: 0, takes: 0 }
 	const scopes: string[] = []
 	const cm = editorWith(onDisk, readOnly)
 	const live = isLive ? liveEditorWith(onDisk) : null
@@ -139,6 +144,7 @@ async function blockInOpenNote(readOnly = false, closed = false, { live: isLive 
 			getFileByPath: (path: string) => (path === file.path ? file : null),
 			cachedRead: async () => disk.text,
 			process: async (_file: unknown, change: (text: string) => string) => {
+				if (disk.takes) await Bun.sleep(disk.takes)
 				disk.writes++
 				disk.text = change(disk.text)
 				return disk.text
@@ -154,6 +160,8 @@ async function blockInOpenNote(readOnly = false, closed = false, { live: isLive 
 	const block = findDrawingBlocks(onDisk)[0]
 	const source = onDisk.slice(block.from, block.to).split('\n').slice(1, -1).join('\n')
 	const ctx = { sourcePath: 'Plan.md', getSectionInfo: () => ({ text: onDisk, lineStart: onDisk.slice(0, block.from).split('\n').length - 1 }) }
+	// (As one drawn anew for its comment goes on being edited.)
+	if (editing) expectRedraw('Plan.md', source, { thread: null })
 	const drawn = new BlockDrawing(plugin as never, {} as never, new ElementStandIn() as never, source, ctx as never)
 	drawn.onload()
 	await Bun.sleep(5)
@@ -236,6 +244,25 @@ function editorPins(session: SessionStandIn) {
 }
 
 const newPin = { kind: 'add', thread: 't0000001', draft: { at: { x: 0, y: 0 }, spot: { x: 5, y: 6 } } }
+
+// Mutants killed: what she has on the page written, without his that came in with the save before; that save not waited for.
+test.each(['is through', 'is under way'])('a drawing block’s new comment, once Done has joined what others drew and she has gone on, as that save %s: his is in the note still', async (when) => {
+	const { disk, comments, session, scopes } = await blockInOpenNote(false, true, { editing: true })
+	expect(scopes).toEqual(['pushed'])
+	editorPins(session)
+	const shape = (id: string) => ({ id, type: 'rectangle', x: 0, y: 0, w: 10, h: 10 }) as never
+	const adds = (id: string) => session.changed({ ...session.drawing, elements: [...session.drawing.elements, shape(id)] })
+	adds('hers1')
+	const [block] = findDrawingBlocks(disk.text)
+	disk.text = disk.text.slice(0, block.from) + drawingBlock({ version: 1, elements: [shape('his1')] }) + disk.text.slice(block.to)
+	disk.takes = 10
+	;(session.host as unknown as { done(): void }).done()
+	adds('hers2')
+	await Bun.sleep(when === 'is through' ? 30 : 2)
+	await comments.write({ section: (text: string) => [appendLines(text, [thread])], anchor: newPin, undoable: true })
+	await Bun.sleep(30)
+	for (const part of ['his1', 'hers1', 'hers2', '"thread":"t0000001"']) expect(disk.text).toContain(part)
+})
 
 describe('a drawing note open as Markdown, with two lines of one shape that people changed at the same moment', () => {
 	const rect = (id: string, text: string) => ({ id, type: 'rectangle', x: 0, y: 0, w: 1, h: 1, text }) as DrawingElement

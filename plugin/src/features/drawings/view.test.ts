@@ -448,6 +448,21 @@ describe('saving while a change arrives from elsewhere', () => {
 		expect(elementsIn(vault.disk('Sketch'))).toEqual([pin])
 	})
 
+	// Mutant killed: left to the save two seconds later, which never comes.
+	test('the same, and Obsidian quits before that save: both are in the note by then', async () => {
+		const { quitObsidian } = await import('../../testing/quit')
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+		const { modify } = vault.app.vault
+		vault.app.vault.modify = () => Promise.reject(new Error('EBUSY'))
+		await expect(view.onClose()).rejects.toThrow('EBUSY')
+		vault.app.vault.modify = modify
+		vault.watch({ onModify() {} })
+		vault.outside('Sketch', noteText([rect, pin]))
+		await quitObsidian()
+		expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }, pin])
+	})
+
 	// Mutant killed: nothing said where the file can't be written at all.
 	test('closed while another program holds the file for longer: told, with the note’s text to copy, once', async () => {
 		const from = notices.length
@@ -946,6 +961,23 @@ describe('two people in one drawing, live', () => {
 		expect(Object.keys(shapes(b)).sort()).toEqual(['hers', 'mine', 'r1'])
 	})
 
+	// Mutant killed: merged against what the file held before the second change, where what the first put in looks taken out here.
+	test('another program changes the file twice, and the first time it can’t be taken in: both changes are in the note', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const { a, b } = await pair(noteText([rect]))
+			const throws = pinThrows(a.session)
+			a.vault.outside('Sketch', noteText([rect, pin]))
+			await settle()
+			throws.now = false
+			a.vault.outside('Sketch', noteText([{ ...rect, x: 40 }, pin]))
+			await until(() => shapes(b).r1.x === 40)
+			expect([a, b].map((p) => p.session.drawing.elements)).toEqual([[{ ...rect, x: 40 }, pin], [{ ...rect, x: 40 }, pin]])
+		} finally {
+			said.mockRestore()
+		}
+	})
+
 	/*
 		A view that throws. Up to 0.9.6 an error as another person's text arrived took it as read: the next change here wrote
 		the old drawing over theirs, for everybody. And nothing of the note was stored or sent any more (`LiveText`).
@@ -1230,3 +1262,44 @@ test("a reader's edit of a live drawing's file (the properties sidebar) isn't ta
 	// And it's said, not lost without a word.
 	expect(notices.some((n) => n.includes("isn't kept"))).toBe(true)
 })
+
+test("the same live link handed over again while the view shows another note already doesn't tie that note to it", async () => {
+	const { view, vault, session } = await openView({ Sketch: noteText([rect]), Plan: noteText([pin]) }, 'Sketch')
+	const { Awareness } = await import('y-protocols/awareness')
+	const Y = await import('yjs')
+	const asked: string[] = []
+	const link = {
+		changed() {},
+		awareness: new Awareness(new Y.Doc()),
+		readOnly: false,
+		mayTakeIn: async (now: string) => {
+			asked.push(now)
+			return true
+		}
+	}
+	view.liveAttach(link)
+	await view.loadFile(vault.file('Plan'))
+	view.liveAttach({ ...link })
+	vault.outside('Plan', noteText([pin, rect]))
+	await Bun.sleep(20)
+	// Taken in as a note that isn't live: the other note's others are never asked about it.
+	expect(asked).toEqual([])
+	expect(session.drawing.elements).toHaveLength(2)
+})
+
+for (const asks of ['this pane asks', 'another pane asked as this one still reads'])
+	test(`another file is put in the place of a live drawing, and ${asks}: what only the note has doesn't go into it`, async () => {
+		const { view, vault } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		const { Awareness } = await import('y-protocols/awareness')
+		const Y = await import('yjs')
+		const letGo = () => view.liveAttach(null)
+		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, mayTakeIn: async () => (letGo(), false) })
+		// (Drawn by somebody: in the note, and not in the file yet.)
+		view.liveIncoming(noteText([rect, pin]))
+		const other = noteText([{ ...rect, id: 'another' }])
+		vault.outside('Sketch', other)
+		if (asks !== 'this pane asks') queueMicrotask(letGo)
+		await Bun.sleep(30)
+		await view.save()
+		expect(vault.disk('Sketch')).toBe(other)
+	})
