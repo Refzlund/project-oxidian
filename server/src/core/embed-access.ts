@@ -1,4 +1,5 @@
 import { loosens, loosest } from '@oxidian/access';
+import { isInDoubt, withoutDoubt } from '@oxidian/metadata';
 import { classifyPath } from '@oxidian/paths';
 import { LEVEL_ORDER, LIMITS, stricter, type Level, type SharingAccess } from '@oxidian/protocol';
 import type { AgentPrivacy } from './agent-privacy';
@@ -19,8 +20,8 @@ import type { Sql } from './sql';
 
 	- A note SURELY names the file that Obsidian shows for its embed (`meaning`). The file is as open as the loosest of the notes
 	  that surely name it.
-	- Where Obsidian could show one file or another, the note MAY name each of them. A file that no note surely names is no
-	  more open than the strictest of those that may.
+	- Where Obsidian could show one file or another, the note MAY name each of them, as may one that shows a file only perhaps
+	  (metadata's `isInDoubt`). A file that no note surely names is no more open than the strictest of those that may.
 	- A note in its first wait says nothing yet: a file that somebody doesn't have goes by the note once that is open to them, and
 	  is open to them then. One that they have they keep meanwhile.
 
@@ -90,7 +91,7 @@ interface Embed {
 	owner: string;
 	/** The note's path, as `plain` spells it. */
 	from: string;
-	/** The link as it's written, spelled as `plain` does; null: what `embeds` keeps of it isn't in the note's facts now. */
+	/** The link as it's written, spelled as `plain` does; null: it's in doubt, or what `embeds` keeps of it isn't in the note's facts now. */
 	link: string | null;
 	target: string;
 }
@@ -347,7 +348,7 @@ export class EmbedAccess {
 	/** A note's embeds are about to change, or to be looked for from elsewhere as the note is moved. */
 	embedding(noteId: string, targets: readonly string[] = []): void {
 		for (const target of [...this.host.agentPrivacy.embedsIn(noteId), ...targets]) {
-			const name = baseName(plain(target));
+			const name = baseName(plain(withoutDoubt(target)));
 			this.embeds.delete(name);
 			this.drop(name);
 		}
@@ -369,7 +370,7 @@ export class EmbedAccess {
 
 	/** A note was worked out again that `recompute` doesn't follow up itself: one kept as a whole file. */
 	noteChanged(note: FileRow, editor: string | symbol | null): void {
-		const names = new Set(this.host.agentPrivacy.embedsIn(note.file_id).map((target) => baseName(plain(target))));
+		const names = new Set(this.host.agentPrivacy.embedsIn(note.file_id).map((target) => baseName(plain(withoutDoubt(target)))));
 		this.together(() => {
 			for (const name of names) for (const { id, owner } of [...this.ofName(name).values()]) if (owner === note.owner) this.settleAll(getFile(this.sql, id)!, this.host.changerOf(id, editor), { via: note.file_id });
 		});
@@ -601,12 +602,13 @@ export class EmbedAccess {
 	private embedsOf(name: string): Embed[] {
 		const known = this.embeds.get(name);
 		if (known) return known;
-		const embeds = this.host.agentPrivacy.embeddedAs(name).flatMap(({ noteId, target }): Embed[] => {
+		const embeds = this.host.agentPrivacy.embeddedAs(name).flatMap(({ noteId, target, inDoubt }): Embed[] => {
 			const note = this.note(noteId);
 			if (!note) return [];
 			const embed = { noteId, owner: note.owner, from: plain(note.path), target };
+			if (inDoubt) return [{ ...embed, link: null }];
 			// As it's written: `embeds` keeps it without its `./` or `/`.
-			const written = new Set(embedsOf(note.facts ?? '{}').filter((e) => plain(normaliseTarget(e)) === target).map((e) => plain(e.split('#')[0].split('|')[0].trim())));
+			const written = new Set(embedsOf(note.facts ?? '{}').filter((e) => !isInDoubt(e) && plain(normaliseTarget(e)) === target).map((e) => plain(e.split('#')[0].split('|')[0].trim())));
 			return written.size ? [...written].map((link) => ({ ...embed, link })) : [{ ...embed, link: null }];
 		});
 		this.embeds.set(name, embeds);

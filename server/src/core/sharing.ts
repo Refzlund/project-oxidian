@@ -1,4 +1,5 @@
 import { accessFor, agentSees, attachmentAccess, compileRule, loosest, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
+import { IN_DOUBT, isInDoubt, SHOWS_ANY } from '@oxidian/metadata';
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type Level, type PathSetting } from '@oxidian/protocol';
@@ -642,6 +643,7 @@ export class Sharing implements EmbedAccessHost {
 	changed(fileId: string, editor: Editor, created = false, was?: string, making = false): string[] {
 		const tightened = this.recompute(fileId, editor, created, was, making);
 		if (tightened.length) this.unreadNotes.closed(fileId);
+		this.lastShown.workedOut(fileId);
 		// (Nobody has a new one yet.)
 		if (!created) {
 			if (was !== undefined) this.agentMade.movedOn(fileId, was);
@@ -1091,14 +1093,17 @@ export class Sharing implements EmbedAccessHost {
 
 	private storeEmbeds(noteId: string, embeds: string[], editor: Editor): void {
 		const note = getFile(this.sql, noteId);
-		const before = this.embedsAny(noteId);
-		const targets = [...new Set(embeds.map(normaliseTarget))];
+		const before = this.agentPrivacy.embedsIn(noteId);
+		const targets = [...new Set(embeds.map((embed) => normaliseTarget(embed) + (isInDoubt(embed) ? IN_DOUBT : '')))];
 		this.agentPrivacy.embedsChanged(noteId, targets);
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
 		for (const target of targets) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
-		if (!note || !(before || targets.length)) return;
-		for (const { id } of this.attachments.of(note.owner).filter((file) => !file.embedded)) this.shown(id);
+		if (!note || !(before.length || targets.length)) return;
+		// (What a note shows only perhaps, or can't be told, says nothing of the others.)
+		if ([...before, ...targets].some((target) => !isInDoubt(target) && target !== SHOWS_ANY))
+			for (const { id } of this.attachments.of(note.owner).filter((file) => !file.embedded)) this.shown(id);
 		this.recomputeAttachments(note, editor, true);
+		this.lastShown.workedOut(noteId);
 	}
 
 	/**
@@ -1293,10 +1298,10 @@ export class Sharing implements EmbedAccessHost {
 		return notes.filter((note) => !this.agentMade.saysNothingOf(note, file));
 	}
 
-	/** Somebody's live notes with an embed. (In lower case by JavaScript, as embeds are kept: SQLite folds only ASCII.) */
+	/** Somebody's live notes with an embed, but for those that show it only perhaps. (In lower case by JavaScript, as embeds are kept: SQLite folds only ASCII.) */
 	private notesWith(embed: string, owner: string): NoteRef[] {
 		return this.attachments.ofEmbeds(nameOf(embed), `with ${owner} ${embed}`, () => {
-			const named = this.agentPrivacy.embeddedAs(nameOf(embed)).filter(({ written }) => written === embed);
+			const named = this.agentPrivacy.embeddedAs(nameOf(embed)).filter(({ written, inDoubt }) => written === embed && !inDoubt);
 			return named.flatMap(({ noteId }) => this.attachments.note(noteId) ?? []).filter((note) => note.owner === owner);
 		});
 	}

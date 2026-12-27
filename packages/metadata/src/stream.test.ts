@@ -1,40 +1,49 @@
 import { describe, expect, test } from 'bun:test';
 import type { FileFacts } from '@oxidian/protocol';
-import { createFactsReader, isPrivate, readFacts, START, type ParseError, type ParserState, type Result } from './index';
+import { createFactsReader, isPrivate, joinShows, readFacts, START, type ParseError, type ParserState, type Result } from './index';
 
-/** Facts read, sorted to compare; `error` beside them when only the frontmatter couldn't be read, with `saysPrivate` when it says that. */
-type Facts = { properties: Record<string, unknown>; tags: string[]; links: string[]; embeds: string[]; hasCode: boolean };
-type Unread = { error: string; saysPrivate?: true };
+/** Facts read, sorted to compare; `error` beside them when only the frontmatter couldn't be read, with `saysPrivate` when it says that; `shows` when there are any. */
+type Shown = { shows?: string[] };
+type Facts = { properties: Record<string, unknown>; tags: string[]; links: string[]; embeds: string[]; hasCode: boolean } & Shown;
+type Unread = { error: string; saysPrivate?: true } & Shown;
 type Norm = Unread | Facts | (Facts & Unread);
 
 const sorted = (xs: string[]) => [...new Set(xs)].sort();
 
 function norm(r: Result<FileFacts, ParseError>): Norm {
-	const unread: Unread = r.ok ? { error: '' } : { error: r.error.error, ...(r.error.saysPrivate && { saysPrivate: true }) };
+	const { shows } = r.ok ? r.value : r.error;
+	const shown: Shown = shows ? { shows: sorted(shows) } : {};
+	const unread: Unread = r.ok ? { error: '' } : { error: r.error.error, ...(r.error.saysPrivate && { saysPrivate: true }), ...shown };
 	const v = r.ok ? r.value : r.error.facts;
 	if (!v) return unread;
 	const facts = { properties: v.properties, tags: sorted(v.tags.map((t) => t.toLowerCase())), links: sorted(v.links), embeds: sorted(v.embeds), hasCode: v.hasCode };
-	return r.ok ? facts : { ...unread, ...facts };
+	return r.ok ? { ...facts, ...shown } : { ...unread, ...facts };
 }
 
 /**
  * Two pieces' facts as one note's, as the server joins a note's segments: an error with nothing read wins, and the
  * properties are the piece's the frontmatter closed in (the only one with any). One that couldn't be read says Private when either piece does.
+ * What either shows the note shows: as an embed, where the facts have those, and in `shows` where they don't.
  */
 function union(a: Norm, b: Norm): Norm {
 	const says = [a, b].some((x) => ('saysPrivate' in x && x.saysPrivate) || ('properties' in x && isPrivate(x.properties)));
-	const unread = (error: string): Unread => ({ error, ...(says && { saysPrivate: true }) });
+	const embeds = sorted([a, b].flatMap((x) => ('embeds' in x ? x.embeds : [])));
+	const shown = (listed: string[]): Shown => {
+		const shows = joinShows([a.shows ?? [], b.shows ?? [], embeds], new Set(listed));
+		return shows ? { shows: sorted(shows) } : {};
+	};
+	const unread = (error: string, listed: string[] = []): Unread => ({ error, ...(says && { saysPrivate: true }), ...shown(listed) });
 	if (!('tags' in a)) return unread(a.error);
 	if (!('tags' in b)) return unread(b.error);
 	const facts = {
 		properties: { ...a.properties, ...b.properties },
 		tags: sorted([...a.tags, ...b.tags]),
 		links: sorted([...a.links, ...b.links]),
-		embeds: sorted([...a.embeds, ...b.embeds]),
+		embeds,
 		hasCode: a.hasCode || b.hasCode,
 	};
 	const error = ('error' in a ? a.error : undefined) ?? ('error' in b ? b.error : undefined);
-	return error === undefined ? facts : { ...unread(error), ...facts };
+	return error === undefined ? { ...facts, ...shown(embeds) } : { ...unread(error, embeds), ...facts };
 }
 
 const whole = (path: string, text: string) => norm(readFacts(path, text));
@@ -120,6 +129,13 @@ const DOCS: [string, string][] = [
 	['twice.md', '\uFEFF---\r\nstatus: a\r\nstatus: b\r\n"Private" : # yes\r\n  "yes"\r\n---\r\n#t'],
 	['twice open.md', '---\rstatus: a\rstatus: b\rmeta:\r  private: true\rprivate: no # yes\r---\r#t'],
 	['long tag.md', `---\nprivate: 1\n---\n#t #${'a'.repeat(4100)}`],
+	[
+		'blocks.md',
+		'---\ncover: "[[a.png]]"\n---\n| ![[t.png\\|1]] |\r\n\r\n> ~~~ Oxidian-Drawing\r\n> {"type":"image","src":"caf\\u00e9\\/b.png"}\r\n> {"o":{"link":"[[P.pdf#page=1|x]]"},"link":"[[Q.pdf]]","type":"quote"}\n> {"text":"![[c.png\\n ![](d%20.png)", "src":"e.png\n> ~~~ \n' +
+			'x `` ```oxidian-sheet\n{"input":"![[f.png]]"\n```x\n{"pdfPart":"\ud83d\ude00","link":"[y](R.pdf)"}\n````\n<!-- oxidian-comments\n{"text":"![[g.png]]"}\n --> \n{"src":"h.png"}',
+	],
+	['files.md', '---\nexcalidraw-plugin: x\nexcalidraw-plugin: x\n---\n![[a.png]]\n## Embedded Files\n1: [[b.png]]\r\n2: [[c.pdf#p|d]]\n%%\n3: [[e.png]]'],
+	['no metadata.md', '---\nsee: "[x]()"\ncover: a.png\n---\n![[b.png]] #t\n```oxidian-drawing\n{"src":"c.png"}\n```'],
 ];
 
 describe('streaming gives the same facts as one read', () => {
@@ -180,6 +196,9 @@ describe('streaming gives the same facts as one read', () => {
 		expect(whole('twice.md', DOCS[11]![1])).toMatchObject({ error: 'frontmatter', saysPrivate: true, tags: ['t'] });
 		expect(whole('twice open.md', DOCS[12]![1])).toEqual({ error: 'frontmatter', properties: {}, tags: ['t'], links: [], embeds: [], hasCode: false });
 		expect(whole('long tag.md', DOCS[13]![1])).toEqual({ error: 'unknown', saysPrivate: true });
+		expect(whole('blocks.md', DOCS[14]![1])).toMatchObject({ embeds: ['t.png'], shows: sorted(['a.png', 'café/b.png', 'P.pdf|?', 'd .png', 'e.png', 'f.png', 'R.pdf', 'g.png|?']) });
+		expect(whole('files.md', DOCS[15]![1])).toMatchObject({ error: 'frontmatter', embeds: ['a.png'], shows: ['b.png', 'c.pdf'] });
+		expect(whole('no metadata.md', DOCS[16]![1])).toMatchObject({ error: 'frontmatter', embeds: [], shows: ['a.png', 'b.png', 'c.png'] });
 	});
 });
 

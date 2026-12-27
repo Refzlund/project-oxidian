@@ -15,8 +15,10 @@ export type { FileFacts };
  * `saysPrivate`: something in the note's block says that it's Private all the same (private.ts), be the block one
  * YAML can't read, or one that never closes (`frontmatter` too then, with `facts`: without such a line, that note
  * has no block, and nothing is wrong with it).
+ *
+ * `shows`: the files the note shows all the same, but for those `facts` has as embeds (shows.ts).
  */
-export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; saysPrivate?: true; facts?: FileFacts };
+export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; saysPrivate?: true; shows?: string[]; facts?: FileFacts };
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
 /** Longest partial link target or tag the reader holds between pieces. */
@@ -160,9 +162,59 @@ export interface ParserState {
 	/**
 	 * The frontmatter is too large to read (`failed`), and hasn't closed yet: its lines are still looked at for one
 	 * that says Private (private.ts `BlockLines`). `line`: the current one so far, up to ENTRY_MAX characters.
+	 * `says`: one did. `embeds`: they're read for embeds alone, as the block may never close.
 	 * Present only then, as `noMetadata` is.
 	 */
-	skim?: OpenEntry & { line: string };
+	skim?: OpenEntry & { line: string; says?: true; embeds: InlineState };
+	/** What shows files in another way than by an embed (shows.ts), while one is open or about to be. Present only then. */
+	shows?: { mark?: OwnMark; block?: OwnBlock; files?: FileList };
+}
+
+/** What may open a block of ours: a fence, or `<!--`, and its first word. */
+export interface OwnMark {
+	/** What it begins with: a backtick, `~` or `<`. */
+	c: string;
+	/** How many characters of the fence, or of `<!--`, there are. */
+	n: number;
+	/** A space follows it. */
+	gap?: true;
+	/** The word so far, in lower case. */
+	word: string;
+}
+
+/** An open block of ours: a line of JSON for each thing in it. All but the first three are of its current line. */
+export interface OwnBlock {
+	/** What closes it: `-->`, or the character of a fence, at least `least` times. */
+	ends: string;
+	least: number;
+	/** The note only has it as text, in a block of code of its own or in a comment. */
+	isText?: true;
+	/** How much of a closing line the current one has been so far; -1: it's another. */
+	end: number;
+	/** A space follows that. */
+	gap?: true;
+	/** Whether an odd number of quotes went by: braces are text then. */
+	quoted: boolean;
+	/** What stood between the two quotes before, when it's short: a key, if a colon follows. */
+	word: string;
+	/** The key that the text being read is the value of. */
+	key: string;
+	/** What stands between quotes, read so far, up to LIMIT; `long`: there was more. */
+	value: string;
+	long: boolean;
+	/** A JSON escape so far, from its backslash on. */
+	esc: string;
+	/** The objects that are open, outermost first: what each says it is, and its link. `over`: how many more there are. */
+	objects: { type: string; link: string }[];
+	over?: number;
+	/** Where an embed in the text is being read. */
+	embed: InlineState | null;
+}
+
+/** In an Excalidraw note: whether the lines are those of its list of files, and the current one so far, up to LIMIT. */
+export interface FileList {
+	listed: boolean;
+	line: string;
 }
 
 export const newInline = (): InlineState => ({

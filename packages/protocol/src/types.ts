@@ -35,6 +35,11 @@ export interface FileFacts {
 	tags: string[];
 	links: string[];
 	embeds: string[];
+	/**
+	 * Files it shows in another way than by an embed (metadata shows.ts): pictures in the properties, what stands in Oxidian's own blocks.
+	 * One that ends in `|?` it may only name; `*` stands for others, that couldn't be told. Absent: none.
+	 */
+	shows?: string[];
 	/** The file holds code that plugins run (dataviewjs, scripts). */
 	hasCode: boolean;
 }

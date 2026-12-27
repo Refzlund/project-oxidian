@@ -31,6 +31,8 @@ const cases: [string, string[]][] = [
 	['a block too large to read that says Private at its end', ['---\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), 'priv', 'ate: true\n---\n#t\n', '#u\n']],
 	['a block too large to read that says Private at its start', ['---\nprivate: yes\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), '---\n#t\n', '#u\n']],
 	['a block too large to read that says nothing of Private', ['---\n', ...Array.from({ length: 5 }, () => 'k: value\n'.repeat(2000)), '---\nprivate: true\n#t\n', '#u\n']],
+	['a drawing cut in two, with a picture that is embedded further down too', ['---\ncover: "[[a.png]]"\n---\n```oxidian-drawing\n{"type":"image","src":"b.p', 'ng"}\n{"type":"image","src":"c.png"}\n```\n', '![[c.png]]\n']],
+	['a drawing after a tag too long to read', [`#${'b'.repeat(4200)}\n`, '```oxidian-drawing\n{"type":"stamp","link":"[[b.png]]"}\n', '```\n![[c.png]]\n']],
 ];
 
 for (const [name, parts] of cases) {
@@ -95,6 +97,6 @@ test('reading a note of one segment again reads its text whole', () => {
 
 test("a note whose frontmatter Obsidian's reader throws on keeps no tags, links or embeds from any segment", () => {
 	const r = segmented(cases.find(([name]) => name.startsWith('a link Obsidian throws on, closed in the first'))![1]);
-	expect(JSON.parse(r.facts)).toEqual({ error: 'frontmatter', properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
+	expect(JSON.parse(r.facts)).toEqual({ error: 'frontmatter', properties: {}, tags: [], links: [], embeds: [], shows: ['p.png'], hasCode: true, reader: FACTS_READER });
 	expect(r.private).toBe(true);
 });

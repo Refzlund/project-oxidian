@@ -301,6 +301,8 @@ function wikiChar(s: InlineState, c: string, o: Out): void {
 	if (s.part > 0 || s.ext) return;
 	if (c === '|' || c === '#') {
 		s.part = 1;
+		// In a table a pipe is written `\|`.
+		if (c === '|' && s.buf.endsWith('\\')) s.buf = s.buf.slice(0, -1);
 		return;
 	}
 	addBuf(s, c, o);

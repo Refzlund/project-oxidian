@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createFactsReader, FACTS_READER, readFacts, START, storedFacts, viewFacts, type ParserState } from './index';
+import { createFactsReader, FACTS_READER, readFacts, SHOWS_ANY, START, storedFacts, viewFacts, type ParserState } from './index';
 
 const BODY = { tags: ['t'], links: ['L'], embeds: [], hasCode: false };
 
@@ -9,7 +9,7 @@ test('kept facts: what was read; an error beside the rest when only the frontmat
 	expect(storedFacts(readFacts('n.md', '---\na: [\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY, reader });
 	expect(storedFacts(readFacts('n.md', '---\nstatus:open\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', properties: {}, ...BODY, reader });
 	expect(storedFacts(readFacts('n.md', '---\nprivate:true\n---\n#t [[L]]'))).toEqual({ error: 'frontmatter', saysPrivate: true, properties: {}, ...BODY, reader });
-	expect(storedFacts(readFacts('n.md', '---\nx: ' + 'y'.repeat(1 << 20) + '\n---\n#t'))).toEqual({ error: 'frontmatter', reader });
+	expect(storedFacts(readFacts('n.md', '---\nx: ' + 'y'.repeat(1 << 20) + '\n---\n#t'))).toEqual({ error: 'frontmatter', shows: [SHOWS_ANY], reader });
 	expect(storedFacts(readFacts('n.md', '#' + 'a'.repeat(5000)))).toEqual({ error: 'unknown', reader });
 	expect(storedFacts(readFacts('n.md', '---\nprivate: true\n---\n#' + 'a'.repeat(5000)))).toEqual({ error: 'unknown', saysPrivate: true, reader });
 });
@@ -25,7 +25,7 @@ test('kept facts name the reader version last, which a view passes on when kept,
 
 test("a frontmatter text Obsidian's reader throws on leaves the note no metadata, as in Obsidian, failing closed", () => {
 	const note = '---\nprivate: false\nsee:\n  - a: "[x]( )"\n---\n#t [[L]] ![[p.png]]\n```dataviewjs\n```\n';
-	expect(storedFacts(readFacts('n.md', note))).toEqual({ error: 'frontmatter', properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
+	expect(storedFacts(readFacts('n.md', note))).toEqual({ error: 'frontmatter', shows: ['p.png'], properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
 	expect(viewFacts(storedFacts(readFacts('n.md', note)))).toEqual({ properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
 });
 
@@ -56,6 +56,6 @@ test('a stored v1 state goes on where no frontmatter is open, and fails closed w
 	expect(plain.facts).toEqual({ ok: true, value: { properties: {}, tags: ['t'], links: [], embeds: [], hasCode: false } });
 	expect(plain.endState.v).toBe(2);
 	const old = { props: { private: true }, line: '', size: 14, key: null, mode: 'none', style: '', indent: -1, lines: [] };
-	expect(read(v1({ start: false, fm: old }), 'tags: [x]\n---\n#t').facts).toEqual({ ok: false, error: { error: 'frontmatter', message: 'the frontmatter is too large to read' } });
+	expect(read(v1({ start: false, fm: old }), 'tags: [x]\n---\n#t').facts).toEqual({ ok: false, error: { error: 'frontmatter', message: 'the frontmatter is too large to read', shows: [SHOWS_ANY] } });
 	expect(read(v1({ start: false, probe: { n: 2, sp: 0 } }), '-\na: 1\n---\n').facts.ok).toBe(false);
 });

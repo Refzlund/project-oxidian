@@ -16,6 +16,12 @@ export interface UpdatedVault {
 	agent(name: string): Principal;
 	/** Makes files, a note with this text or a picture of this content, and leaves them alone for a while. */
 	put(files: Record<string, string>, by?: Principal): void;
+	/** The same, and time goes on by itself (`wait`). */
+	add(files: Record<string, string>, by?: Principal): void;
+	/** A note has this text from now on. */
+	write(path: string, text: string, by?: Principal): void;
+	/** Everything is left alone for a while. */
+	wait(): void;
 	/** Moves the file at a path, or deletes it, and leaves it alone for a while. */
 	move(path: string, to: string | null): void;
 	/** The server starts again as after an update: it works out every file anew. */
@@ -56,7 +62,16 @@ export function updatedVault(alone = false): UpdatedVault {
 			const { person, device } = core.agentSignIn(agentId, `key of ${name}`, { name: 'cloud' });
 			return { vault: 'v', person, device };
 		},
-		put(files, by = arthur) {
+		wait,
+		put(files, by) {
+			v.add(files, by);
+			wait();
+		},
+		write(path, text, by = arthur) {
+			const { fileId } = core.snapshot(by).files.find((f) => f.path === path)!;
+			(core as unknown as { setNoteText(p: Principal, id: string, text: string): void }).setNoteText(by, fileId, text);
+		},
+		add(files, by = arthur) {
 			for (const [path, text] of Object.entries(files)) {
 				if (path.endsWith('.md')) commit(by, { op: 'note', path, update: noteOf(text), mtime: 1 });
 				else {
@@ -64,7 +79,6 @@ export function updatedVault(alone = false): UpdatedVault {
 					commit(by, { op: 'put', path, base: null, hash: text, size: text.length, mtime: 1, chunks: [{ hash: `chunk of ${text}`, size: text.length }] });
 				}
 			}
-			wait();
 		},
 		move(path, to) {
 			const { fileId, version } = core.snapshot(arthur).files.find((f) => f.path === path)!;

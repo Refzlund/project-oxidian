@@ -1,6 +1,6 @@
 import { agentSees } from '@oxidian/access';
 import { classifyPath } from '@oxidian/paths';
-import { isPrivate } from '@oxidian/metadata';
+import { isInDoubt, isPrivate, withoutDoubt } from '@oxidian/metadata';
 import { LIMITS, type Level } from '@oxidian/protocol';
 import { AGENT_EDITOR, editorOf, type Reader } from './access';
 import type { AgentReader, Agents } from './agents';
@@ -132,20 +132,21 @@ export class AgentPrivacy {
 	private itself(row: FileRow, agentId: string): Standing['says'] {
 		if (this.marked(row)) return 'private';
 		if (this.isNote(row)) return saysOf(row);
-		const naming = this.notesNaming(row);
+		const all = this.notesNaming(row).map((by) => ({ ...by, open: this.openOf(by, row.owner, agentId) }));
+		// (Notes that show it only perhaps close it where they're Private, and open nothing.)
+		const naming = all.filter((by) => !by.inDoubt || by.open < by.notes.length);
 		if (!naming.length) return this.wasPrivate(row.file_id) ? 'unread' : 'open';
-		const open = naming.map((by) => ({ target: by.target, all: by.notes.length, open: this.openOf(by, row.owner, agentId) }));
-		return open.every((by) => by.open === by.all) || open.some((by) => by.open > 0 && this.surelyMeans(by.target, row)) ? 'open' : 'private';
+		return naming.every((by) => by.open === by.notes.length) || naming.some((by) => !by.inDoubt && by.open > 0 && this.surelyMeans(by.target, row)) ? 'open' : 'private';
 	}
 
 	/** How many of somebody's notes with an embed aren't Private to an agent. Kept (attachments.ts), as many files may go by the same notes. */
-	private openOf({ target, notes, areNotes }: NamedBy, owner: string, agentId: string): number {
+	private openOf({ target, inDoubt, notes, areNotes }: NamedBy, owner: string, agentId: string): number {
 		const { attachments } = this.sharing;
 		const isPrivate = (note: NoteRef) => this.saysPrivate(getFile(this.sql, note.file_id)!, agentId);
 		// (What is no note any more goes by others in its turn.)
 		if (!areNotes) return notes.filter((note) => !isPrivate(note)).length;
 		const known = (note: NoteRef) => attachments.ofFile(note.file_id, `private ${agentId}`, () => isPrivate(note));
-		return attachments.ofName(baseName(target), `open ${agentId} ${owner} ${target}`, () => notes.filter((note) => !known(note)).length);
+		return attachments.ofName(baseName(target), `open ${agentId} ${owner} ${inDoubt} ${target}`, () => notes.filter((note) => !known(note)).length);
 	}
 
 	/**
@@ -223,7 +224,7 @@ export class AgentPrivacy {
 		this.sharing.embedAccess.embedding(noteId, now);
 		if (!this.byName) return;
 		for (const target of this.embedsIn(noteId)) {
-			const name = baseName(plain(target));
+			const name = baseName(plain(withoutDoubt(target)));
 			this.byName.set(name, (this.byName.get(name) ?? []).filter((e) => e.noteId !== noteId));
 		}
 		for (const target of now) addTo(this.byName, noteId, target);
@@ -239,30 +240,31 @@ export class AgentPrivacy {
 		const { byTarget, fromNotes } = this.embedsOfName(baseName(path));
 		// Every end of the path from a folder on, and those from a note.
 		const targets = new Set([...path.split('/').map((_, i, parts) => parts.slice(i).join('/')), ...fromNotes]);
-		return [...targets].flatMap((target) => {
-			const ids = byTarget.get(target);
+		return [...targets].flatMap((target) => [byTarget.sure.get(target), byTarget.inDoubt.get(target)].flatMap((ids, i) => {
 			if (!ids || (target !== path && this.isWholePath(target))) return [];
-			const by = this.sharing.attachments.ofEmbeds(baseName(path), `by ${row.owner} ${target}`, () => {
+			const inDoubt = i > 0;
+			const by = this.sharing.attachments.ofEmbeds(baseName(path), `by ${row.owner} ${inDoubt} ${target}`, () => {
 				const notes = ids.flatMap((id) => this.sharing.attachments.note(id) ?? []).filter((note) => note.owner === row.owner);
-				return { target, notes, areNotes: notes.every((note) => this.isNote(note)) };
+				return { target, inDoubt, notes, areNotes: notes.every((note) => this.isNote(note)) };
 			});
 			// (One that says nothing of the file doesn't count. The same list otherwise, for what is kept by it.)
 			const notes = this.sharing.naming(by.notes, row);
 			if (notes.length === by.notes.length) return notes.length ? [by] : [];
 			return notes.length ? [{ ...by, notes, areNotes: false }] : [];
-		});
+		}));
 	}
 
 	/** The embeds that end in a file name: by what they say, the notes they're in; and which of them are paths relative to the note. */
-	private embedsOfName(name: string): { byTarget: Map<string, string[]>; fromNotes: string[] } {
+	private embedsOfName(name: string): { byTarget: { sure: Map<string, string[]>; inDoubt: Map<string, string[]> }; fromNotes: string[] } {
 		return this.sharing.attachments.ofEmbeds(name, 'by target', () => {
-			const byTarget = new Map<string, string[]>();
-			for (const { noteId, target } of this.embeddedAs(name)) {
-				const ids = byTarget.get(target);
+			const byTarget = { sure: new Map<string, string[]>(), inDoubt: new Map<string, string[]>() };
+			for (const { noteId, target, inDoubt } of this.embeddedAs(name)) {
+				const by = inDoubt ? byTarget.inDoubt : byTarget.sure;
+				const ids = by.get(target);
 				if (ids) ids.push(noteId);
-				else byTarget.set(target, [noteId]);
+				else by.set(target, [noteId]);
 			}
-			return { byTarget, fromNotes: [...byTarget.keys()].filter((target) => target.split('/').includes('..')) };
+			return { byTarget, fromNotes: [...byTarget.sure.keys(), ...byTarget.inDoubt.keys()].filter((target) => target.split('/').includes('..')) };
 		});
 	}
 
@@ -515,7 +517,7 @@ export class AgentPrivacy {
 		const now = new Map([...files.keys()].map((id) => [id, getFile(this.sql, id)]));
 		for (const [id, { embedded }] of files) {
 			const row = now.get(id);
-			if (embedded && row && !row.deleted && !this.notesNaming(row).length) this.sql.run('INSERT OR IGNORE INTO private_pictures (file_id) VALUES (?)', id);
+			if (embedded && row && !row.deleted && this.notesNaming(row).every((by) => by.inDoubt)) this.sql.run('INSERT OR IGNORE INTO private_pictures (file_id) VALUES (?)', id);
 		}
 		const live = [...now.values()].filter((row): row is FileRow => !!row && !row.deleted && row.scope === 'vault');
 		// Notes first: a picture goes by the notes that embed it, and by what is kept of those.
@@ -744,22 +746,26 @@ interface Watched {
 /** Somebody's live notes that say the same to embed a file. `areNotes`: each is one still, by its path. */
 interface NamedBy {
 	target: string;
+	/** They show it only perhaps. */
+	inDoubt: boolean;
 	notes: readonly NoteRef[];
 	areNotes: boolean;
 }
 
-/** An embed as it's looked up: its note, and what it says, spelled as `plain` does, and as `embeds` keeps it. */
+/** An embed as it's looked up: its note, and what it says, spelled as `plain` does, and as `embeds` keeps it (metadata's `isInDoubt` and all). */
 export interface Named {
 	noteId: string;
 	target: string;
 	written: string;
+	inDoubt: boolean;
 }
 
 function addTo(byName: Map<string, Named[]>, noteId: string, written: string): void {
-	const target = plain(written);
+	const target = plain(withoutDoubt(written));
+	const named = { noteId, target, written, inDoubt: isInDoubt(written) };
 	const list = byName.get(baseName(target));
-	if (list) list.push({ noteId, target, written });
-	else byName.set(baseName(target), [{ noteId, target, written }]);
+	if (list) list.push(named);
+	else byName.set(baseName(target), [named]);
 }
 
 /** Whether a change to a file isn't its owner's own, nor the system's (a hand-over). */

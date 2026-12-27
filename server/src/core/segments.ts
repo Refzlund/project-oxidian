@@ -1,4 +1,4 @@
-import { createFactsReader, frontmatterBlock, isPrivate, stamp, START, storedFacts, viewFacts, type ParserState, type StoredFacts } from '@oxidian/metadata';
+import { createFactsReader, frontmatterBlock, isPrivate, joinShows, SHOWS_ANY, stamp, START, storedFacts, viewFacts, type ParserState, type StoredFacts } from '@oxidian/metadata';
 import { docFrom, fileOfKey, layoutText, segmentKey, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { LIMITS, SyncError, type FileFacts } from '@oxidian/protocol';
 import { factsOf, type NoteFacts, type NoteHost } from './notes';
@@ -312,13 +312,22 @@ export class NoteSegments {
  * is (failing closed). A frontmatter that gives no properties keeps the note's facts beside its error, as one read
  * whole would (`storedFacts`), and stamped as it would be; one Obsidian's reader throws on carries that to every
  * segment after it (the parser state's `noMetadata`), so all of them read as empty. One that couldn't be read is Private when any segment
- * says so, in properties that could be read included.
+ * says so, in properties that could be read included. What it shows (`shows`) is from all of them too: of an unknown one, whatever it embeds as well.
  */
 function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts {
-	const all: StoredFacts[] = segs.map((s) => s?.facts ?? { error: 'unread' });
+	const all: StoredFacts[] = segs.map((s) => s?.facts ?? { error: 'unread', shows: [SHOWS_ANY] });
 	const read = all.map(viewFacts);
 	const saysPrivate = all.some((f) => ('saysPrivate' in f && f.saysPrivate) || ('properties' in f && isPrivate(f.properties)));
-	const unreadable = (error: string, facts?: FileFacts): NoteFacts => ({ private: saysPrivate || wasPrivate, facts: JSON.stringify(stamp({ error, ...(saysPrivate && { saysPrivate }), ...facts })) });
+	const embeds = [...new Set(all.flatMap((f) => ('embeds' in f ? f.embeds : [])))];
+	/** What they show beside what is listed. */
+	const beside = (listed: readonly string[]) => {
+		const shows = joinShows([...all.map((f) => f.shows ?? []), embeds], new Set(listed));
+		return shows && { shows };
+	};
+	const unreadable = (error: string, facts?: FileFacts): NoteFacts => ({
+		private: saysPrivate || wasPrivate,
+		facts: JSON.stringify(stamp({ error, ...(saysPrivate && { saysPrivate }), ...beside(facts?.embeds ?? []), ...facts }))
+	});
 	const bad = all.find((f, i): f is { error: string } => read[i] === null);
 	if (bad) return unreadable(bad.error);
 	const ok = read as FileFacts[];
@@ -331,11 +340,11 @@ function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts
 		properties: closed < 0 ? {} : ok[closed].properties,
 		tags: uniq(ok.flatMap((f) => f.tags)),
 		links: uniq(ok.flatMap((f) => f.links)),
-		embeds: uniq(ok.flatMap((f) => f.embeds)),
+		embeds,
 		hasCode: ok.some((f) => f.hasCode)
 	};
 	if (unread) return unreadable(unread.error, facts);
-	return { private: isPrivate(facts.properties), facts: JSON.stringify(stamp(facts)) };
+	return { private: isPrivate(facts.properties), facts: JSON.stringify(stamp({ ...facts, ...beside(embeds) })) };
 }
 
 function sameVector(a: Uint8Array, b: Uint8Array): boolean {

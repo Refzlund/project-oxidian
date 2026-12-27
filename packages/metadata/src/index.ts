@@ -4,6 +4,7 @@ export type { FactsReader } from './reader';
 export { createFactsReader, readFacts } from './reader';
 export { isPrivate } from './private';
 export { frontmatterBlock } from './head';
+export { IN_DOUBT, isInDoubt, joinShows, SHOWS_ANY, withoutDoubt } from './shows';
 export type { StoredFacts, ViewFacts } from './stored';
 export { FACTS_READER, stamp, storedFacts, viewFacts } from './stored';
 export type { YamlRead } from './frontmatter';

@@ -1,3 +1,4 @@
+import { isInDoubt, SHOWS_ANY, withoutDoubt } from '@oxidian/metadata';
 import { Y } from '@oxidian/notes';
 import { classifyPath } from '@oxidian/paths';
 import type { ErrorCode } from '@oxidian/protocol';
@@ -19,6 +20,8 @@ import type { Sql } from './sql';
 	that others read to embed it. Its owner is told, and finds it in their list (`Sharing.heldFiles`).
 
 	→ KEY: by the file's name alone, wherever it is, and by anything that could be an embed: one too many only waits for its owner.
+	→ NOTE: of some notes not every file they show can be told (metadata's SHOWS_ANY). While one is closed to somebody, a new attachment of
+	  its owner's waits too. (Only a new one: what others have by now they keep.)
 */
 
 /** What a device is told of an edit that it then puts aside: the others it sends again. */
@@ -65,10 +68,11 @@ export class LastShown {
 		if (note.scope !== 'vault') return;
 		const stays = new Set(facts === null ? [] : embedsOf(facts));
 		const named = [...new Set([note.facts, facts].flatMap((some) => (some ? namedIn(some) : [])))];
-		const went = named.filter((target) => !stays.has(target));
+		// (One that was in doubt and surely is shown now hasn't gone.)
+		const went = named.filter((target) => !stays.has(target) && !stays.has(withoutDoubt(target)));
 		const gone = namesOf(went).filter(isFile);
 		if (!gone.length) return;
-		const staying = new Set(namesOf([...stays]));
+		const staying = new Set(namesOf([...stays].filter((target) => !isInDoubt(target))));
 		if (editor === note.owner) this.known = new Set(went.map(normaliseTarget).filter((target) => !staying.has(nameOf(target))));
 		else this.news.add(note.owner);
 		if (!this.sharing.closedToSomebody(note)) return;
@@ -80,26 +84,37 @@ export class LastShown {
 		if (!names.length) return;
 		this.sql.tx(() => {
 			this.keep(person, names);
-			const files =
-				names === 'any'
-					? this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND kind = 'blob' AND deleted = 0 AND created >= ?", person, this.now() - BEFORE_MS)
-					: this.sharing.attachments.named(names, person).map(({ id }) => getFile(this.sql, id)!);
-			for (const row of files) {
-				// (One that a note embeds goes by that, and one that others have is no new one.)
-				if (!this.isAttachment(row) || this.sharing.isHad(row.file_id) || this.sharing.embedders(row).length) continue;
-				this.sharing.agentPrivacy.telling([row.file_id], null, () => {
-					this.wait(row);
-					this.sharing.changed(row.file_id, null);
-				});
-			}
+			this.holdNew(person, names);
 		});
+	}
+
+	/** A note was worked out again, and may be closed to somebody from now on: with files that couldn't be told, new attachments wait (`made`). */
+	workedOut(noteId: string): void {
+		const note = this.showsUntold(noteId) ? getFile(this.sql, noteId) : null;
+		if (note && !note.deleted && this.sharing.closedToSomebody(note)) this.holdNew(note.owner, 'any');
+	}
+
+	/** Somebody's attachments of these names wait: those that nobody has and no note embeds. */
+	private holdNew(person: string, names: Names): void {
+		const files =
+			names === 'any'
+				? this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND kind = 'blob' AND deleted = 0 AND created >= ?", person, this.now() - BEFORE_MS)
+				: this.sharing.attachments.named(names, person).map(({ id }) => getFile(this.sql, id)!);
+		for (const row of files) {
+			// (One that a note embeds goes by that, and one that others have is no new one.)
+			if (!this.isAttachment(row) || this.sharing.isHad(row.file_id) || this.sharing.embedders(row).length) continue;
+			this.sharing.agentPrivacy.telling([row.file_id], null, () => {
+				this.wait(row);
+				this.sharing.changed(row.file_id, null);
+			});
+		}
 	}
 
 	/** A new file is made, and who sees it is about to be worked out. Returns whether it waits here. */
 	made(row: FileRow): boolean {
 		if (!this.isAttachment(row)) return false;
 		const kept = this.sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ? OR key = ?', keyOf(row.owner, nameOf(row.path)), keyOf(row.owner, ANY));
-		if (!kept.some(({ value }) => Number(value) > this.now())) return false;
+		if (!kept.some(({ value }) => Number(value) > this.now()) && !this.cantTell(row.owner)) return false;
 		this.wait(row);
 		return true;
 	}
@@ -174,6 +189,18 @@ export class LastShown {
 		put(ANY);
 	}
 
+	/** Whether a note of somebody's that is closed to anybody shows files that couldn't be told. */
+	private cantTell(owner: string): boolean {
+		return this.sharing.agentPrivacy.embeddedAs(SHOWS_ANY).some(({ noteId }) => {
+			const note = getFile(this.sql, noteId);
+			return note?.owner === owner && !note.deleted && this.sharing.closedToSomebody(note);
+		});
+	}
+
+	private showsUntold(noteId: string): boolean {
+		return this.sharing.agentPrivacy.embeddedAs(SHOWS_ANY).some((shown) => shown.noteId === noteId);
+	}
+
 	/** As an attachment stands that a note has let go of: to other people (`embedded_ever`), and to its owner's agents. */
 	private wait(row: FileRow): void {
 		this.sql.run('UPDATE files SET embedded_ever = 1 WHERE file_id = ?', row.file_id);
@@ -223,7 +250,9 @@ type Names = readonly string[] | 'any';
  *   like an embed. A piece of a note doesn't say whether it began within a block of code, say.
  */
 export function embeddedNames(text: string): Names {
-	const targets = namedIn(factsOf('x.md', text, true).facts);
+	const { facts } = factsOf('x.md', text, true);
+	if (showsAny(facts)) return 'any';
+	const targets = namedIn(facts);
 	let places = 0;
 	for (const [, target] of text.matchAll(/!\[\[([^\]\n]+)/g)) {
 		if (++places > PLACES_MAX) return 'any';
@@ -240,13 +269,20 @@ export function embeddedNames(text: string): Names {
 	return namesOf(targets.flatMap((target) => [target, decoded(target)]));
 }
 
-/** The names of the files that a file's facts say it embeds. */
-export const namesInFacts = (facts: string): string[] => namesOf(namedIn(facts));
+/** The names of the files that a file's facts say it shows. */
+export const namesInFacts = (facts: string): Names => (showsAny(facts) ? 'any' : namesOf(namedIn(facts)));
 
-const namedIn = (facts: string): string[] => ((JSON.parse(facts) as { embeds?: string[] }).embeds ?? []).filter((target) => !WEB.test(target));
+/** What stored facts say of the files a note shows, whether they could be read as a whole or not (unlike `embedsOf`). */
+type Showing = { embeds?: string[]; shows?: string[] };
+const showsAny = (facts: string): boolean => (JSON.parse(facts) as Showing).shows?.includes(SHOWS_ANY) ?? false;
+
+function namedIn(facts: string): string[] {
+	const { embeds = [], shows = [] } = JSON.parse(facts) as Showing;
+	return [...embeds, ...shows].filter((target) => target !== SHOWS_ANY && !WEB.test(target));
+}
 
 const namesOf = (targets: readonly string[]): string[] =>
-	[...new Set(targets.flatMap((target) => (WEB.test(target) ? [] : [nameOf(normaliseTarget(target)), nameOf(target.trim())])))].filter(Boolean);
+	[...new Set(targets.map(withoutDoubt).flatMap((target) => (WEB.test(target) ? [] : [nameOf(normaliseTarget(target)), nameOf(target.trim())])))].filter(Boolean);
 
 const WEB = /^\s*[a-z][a-z\d+.-]*:\/\//i;
 /** Where the address of an image may end. */

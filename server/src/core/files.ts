@@ -9,6 +9,7 @@ import {
 	type FileMeta,
 	type LogEntry
 } from '@oxidian/protocol';
+import { SHOWS_ANY, withoutDoubt } from '@oxidian/metadata';
 import { adminOnly, classifyPath, scopeOf, syncs } from '@oxidian/paths';
 import { AGENT_EDITOR, editorOf, mayWritePath, type Reader } from './access';
 import { chunksOf, getFile, pathKey, toMeta, type FileRow } from './rows';
@@ -965,20 +966,24 @@ export function withoutOwner(path: string): string | null {
 }
 
 /**
- * The embeds in a note's stored facts; none while they carry an error. A note whose frontmatter gives no properties
- * keeps its embeds beside the error (for views), but its access is unread, so it must not open up an attachment:
- * with none recorded, what it embedded keeps what it had (Sharing.levelBy, "orphaned"). One that says Private all the
- * same is as closed as any Private note, and its embeds count as that one's do.
+ * The files a note shows, by its stored facts, as `Sharing.setEmbeds` takes them: its embeds, and what it shows in another way (metadata's
+ * shows.ts: one may be in doubt, and SHOWS_ANY stands for some that couldn't be told). Of facts that carry an error only that last: a note
+ * whose frontmatter gives no properties keeps its embeds beside the error (for views), but its access is unread, and with none recorded
+ * what it embedded keeps what it had (Sharing.levelBy, "orphaned"). One that says Private counts as any Private note.
  */
 export function embedsOf(facts: string): string[] {
 	try {
-		const parsed = JSON.parse(facts) as { embeds?: unknown; error?: unknown; saysPrivate?: unknown };
-		if (parsed.error !== undefined && parsed.saysPrivate !== true) return [];
-		return Array.isArray(parsed.embeds) ? parsed.embeds.filter((e): e is string => typeof e === 'string') : [];
+		const parsed = JSON.parse(facts) as { embeds?: unknown; shows?: unknown; error?: unknown; saysPrivate?: unknown };
+		const shows = textsOf(parsed.shows);
+		if (parsed.error !== undefined && parsed.saysPrivate !== true) return shows.filter((name) => name === SHOWS_ANY);
+		// (No embed is in doubt, whatever it's called.)
+		return [...textsOf(parsed.embeds).map(withoutDoubt), ...shows];
 	} catch {
 		return [];
 	}
 }
+
+const textsOf = (list: unknown): string[] => (Array.isArray(list) ? list.filter((e): e is string => typeof e === 'string') : []);
 
 /** The device a commit's new files came from, with its live-edit count when it committed them (the marker). */
 export interface Hold {

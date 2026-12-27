@@ -1,9 +1,11 @@
 import { breaksObsidianReader, fmFacts, readProperties } from './frontmatter';
 import { step, type Out } from './inline';
 import { BlockLines, ENTRY_MAX, isPrivate, linesSayPrivate, YAML_MAX } from './private';
+import { embedsTo, embedStep, isExcalidraw, picturesInBlock, picturesOf, Shows, SHOWS_ANY, ShowsRun } from './shows';
 import {
 	FM_SIZE_MAX,
 	isWs,
+	newInline,
 	newLine,
 	type FileFacts,
 	type InlineState,
@@ -20,6 +22,8 @@ export class Acc {
 	tags = new Map<string, string>();
 	links = new Set<string>();
 	embeds = new Set<string>();
+	/** Files shown in another way than by an embed (shows.ts). */
+	readonly shows = new Shows();
 	hasCode = false;
 	properties: Record<string, unknown> = {};
 	/** Why the frontmatter this reader closed gives no properties (see ParseError); null when it does, or none closed here. */
@@ -46,8 +50,18 @@ export class Acc {
 /** What a reader found: its facts, or why they couldn't be read (see ParseError). */
 export function result(st: ParserState, acc: Acc): Result<FileFacts, ParseError> {
 	const error = unreadable(st, acc);
-	if (!error) return { ok: true, value: acc.facts() };
-	return { ok: false, error: acc.saysPrivate || isPrivate(acc.properties) ? { ...error, saysPrivate: true } : error };
+	// Which files properties that are too large to read show can't be told.
+	if (st.failed === 'frontmatter') acc.shows.add(SHOWS_ANY);
+	if (!error) return { ok: true, value: { ...acc.facts(), ...shownBeside(acc, true) } };
+	const saysPrivate = acc.saysPrivate || isPrivate(acc.properties);
+	return { ok: false, error: { ...error, ...(saysPrivate && { saysPrivate }), ...shownBeside(acc, !!error.facts?.embeds.length) } };
+}
+
+/** The files a note shows but for its embeds, where its facts have those (`listed`); without any, nothing. */
+function shownBeside(acc: Acc, listed: boolean): { shows?: string[] } {
+	if (!listed) for (const embed of acc.embeds) acc.shows.add(embed);
+	const shows = acc.shows.list(listed ? acc.embeds : undefined);
+	return shows ? { shows } : {};
 }
 
 /** Why a note's facts couldn't be read; null when they were. */
@@ -62,21 +76,32 @@ function unreadable(st: ParserState, acc: Acc): ParseError | null {
 	return null;
 }
 
-/** Reads Markdown one code point at a time into `acc`, keeping only `st` between pieces. */
+/**
+ * Reads Markdown one code point at a time into `acc`, keeping only `st` between pieces.
+ * → KEY: it goes on where a note can't be read (`failed`), for the files the note shows all the same (`result`).
+ */
 export class MdRun {
 	private readonly out: Out;
 	private readonly altOut: Out;
+	/** What the parser state's `shows` holds, while this reads. */
+	private readonly shown: ShowsRun;
+	/** For `loose`. (A state has one such block at most.) */
+	private looseOut: Out | undefined;
 
 	constructor(
 		readonly st: ParserState,
 		readonly acc: Acc,
 	) {
+		this.shown = new ShowsRun(acc.shows, st.shows, (mark) =>
+			st.fence ? !st.fence.opening : st.inl.m === 'comment' || st.inl.m === 'mathBlock' || (st.inl.m === 'html' && mark !== '<'),
+		);
 		this.out = {
 			tag: (t) => acc.tag(t),
 			link: (t) => acc.links.add(t),
 			embed: (t) => acc.embeds.add(t),
 			overflow: () => {
-				st.failed = 'unknown';
+				st.failed ??= 'unknown';
+				if (st.inl.embed) acc.shows.add(SHOWS_ANY);
 			},
 			fork: (s, c) => {
 				const alt = { s, tags: [], links: [], embeds: [], unknown: false };
@@ -118,7 +143,6 @@ export class MdRun {
 			} else this.char(h);
 		}
 		for (; i < text.length; i++) {
-			if (st.failed && !st.skim) return;
 			const code = text.charCodeAt(i);
 			if (code >= 0xd800 && code <= 0xdbff) {
 				if (i + 1 >= text.length) {
@@ -138,20 +162,29 @@ export class MdRun {
 
 	/** End of the text. `final`: this is the end of the file, not just of a piece. */
 	finish(final: boolean): void {
+		if (final) this.last();
+		const { open } = this.shown;
+		if (open) this.st.shows = open;
+		else delete this.st.shows;
+	}
+
+	/** Reads what was held as it could go on. */
+	private last(): void {
 		const st = this.st;
-		if (!final) return;
 		if (st.hi) {
 			const h = st.hi;
 			st.hi = '';
 			this.char(h);
 		}
-		if (st.skim) return this.endSkim(new BlockLines(st.skim).add(st.skim.line) || new BlockLines(st.skim).end());
-		if (st.failed || st.start) return;
+		if (st.skim) {
+			this.skimChar('\n');
+			return this.endSkim();
+		}
+		if (st.start) return;
 		if (st.probe) {
 			const p = st.probe;
 			st.probe = null;
 			this.replay('-', p.n);
-			if (st.failed) return;
 		}
 		if (st.fm) {
 			// Never closed: as for Obsidian, there is no frontmatter, and its lines are the note's first lines.
@@ -161,11 +194,11 @@ export class MdRun {
 			if (linesSayPrivate(text)) {
 				this.acc.saysPrivate = true;
 				this.acc.badFrontmatter = 'no line closes it';
+				picturesInBlock(text, this.acc.shows);
 			}
 			this.replay('-', 3);
 			this.body('\n');
 			for (const c of text) this.body(c);
-			if (st.failed) return;
 		}
 		this.body('\n');
 		if (!st.fence) this.paragraphBreak();
@@ -173,7 +206,6 @@ export class MdRun {
 
 	private char(c: string): void {
 		const st = this.st;
-		if (st.failed && !st.skim) return;
 		if (c === '\n' && st.cr) {
 			st.cr = false;
 			return;
@@ -225,8 +257,11 @@ export class MdRun {
 			st.failed = 'frontmatter';
 			st.fm = null;
 			const lines = new BlockLines(undefined, YAML_MAX);
-			if (fm.text.split('\n').some((line) => lines.add(line))) return this.endSkim(true);
-			st.skim = { ...lines.open, line: fm.line };
+			const says = fm.text.split('\n').some((line) => lines.add(line));
+			st.skim = { ...lines.open, line: fm.line, embeds: newInline() };
+			if (says) this.skimSays();
+			this.shown.mayListFiles();
+			for (const before of fm.text + fm.line) this.loose(before);
 			return this.skimChar(c);
 		}
 		if (c === '\n') {
@@ -241,20 +276,36 @@ export class MdRun {
 	/** A character of a frontmatter that is too large to read, until a line starting `---` closes it (the parser state's `skim`). */
 	private skimChar(c: string): void {
 		const skim = this.st.skim!;
+		this.loose(c);
 		if (c === '\n') {
 			const { line } = skim;
 			skim.line = '';
-			if (new BlockLines(skim).add(line)) this.endSkim(true);
+			if (!skim.says && new BlockLines(skim).add(line)) this.skimSays();
 			return;
 		}
 		if (skim.line.length < ENTRY_MAX) skim.line += c;
-		if (skim.line === '---') this.endSkim(new BlockLines(skim).end());
+		if (skim.line === '---') this.endSkim();
 	}
 
-	/** A frontmatter that is too large to read closed, or a line of it says Private: nothing more of the note is read. */
-	private endSkim(saysPrivate: boolean): void {
+	/** Reads a character of such a block for the files it would show if it never closed: it's the note's first text then. */
+	private loose(c: string): void {
+		const { embeds } = this.st.skim!;
+		this.looseOut ??= embedsTo(this.acc.shows, embeds);
+		embedStep(embeds, c, this.looseOut);
+		this.shown.char(c);
+	}
+
+	/** A line of a frontmatter that is too large to read says Private: the others aren't asked. */
+	private skimSays(): void {
+		this.acc.saysPrivate = true;
+		Object.assign(this.st.skim!, { says: true, text: '' });
+	}
+
+	/** Such a frontmatter closed, or the note ended in it. */
+	private endSkim(): void {
+		const skim = this.st.skim!;
+		if (!skim.says && new BlockLines(skim).end()) this.acc.saysPrivate = true;
 		delete this.st.skim;
-		if (saysPrivate) this.acc.saysPrivate = true;
 	}
 
 	/**
@@ -271,10 +322,14 @@ export class MdRun {
 		const read = readProperties(text);
 		if (!read.ok) {
 			this.acc.saysPrivate = linesSayPrivate(text);
+			picturesInBlock(text, this.acc.shows);
+			if (isExcalidraw(text)) this.shown.mayListFiles();
 			if (read.error === 'too-large') st.failed = 'frontmatter';
 			else this.acc.badFrontmatter = read.message;
 			return;
 		}
+		picturesOf(read.properties, this.acc.shows);
+		if (isExcalidraw(read.properties)) this.shown.mayListFiles();
 		if (breaksObsidianReader(read.properties)) {
 			st.noMetadata = true;
 			this.acc.saysPrivate = isPrivate(read.properties);
@@ -290,6 +345,7 @@ export class MdRun {
 
 	private body(c: string): void {
 		const st = this.st;
+		this.shown.char(c);
 		if (st.fence) return this.fenceChar(c);
 		const L = st.line;
 		if (L.ls) {
@@ -307,7 +363,6 @@ export class MdRun {
 				if (L.run >= 3 && this.openFence()) return this.fenceChar(c);
 				for (let i = 0; i < L.lead; i++) this.inline(' ');
 				for (let i = 0; i < L.run; i++) this.inline(L.fch);
-				if (st.failed) return;
 			}
 		}
 		this.inline(c);
@@ -398,7 +453,10 @@ export class MdRun {
 		for (const t of a.tags) this.acc.tag(t);
 		for (const t of a.links) this.acc.links.add(t);
 		for (const t of a.embeds) this.acc.embeds.add(t);
-		if (a.unknown) st.failed = 'unknown';
+		if (a.unknown) {
+			st.failed ??= 'unknown';
+			this.acc.shows.add(SHOWS_ANY);
+		}
 	}
 }
 

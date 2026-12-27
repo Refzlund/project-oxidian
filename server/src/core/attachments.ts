@@ -1,3 +1,4 @@
+import { withoutDoubt } from '@oxidian/metadata';
 import type { NoteRef } from './rows';
 import type { Editor } from './sharing';
 import type { Sql, SqlValue } from './sql';
@@ -178,7 +179,7 @@ export class Attachments {
 		const known = this.namesOf.get(id);
 		if (known) return known;
 		const paths = this.sql.all<{ path: string }>('SELECT path FROM files WHERE file_id = ? UNION ALL SELECT target FROM embeds WHERE note_id = ?', id, id);
-		const names = [...new Set(paths.map(({ path }) => nameOf(path)))];
+		const names = [...new Set(paths.flatMap(({ path }) => [nameOf(path), nameOf(withoutDoubt(path))]))];
 		if (this.namesOf.size >= MOST_KNOWN) this.namesOf.clear();
 		this.namesOf.set(id, names);
 		return names;

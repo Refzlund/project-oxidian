@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parse } from 'yaml';
 import { breaksObsidianReader, frontmatterLink, frontmatterTags, jsonWithin, readProperties, readYaml } from './frontmatter';
-import { frontmatterBlock, isPrivate, readFacts } from './index';
+import { frontmatterBlock, isPrivate, readFacts, SHOWS_ANY } from './index';
 import { FM_SIZE_MAX } from './state';
 
 /** What Obsidian shows of a note's frontmatter (see `obsidian`). */
@@ -313,7 +313,7 @@ describe('guards against a note made to cost minutes', () => {
 		expect(FM_SIZE_MAX).toBe(64 * 1024);
 		expect(readFacts('n.md', note(at))).toMatchObject({ ok: true, value: { tags: ['t'] } });
 		const r = readFacts('n.md', note(at + 'y'));
-		expect(r).toEqual({ ok: false, error: { error: 'frontmatter', message: 'the frontmatter is too large to read' } });
+		expect(r).toEqual({ ok: false, error: { error: 'frontmatter', message: 'the frontmatter is too large to read', shows: [SHOWS_ANY] } });
 	});
 });
 
