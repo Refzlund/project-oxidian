@@ -4,6 +4,7 @@ import { answerClass, answerHover, answerNotice, answerSpacing, answerText, form
 import type { Answer } from '../variables/evaluate'
 import { setAnswerContent, typesetLatex } from '../variables/typeset'
 import { bindAnswerMenu, drawingTextSite } from '../variables/answer-menu'
+import type { Result } from '../variables/expression'
 import { scan, type Query, type Scan } from '../variables/scan'
 import type { VariablesService } from '../variables/service'
 import { drawingValues, type DrawingValues } from './values'
@@ -239,4 +240,20 @@ export function plainDrawingText(
 		const after = whole[at + mark.length]
 		return `${at > 0 && whole[at - 1] !== '\n' ? '\n' : ''}${shown}${after !== undefined && after !== '\n' ? '\n' : ''}`
 	})
+}
+
+/**
+ * What the `{{…}}` and calculations of a text come to, as `plainDrawingText` writes them: asking works out a `{{=…}}` no
+ * screen has drawn yet, and starts what it needs (a spreadsheet's text, a maths job).
+ * @returns empty for a text with none, or with Variables off; null when they aren't in `values` (not worked out yet)
+ */
+export function drawingTextResults(plugin: OxidianPlugin, text: string, id: string, values: DrawingValues | null): Result[] | null {
+	const { variables, math } = plugin.settings.data
+	if (!variables.enabled) return []
+	const { references, queries } = scan(text)
+	if (!references.length && !(math.enabled && queries.length)) return []
+	const placed = values?.texts.get(id)
+	if (!values || !placed) return null
+	const answers = math.enabled ? (values.answers.get(id) ?? []) : []
+	return [...placed.references.map((ref) => values.evaluation.resolve(ref.target, ref.start)), ...answers.filter(({ query }) => !query.written).map(({ result }) => result)]
 }

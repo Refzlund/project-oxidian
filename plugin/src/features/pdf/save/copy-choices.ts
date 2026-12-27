@@ -11,10 +11,11 @@
 	  nothing here may pull it into the plugin's start.
 */
 
-import { saysLeftOut, saysLook } from '../core/left-out'
+import { lookNote, saysLeftOut, saysLook } from '../core/left-out'
 import type { ExportComment } from '../write/annotations'
 import type { CopyInclude, CopyOptions, CopyPassword } from '../write/copy'
 import type { CheckName, RedactionCheck } from '../write/redact-check'
+import type { WrittenTexts } from './copy-deps'
 
 /** The three dialogs: an annotated copy, a redacted copy, a print. */
 export type CopyKind = 'annotated' | 'redacted' | 'print'
@@ -164,6 +165,16 @@ export function freePath(folder: string, fileName: string, exists: (path: string
 		const path = `${prefix}${base}${n === 1 ? '' : ` ${n}`}.pdf`
 		if (!exists(path)) return path
 	}
+}
+
+/**
+ * What to say of the values in a copy's texts: the pages with one that wasn't ready, and, of a file, which others may
+ * see as it lies beside the PDF, that it holds values of other notes.
+ */
+export function textNotes(kind: CopyKind, { notReady, fromOtherNotes }: WrittenTexts): string[] {
+	const notes = [...notReady].sort((a, b) => a - b).map((page) => lookNote(page, 'a value in a text there wasn’t ready yet, so it’s missing. Try again in a little while.'))
+	if (fromOtherNotes && kind !== 'print') notes.push('The copy holds values from other notes, for anyone who opens it to read.')
+	return notes
 }
 
 /** What to say before printing: where to look at the pages, and the marks they won't have. Null when there's neither (how others look on paper isn't worth stopping for). */

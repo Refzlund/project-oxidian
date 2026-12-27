@@ -1,12 +1,15 @@
 import { debounce } from 'obsidian'
 import type { ParsedDrawing } from '@oxidian/drawing/format'
-import type { BoxElement } from '@oxidian/drawing/model'
+import type { BoxElement, DrawingElement } from '@oxidian/drawing/model'
 import { onValuesArrived } from '../../../shared/values-arrived'
 import type { DrawingSession } from '../../drawings/session.svelte'
-import { plainDrawingText, valuesFor } from '../../drawings/text'
+import { drawingTextResults, plainDrawingText, valuesFor } from '../../drawings/text'
 import type { DrawingValues } from '../../drawings/values'
-import type { Result } from '../../variables/expression'
+import { isArriving, pendingJob, type Result } from '../../variables/expression'
+import { readsOtherNote, targetReadsOtherNote } from '../../variables/other-notes'
+import { scan } from '../../variables/scan'
 import type { VariablesService } from '../../variables/service'
+import type { ShownText } from '../save/save-context'
 import type { PdfViewContext, PdfViewExtension } from '../view/extensions'
 import { inkOnCanvas } from '../view/canvas-elements'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
@@ -32,15 +35,60 @@ const services = new WeakMap<DrawingSession, VariablesService>()
 
 /**
  * A view's text boxes and shape labels as it shows them now, as plain text: what a copy or a print of its PDF writes.
- * @returns each element's text, from the values shown at the call; undefined for a view whose values aren't followed
+ * @returns each element's text and what to say of it, from the values shown at the call; undefined for a view whose values aren't followed
  */
-export function shownTexts(ctx: PdfViewContext): ((element: BoxElement) => string) | undefined {
+export function shownTexts(ctx: PdfViewContext): ((element: BoxElement) => ShownText) | undefined {
 	const { plugin, session } = ctx
 	const service = services.get(session)
 	if (!service) return undefined
 	const { values } = session
 	const path = ctx.pdf?.store.path ?? ''
-	return (element) => plainDrawingText(plugin, service, element.text ?? '', element.id, path, values, plainText)
+	const fromOthers = otherNotesIn(service, path, values)
+	return ({ id, text = '' }) => {
+		const results = drawingTextResults(plugin, text, id, values)
+		const shown = plainDrawingText(plugin, service, text, id, path, values, plainText)
+		return {
+			text: shown,
+			ready: !!results && !results.some((result) => isArriving(result) || pendingJob(result)),
+			fromOtherNotes: !!results?.some((result) => 'value' in result) && fromOthers(text)
+		}
+	}
+}
+
+/**
+ * Tells whether what a text shows comes from another note: it reads one itself, or it reads a `$variable` where
+ * something of this PDF (another text box, its companion note) was given its value by one.
+ */
+function otherNotesIn(service: VariablesService, path: string, values: DrawingValues | null): (text: string) => boolean {
+	const { isThisNote } = service.contextFor(path)
+	const assigned = !!values?.evaluation.assignments.some(({ expression }) => readsOtherNote(expression, isThisNote))
+	return (text) => {
+		if (assigned && text.includes('$')) return true
+		const { references, queries } = scan(text)
+		return references.some(({ target }) => targetReadsOtherNote(target, isThisNote)) || queries.some(({ expression }) => readsOtherNote(expression, isThisNote))
+	}
+}
+
+/** How long a copy waits for values that aren't ready, and how often it looks. */
+const longestWait = 4000
+const lookEvery = 100
+
+/**
+ * Waits until the values of all of a view's text boxes and shape labels are there, a few seconds at most: a text scrolled
+ * out of sight was never drawn, so its `{{…}}` are first asked for here. Answers that gave up aren't waited for.
+ */
+export async function textsReady(ctx: PdfViewContext): Promise<void> {
+	const { plugin, session } = ctx
+	if (!services.has(session)) return
+	const arriving = ({ id, text }: DrawingElement & { text?: string }) => {
+		const results = drawingTextResults(plugin, text ?? '', id, session.values)
+		return !results || results.some(isArriving)
+	}
+	for (const until = performance.now() + longestWait; performance.now() < until; ) {
+		// (Every one is asked, so that all that's missing is fetched at once.)
+		if (!ctx.pdf || !textBoxes(ctx.pdf).elements.filter(arriving).length) return
+		await new Promise((resolve) => window.setTimeout(resolve, lookEvery))
+	}
 }
 
 /**

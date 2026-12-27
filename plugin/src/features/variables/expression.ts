@@ -23,6 +23,12 @@ export type Result = { value: unknown; from?: string; property?: string } | { er
 /** A result's pending job: set when the answer arrives later, null for a value or any other error. */
 export const pendingJob = (result: Result): JobRef | null => ('error' in result && result.job) || null
 
+/** What a spreadsheet note's cell gives until the note's text is read (`sheets/cells-service.ts`); a calculation with the cell fails with it. */
+export const sheetLoading = 'Loading the spreadsheet…'
+
+/** Whether a result becomes another one by itself: an answer being worked out (not one that gave up), or a spreadsheet being read. */
+export const isArriving = (result: Result): boolean => 'error' in result && (result.job ? result.job.state === 'working' : result.error.includes(sheetLoading))
+
 export interface Resolver {
 	/** A variable of the note being evaluated, as of this point in the note. */
 	variable(name: string): Result

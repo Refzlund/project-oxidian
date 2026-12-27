@@ -27,6 +27,16 @@ export interface SaveStore {
 	change(edit: (companion: Companion) => Companion, origin?: unknown): boolean
 }
 
+/** A text box or shape label as the pane shows it. */
+export interface ShownText {
+	/** Its text, plain, its `{{variables}}` and answers worked out. */
+	text: string
+	/** Every value in it is there: none is still being read or worked out, or gave up. */
+	ready: boolean
+	/** Some of what it says is read from another note. */
+	fromOtherNotes: boolean
+}
+
 /** A PDF pane, as the save tools see it. */
 export interface SaveContext {
 	app: App
@@ -44,7 +54,9 @@ export interface SaveContext {
 	 * The text boxes and shape labels as the pane shows them at the call, their `{{variables}}` and answers worked out:
 	 * ask as `store.companion` is read, so both are of one moment. Without it they are copied as typed.
 	 */
-	shownTexts?(): ((element: BoxElement) => string) | undefined
+	shownTexts?(): ((element: BoxElement) => ShownText) | undefined
+	/** Waits, a few seconds at most, for values `shownTexts` would find not ready. */
+	textsReady?(): Promise<void>
 	/**
 	 * The box colour (`#rrggbb`) and label new redaction marks get (Settings → PDFs → Redaction), which *Redact
 	 * every match* starts from; black and unlabelled when not given.

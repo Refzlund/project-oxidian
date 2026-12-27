@@ -41,7 +41,7 @@ import { NoteLoops } from './note-loops'
 import { sortedSheets } from './tabs'
 import type { SheetRangeReference } from './address'
 import type { Resolver, Result } from '../variables/expression'
-import { formatValue } from '../variables/expression'
+import { formatValue, sheetLoading } from '../variables/expression'
 import { variablesBefore } from '../variables/brace-suggest'
 import { parseReference } from '../variables/reference'
 import { isSavedVariablesProperty } from '../variables/saved-values'
@@ -237,7 +237,7 @@ export class SheetCells {
 	readCells(file: TFile, cells: SheetRangeReference): Result | null {
 		if (!this.enabled() || !this.isSheet(file)) return null
 		const entry = this.#entry(file)
-		if (!entry) return { error: 'Loading the spreadsheet…' }
+		if (!entry) return { error: sheetLoading }
 		const workbook = this.#workbook(file.path, entry)
 		if (!workbook) return { error: 'These notes read each other’s cells in a circle' }
 		const sheetId = cells.sheet === undefined ? entry.first : entry.sheets.get(cells.sheet.toLowerCase())

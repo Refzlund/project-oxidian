@@ -2,7 +2,7 @@ import { printPdf } from '../save/print'
 import { openRedactDialog } from '../save/redact-every-match'
 import type { SaveContext } from '../save/save-context'
 import { openSaveCopyDialog, saveRedactedCopyDialog } from '../save/save-copy'
-import { shownTexts } from '../text-values/extension'
+import { shownTexts, textsReady } from '../text-values/extension'
 import { extensionExportComments, type PdfMenuItem, type PdfViewContext, type PdfViewExtension } from './extensions'
 import { changeMarks } from './mark-history'
 
@@ -25,6 +25,7 @@ export function saveContext(ctx: PdfViewContext): SaveContext | null {
 		redaction: { color: redactColour, label: redactLabel },
 		comments: () => extensionExportComments(ctx),
 		shownTexts: () => shownTexts(ctx),
+		textsReady: () => textsReady(ctx),
 		mostlyPicture: (page) => pdf.layer.mostlyPicture(page),
 		changeMarks: (edit) => changeMarks(() => ctx.pdf?.store, ctx.session, edit, () => ctx.refused()),
 		...(ctx.password ? { password: ctx.password } : {})

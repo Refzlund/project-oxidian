@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian'
 import type { CopyInclude } from '../write/copy'
 import { isOwnerPassword, openForWrite, PasswordError, readEncryption } from '../write/load'
-import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, printNotice, type CopyChoices, type CopyKind } from './copy-choices'
+import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, printNotice, textNotes, type CopyChoices, type CopyKind } from './copy-choices'
 import { copyRuntime } from './copy-deps'
 import { sortPasswords } from './copy-passwords'
 import type { SaveContext } from './save-context'
@@ -131,6 +131,8 @@ export class CopyDialogModel {
 				}
 			}
 			await this.#checkOwnerPassword(bytes)
+			const { include } = this.choices
+			if (include.text || include.shapes || include.snippets) await this.ctx.textsReady?.()
 			await store.flush()
 			const options = copyOptions(this.kind, this.choices, this.protection.encrypted, this.ctx.comments?.())
 			const redacting = (options.include.redactions && this.marks > 0) || (options.include.covers && options.covers === 'redact' && this.covers > 0)
@@ -140,7 +142,7 @@ export class CopyDialogModel {
 			try {
 				const result = await buildCopy(bytes, store.companion, options, runtime.deps)
 				const summary = result.redactionReport ? checkSummary(result.redactionReport.check) : { passed: [], failed: [] }
-				const notes = [...runtime.notes, ...result.notes, ...(result.redactionReport?.finishProblems ?? [])]
+				const notes = [...runtime.notes, ...(result.bytes ? textNotes(this.kind, runtime.texts) : []), ...result.notes, ...(result.redactionReport?.finishProblems ?? [])]
 				if (!result.bytes) {
 					this.outcome = { notes, ...summary }
 					this.phase = 'done'

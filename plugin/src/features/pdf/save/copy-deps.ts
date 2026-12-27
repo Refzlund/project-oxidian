@@ -1,7 +1,9 @@
+import type { BoxElement } from '@oxidian/drawing/model'
 import type { App } from 'obsidian'
 import { imageFile } from '../../drawings/media'
 import { loadPdfLib, readLiberationSans } from '../render/pdfjs'
 import type { CopyDeps } from '../write/copy'
+import type { PlacedElement } from '../write/drawing-items'
 import type { CanvasAndContext, PdfjsLike } from '../write/render'
 import { lightColour, lightFill } from './light-colours'
 import type { SaveContext } from './save-context'
@@ -29,8 +31,18 @@ export interface CopyRuntime {
 	deps: CopyDeps
 	/** What the copy will lack (the font couldn't be read), in words for the person. */
 	notes: string[]
+	/** What to say of the texts written so far (`textNotes`). */
+	texts: WrittenTexts
 	/** Frees the renderer's documents. */
 	close(): Promise<void>
+}
+
+/** What the texts written into a copy were (`ShownText`), over all of them. */
+export interface WrittenTexts {
+	/** The pages with a value that wasn't ready. */
+	notReady: Set<number>
+	/** Some value is from another note. */
+	fromOtherNotes: boolean
 }
 
 /** A DOM canvas of a size, with a 2D context that is read back from (pixels, pictures). */
@@ -134,13 +146,23 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 	const renderer = render
 		? (await import('../write/render')).pdfjsRenderer({ pdfjs: (await loadPdfLib()) as unknown as PdfjsLike, makeCanvas, documentParams: pdfjsAssets })
 		: undefined
+	// (Last: the texts are of the moment the annotations are read, `SaveContext.shownTexts`.)
+	const texts: WrittenTexts = { notReady: new Set(), fromOtherNotes: false }
+	const shown = ctx.shownTexts?.()
+	const plainText = (element: BoxElement): string => {
+		const { text, ready, fromOtherNotes } = shown!(element)
+		if (!ready) texts.notReady.add((element as PlacedElement).page)
+		texts.fromOtherNotes ||= fromOtherNotes
+		return text
+	}
+
 	return {
 		deps: {
 			colour: (stored) => lightColour(stored, palette),
 			fillColour: (stored) => lightFill(stored, palette),
 			strokeOutline,
 			strokeShades,
-			plainText: ctx.shownTexts?.(),
+			...(shown ? { plainText } : {}),
 			imageBytes: (src) => pictureBytes(ctx.app, src, ctx.pdfFile.path),
 			font,
 			textPicture,
@@ -148,6 +170,7 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 			renderArea: renderer?.renderArea
 		},
 		notes,
+		texts,
 		close: async () => {
 			await renderer?.close()
 		}

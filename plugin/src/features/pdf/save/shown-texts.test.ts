@@ -1,11 +1,13 @@
-import { afterAll, afterEach, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test'
 import type { App } from 'obsidian'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type OxidianPlugin from '../../../main'
 import { doc } from '../../../testing/obsidian-dom'
 import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
+import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import type { DrawingSession } from '../../drawings/session.svelte'
+import { sheetLoading, type Result } from '../../variables/expression'
 import { VariablesService } from '../../variables/service'
 import { emptyCompanion } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
@@ -13,23 +15,33 @@ import { corpusFile } from '../testing/corpus'
 import { arrange } from '../view/canvas-elements'
 import type { PdfViewContext } from '../view/extensions'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
-import { buildCopy } from '../write/copy'
 import { allShownText } from '../write/file-contents-in-tests'
 import { pageText, readWithPdfjs, testRenderer } from '../write/pdfjs-in-tests'
 import { squeeze } from '../write/redact-check'
-import { copyOptions, defaultChoices, type CopyKind } from './copy-choices'
-import { copyRuntime } from './copy-deps'
+import type { CopyKind } from './copy-choices'
+import type * as Dialog from './copy-dialog.svelte'
 
 /*
-	A print, a copy and a redacted copy say what the text boxes show: the way from a PDF view (its values followed by
-	`textValuesExtension`) over the save tools' own context and dependencies into the finished PDF, read back with PDF.js.
+	A print and a copy say what the text boxes show: the way from a PDF view (its values followed by
+	`textValuesExtension`) through the dialog as it opens, nothing in it changed, into the finished PDF, read back with PDF.js.
 	What the screen shows is drawn by the drawings' own `renderDrawingText`, Obsidian's Markdown renderer standing in as
 	writing the text as it is.
 */
 
+/** Debounced calls waiting for their time, which comes only when a test calls `elapse`. */
+const waiting = new Set<() => void>()
+const elapse = () => [...waiting].forEach((fn) => (waiting.delete(fn), fn()))
+/** The notices shown. */
+const notices: string[] = []
 mock.module('obsidian', () => ({
 	...obsidianStandIns,
-	debounce: () => Object.assign(() => {}, { cancel() {}, run() {} }),
+	loadPdfJs: async () => ({ version: '5.0.0' }),
+	debounce: (fn: () => void) => Object.assign(() => void waiting.add(fn), { cancel: () => void waiting.delete(fn), run() {} }),
+	Notice: class {
+		constructor(text: string) {
+			notices.push(text)
+		}
+	},
 	Component: class {
 		load() {}
 		unload() {}
@@ -41,10 +53,30 @@ const watchPath = join(import.meta.dir, '../view/watch.svelte.ts')
 const realWatch = { ...(await import(watchPath)) }
 mock.module(watchPath, () => ({ watch: (read: () => unknown, run: (value: unknown) => void) => (run(read()), () => {}) }))
 
+// The redaction's renderer draws on the tests' canvases, and what would be printed is kept.
 const renderer = testRenderer()
+const renderPath = join(import.meta.dir, '../write/render.ts')
+const realRender = { ...(await import(renderPath)) }
+mock.module(renderPath, () => ({ ...realRender, pdfjsRenderer: () => ({ ...renderer, close: async () => {} }) }))
+const printPath = join(import.meta.dir, 'print.ts')
+const realPrint = { ...(await import(printPath)) }
+let written: Uint8Array | undefined
+/** How many notices were up when it was printed. */
+let noticesAtPrint = 0
+mock.module(printPath, () => ({ ...realPrint, printPages: async (bytes: Uint8Array) => void ((written = bytes), (noticesAtPrint = notices.length)) }))
+
+let runes: CompiledRunes
+let dialog: typeof Dialog
+beforeAll(async () => {
+	runes = await compileRunes(import.meta.dir, ['copy-dialog'])
+	dialog = await runes.load<typeof Dialog>('copy-dialog')
+})
 afterAll(async () => {
 	mock.module('obsidian', () => obsidianStandIns)
 	mock.module(watchPath, () => realWatch)
+	mock.module(renderPath, () => realRender)
+	mock.module(printPath, () => realPrint)
+	runes.remove()
 	await renderer.close()
 })
 
@@ -55,10 +87,13 @@ const { saveContext } = await import('../view/save-wiring')
 /** Liberation Sans, as Obsidian's PDF.js ships it, and the page's colours: what `copyRuntime` reads of the running app. */
 const font = Bun.file(join(dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))), 'standard_fonts', 'LiberationSans-Regular.ttf'))
 const globals = globalThis as unknown as Record<string, unknown>
-const before = { document: globals.document, getComputedStyle: globals.getComputedStyle }
+const before = { document: globals.document, getComputedStyle: globals.getComputedStyle, window: globals.window }
 let fetching: ReturnType<typeof spyOn>
 beforeEach(() => {
 	globals.document = doc
+	globals.window = { setTimeout, clearTimeout, requestAnimationFrame: (draw: () => void) => setTimeout(draw, 0), cancelAnimationFrame: clearTimeout }
+	notices.length = 0
+	waiting.clear()
 	globals.getComputedStyle = (el: Element) => doc.defaultView!.getComputedStyle(el)
 	fetching = spyOn(globalThis, 'fetch').mockImplementation((async () => new Response(await font.arrayBuffer())) as never)
 	setSystemTime(new Date(2026, 11, 27, 12))
@@ -77,21 +112,23 @@ const properties: Record<string, unknown> = { author: 'Ada', marks: '**bold** $&
 
 /** A PDF view showing `annotations`, its values worked out as the plugin does. */
 async function view(annotations: Annotation[], settings: { variables?: boolean; math?: boolean } = {}) {
+	/** What hears that values arrived. */
+	let arrived = () => {}
 	const app = {
-		vault: { getFileByPath: (path: string) => ({ path, extension: 'md' }), cachedRead: async () => '' },
+		vault: { getFileByPath: (path: string) => ({ path, extension: 'md' }), cachedRead: async () => '', readBinary: async () => (await corpusFile('text')).bytes.slice().buffer, getAbstractFileByPath: () => null, createBinary: async (_path: string, bytes: ArrayBuffer) => ((written = new Uint8Array(bytes)), { name: 'Copy.pdf' }) },
 		metadataCache: {
 			on: () => ({}),
 			offref() {},
 			getFirstLinkpathDest: (name: string) => (name === 'Budget' ? { path: 'Budget.md', extension: 'md' } : null),
 			getFileCache: (file: { path: string }) => ({ frontmatter: file.path === 'Budget.md' ? { variables: { total: 1250 } } : properties })
 		},
-		workspace: { on: () => ({}), offref() {} }
+		workspace: { on: (_name: string, heard: () => void) => ((arrived = heard), {}), offref() {}, getLeaf: () => ({ openFile: async () => {} }) }
 	} as unknown as App
 	const on = { readingView: true, livePreview: true, typesetAnswers: 'never' }
 	const data = { variables: { ...on, enabled: settings.variables ?? true }, math: { ...on, enabled: settings.math ?? true }, pdf: { redactColour: '#000000', redactLabel: '' } }
 	const plugin = { app, settings: { data, onChange: () => () => {} } } as unknown as OxidianPlugin
 	const companion: Companion = { ...emptyCompanion(), annotations }
-	const store = { path: 'Paper.pdf.annotations.md', companion }
+	const store = { path: 'Paper.pdf.annotations.md', companion, flush: async () => {} }
 	const page = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 	const pdf = { file: { path: 'Paper.pdf', name: 'Paper.pdf' }, store, layer: {}, arrangement: arrange([page as never], 0, { mode: 'column' }, []) } as unknown as OpenedPdf
 	const session = { drawing: { version: 1, elements: [] }, values: null, valuesVersion: 0 } as unknown as DrawingSession
@@ -102,6 +139,13 @@ async function view(annotations: Annotation[], settings: { variables?: boolean; 
 	await Bun.sleep(0)
 	return {
 		service,
+		/** Values have arrived, and the view has worked its texts out again. */
+		async arrive() {
+			service.invalidate()
+			arrived()
+			elapse()
+			await Bun.sleep(0)
+		},
 		/** What a text box shows on screen. */
 		async screen(id: string): Promise<string> {
 			const el = doc.createElement('div')
@@ -110,16 +154,15 @@ async function view(annotations: Annotation[], settings: { variables?: boolean; 
 			await Bun.sleep(0)
 			return el.textContent!
 		},
-		/** The copy one of the dialogs writes, from the save tools' context and what they make of it. */
+		/** What one of the dialogs writes and says when its button is pressed straight away; `notes` are those of a print's notice, or the dialog's. */
 		async copy(kind: CopyKind) {
-			const save = saveContext(ctx)!
-			const choices = defaultChoices(kind, 'Paper.pdf')
-			if (kind === 'redacted') Object.assign(choices.include, { text: true, shapes: true })
-			const { deps, close } = await copyRuntime(save, false)
-			const { bytes } = await corpusFile('text')
-			const result = await buildCopy(bytes, save.store.companion, copyOptions(kind, choices, false), { ...deps, renderPage: renderer.renderPage, renderArea: renderer.renderArea })
-			await close()
-			return result
+			written = undefined
+			notices.length = 0
+			const model = new dialog.CopyDialogModel(saveContext(ctx)!, kind, () => {})
+			await model.load()
+			await model.submit()
+			expect(model.error).toBeNull()
+			return { bytes: written, notes: kind === 'print' ? notices.slice(0, noticesAtPrint) : (model.outcome?.notes ?? []), failed: model.outcome?.failed ?? [], passed: model.outcome?.passed ?? [] }
 		}
 	}
 }
@@ -192,14 +235,14 @@ describe('text boxes and shape labels in a finished PDF', () => {
 	})
 })
 
-describe('a redacted copy', () => {
+describe('a copy with redactions', () => {
 	/** The account number of the text corpus file, marked from a selection. */
 	const redaction = async () => {
 		const mark = (await corpusFile('text')).marks.find((m) => m.text === 'Account number 1234-5678-9012')!
 		return { id: 'r', type: 'redaction', page: 1, map: 0, rects: [mark.rect], text: '1234-5678-9012' } as Annotation
 	}
 
-	test('says the values too, and leaves out a text whose worked-out words hold a redacted phrase', async () => {
+	test('says the values, and leaves out a text whose worked-out words hold a redacted phrase', async () => {
 		const parts = '**$first = "1234-56"** **$last = "78-9012"**'
 		const { copy } = await view([
 			await redaction(),
@@ -209,13 +252,94 @@ describe('a redacted copy', () => {
 			box('label', '', 1, { type: 'rectangle', autoSize: undefined, y: 300, w: 200, h: 60, text: 'No. {{account}}' }),
 			box('fine', 'By {{author}}', 500)
 		])
-		const result = await copy('redacted')
-		expect(result.redactionReport?.check.passed).toBe(true)
-		expect(result.redactionReport?.finishProblems).toEqual([])
+		const result = await copy('annotated')
+		expect(result.failed).toEqual([])
+		expect(result.passed).not.toEqual([])
 		const text = await read(result.bytes!)
 		expect(text).toContain('By Ada')
 		for (const words of [text, await allShownText(result.bytes!)]) expect(squeeze(words)).not.toContain(squeeze('1234-5678-9012'))
 		// (Its whole text, two values side by side, and a shape's label.)
 		expect(result.notes).toEqual(Array(3).fill('Page 1: a text box is left out: its words hold a redacted phrase'))
 	}, 60_000)
+})
+
+describe('values that aren’t ready when a copy is made', () => {
+	/** A view with a text that reads a cell of the note `Budget`, whose answer a test sets (and tells of with `arrive`). */
+	const reading = async (text: string, first: Result) => {
+		const pane = await view([box('a', text)])
+		const cell = { answer: first }
+		pane.service.cellReader = () => cell.answer
+		await pane.arrive()
+		return { ...pane, cell }
+	}
+	const missing = 'Look at page 1 of the copy: a value in a text there wasn’t ready yet, so it’s missing. Try again in a little while.'
+
+	test('a sheet that is read for the first time is waited for, also by a text the screen never drew', async () => {
+		const { copy, cell } = await reading('Sum {{Budget:A1}} kr', { error: sheetLoading })
+		setTimeout(() => (cell.answer = { value: 7 }), 250)
+		const { bytes, notes } = await copy('print')
+		expect(await read(bytes!)).toContain('Sum 7 kr')
+		expect(notes).toEqual([])
+	})
+
+	test('so is an answer, which is worked out again once the sheet is read', async () => {
+		const { copy, cell, arrive } = await reading('Budget:A1 * 2 =', { error: sheetLoading })
+		setTimeout(() => {
+			cell.answer = { value: 7 }
+			void arrive()
+		}, 250)
+		expect(await read((await copy('print')).bytes!)).toContain('* 2 = 14')
+	})
+
+	for (const [what, answer] of [
+		['a sheet', { error: sheetLoading }],
+		['a maths job', { error: 'Working', job: { key: 'k', state: 'working' } }]
+	] as [string, Result][]) {
+		test(`${what} that takes too long isn't: the copy says on which page, a print before it prints`, async () => {
+			const { copy } = await reading('Sum {{Budget:A1}} kr', answer)
+			// (A second passes each time the clock is looked at.)
+			let clock = 0
+			const passing = spyOn(performance, 'now').mockImplementation(() => (clock += 1000))
+			try {
+				expect((await copy('annotated')).notes).toEqual([missing])
+				expect((await copy('print')).notes.join()).toContain(missing)
+			} finally {
+				passing.mockRestore()
+			}
+		})
+	}
+
+	test('an answer that gave up isn’t waited for, and is said', async () => {
+		const { copy } = await reading('Sum {{Budget:A1}} kr', { error: 'Gave up', job: { key: 'k', state: 'gave-up' } } as Result)
+		const start = performance.now()
+		expect((await copy('annotated')).notes).toEqual([missing])
+		expect(performance.now() - start).toBeLessThan(3000)
+	})
+
+	test('a value that failed for good is neither waited for nor said, and shows once it is there', async () => {
+		const { copy, screen, cell } = await reading('Sum {{Budget:A1}} kr', { error: 'No such note' })
+		expect(await screen('a')).toBe('Sum {{Budget:A1}} kr')
+		const { bytes, notes } = await copy('print')
+		expect(await read(bytes!)).toContain('Sum {{Budget:A1}} kr')
+		expect(notes).toEqual([])
+		cell.answer = { value: 7 }
+		expect(await screen('a')).toBe('Sum 7 kr')
+		expect(await read((await copy('print')).bytes!)).toContain('Sum 7 kr')
+	})
+})
+
+describe('a saved copy with values from other notes', () => {
+	const says = 'The copy holds values from other notes, for anyone who opens it to read.'
+	const notesOf = async (kind: CopyKind, ...texts: string[]) => (await (await view(texts.map((text, i) => box(`t${i}`, text, 600 - 30 * i)))).copy(kind)).notes
+
+	test('says so, whichever way the value came', async () => {
+		for (const texts of [['{{Budget$total}}'], ['{{Budget$total}} * 2 ='], ['{{={{Budget$total}} + 1}}'], ['**$sum = {{Budget$total}}**', 'So {{$sum}}'], ['**$sum = {{Budget$total}}**', '$sum * 2 =']]) {
+			expect([texts, await notesOf('annotated', ...texts)]).toEqual([texts, [says]])
+		}
+	}, 30_000)
+
+	test('says nothing for the PDF’s own values or one that isn’t there, nor on paper', async () => {
+		expect(await notesOf('annotated', 'By {{author}}, 6 * 7 =', '{{Budget$nothing}}', '**$price = 40**', '{{$price}}')).toEqual([])
+		expect(await notesOf('print', '{{Budget$total}}')).toEqual([])
+	})
 })
