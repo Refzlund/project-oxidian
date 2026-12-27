@@ -57,11 +57,11 @@ test('a rule the server can no longer read keeps its text, and says what comes o
 	const stored = toDraft({ id: 'r1', filter: text, who: ['b'], level: 'read', unread: why })
 	expect(stored).toMatchObject({ id: 'r1', filter: text, who: ['b'], level: 'read' })
 	expect(JSON.stringify(toInput(stored))).toBe(`{"id":"r1","filter":${text},"who":["b"],"level":"read"}`)
-	const until = 'Until you change or delete this rule and save, all your files are hidden from'
-	expect(ruleTrouble(stored, checkRule(stored), people)).toBe(`${why} ${until} Basia. You still have them all.`)
+	const until = 'Until you change or delete this rule and save, it counts as hiding all your files from'
+	expect(ruleTrouble(stored, checkRule(stored), people)).toBe(`${why} ${until} Basia: no new ones reach them, and those they already have go when they move or their properties change. You still have them all.`)
 	// The server's word counts where this Oxidian could read it.
 	const other = toDraft({ id: 'r2', filter: 'true', who: 'everyone', level: 'read', unread: 'Why not.' })
-	expect(ruleTrouble(other, checkRule(other), people)).toBe(`Why not. ${until} everyone else. You still have them all.`)
+	expect(ruleTrouble(other, checkRule(other), people)).toBe(`Why not. ${until} everyone else: no new ones reach them, and those they already have go when they move or their properties change. You still have them all.`)
 	expect(ruleTrouble({ ...other, filter: 'false' }, null, people)).toBeNull()
 	expect(ruleTrouble(rule({}), 'Write a filter', people)).toBe('Write a filter')
 	expect(ruleName({ id: 'r1', filter: text, who: ['b'], level: 'read', unread: why }, 2)).toBe(`2: ${text.slice(0, 200)}… (it can't be read, so it hides every file: see Sharing rules in Oxidian's settings)`)

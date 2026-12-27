@@ -61,7 +61,7 @@ export function ruleTrouble(d: RuleDraft, error: string | null, people: readonly
 	if (!d.unread) return error
 	const why = error ?? (d.filter === d.unread.filter ? d.unread.why : null)
 	const kept = d.who === 'everyone' ? 'everyone else' : describeWho(d.who, people)
-	return why && `${why} Until you change or delete this rule and save, all your files are hidden from ${kept}. You still have them all.`
+	return why && `${why} Until you change or delete this rule and save, it counts as hiding all your files from ${kept}: no new ones reach them, and those they already have go when they move or their properties change. You still have them all.`
 }
 
 export interface NoteText {
