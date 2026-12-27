@@ -118,6 +118,14 @@ export class CopyDialogModel {
 		return null
 	}
 
+	/** That the marks are left out, when they are; null when they're applied, or there are none. */
+	get unappliedNote(): string | null {
+		if (!this.marks || this.choices.include.redactions) return null
+		const [marks, cover] = this.marks === 1 ? ['Your redaction mark isn’t', 'it covers'] : [`Your ${this.marks} redaction marks aren’t`, 'they cover']
+		const where = this.kind === 'print' ? 'on paper. To print without it, save a redacted copy and print that' : 'in the copy'
+		return `${marks} applied: what ${cover} can be read ${where}.`
+	}
+
 	/** What to say of the copy's file name: that it repeats words marked in the PDF; null when it doesn't. */
 	get nameNote(): string | null {
 		if (!this.choices.include.redactions || !holds([this.choices.fileName], this.#marked)) return null

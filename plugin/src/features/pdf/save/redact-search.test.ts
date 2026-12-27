@@ -44,14 +44,20 @@ test('the preview counts matches by page', () => {
 	expect(previewLine([])).toBe('No matches')
 })
 
-test('marks cover their matches, and the same search twice adds nothing', () => {
+test('marks cover their matches, and the same search twice adds nothing', async () => {
 	const page: PageText = { text: 'Secret 1234\n', runs: [{ start: 0, end: 11, item: { str: 'Secret 1234', dir: 'ltr', width: 110, height: 10, transform: [10, 0, 0, 10, 100, 700], fontName: 'F1', hasEOL: true } }] }
 	const match = { page: 1, start: 7, end: 11 }
 	let n = 0
 	const options = { map: 2, newId: () => `r${++n}` }
-	const first = marksFor([match], [page], [], options)
+	const first = await marksFor([match], [page], null, [], options)
 	expect(first).toMatchObject([{ id: 'r1', type: 'redaction', page: 1, map: 2, text: '1234' }])
-	expect(marksFor([match], [page], first as Annotation[], options)).toEqual([])
+	expect(await marksFor([match], [page], null, first as Annotation[], options)).toEqual([])
 	// A match on a page whose text isn't here is skipped, not guessed.
-	expect(marksFor([{ page: 2, start: 0, end: 1 }], [page], [], options)).toEqual([])
+	expect(await marksFor([{ page: 2, start: 0, end: 1 }], [page], null, [], options)).toEqual([])
+	// (Its letters placed, a match is as wide as they are; on a text read anew since the search, it's where it was found.)
+	const edges = [0, 9, 14, 19, 23, 28, 31, 34, 41, 48, 55, 110]
+	const texts = (text: string) => ({ pages: async () => [page], placed: async () => ({ ...page, text, runs: [{ ...page.runs[0], edges }] }) })
+	const across = async (text: string) => (await marksFor([match], [page], texts(text), [], { ...options, pad: 0 }))[0].rects.map(([l, , r]) => [l, r])
+	expect(await across(page.text)).toEqual([[134, 210]])
+	expect(await across('Other words\n')).toEqual([[100, 210]])
 })

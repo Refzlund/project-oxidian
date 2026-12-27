@@ -12,7 +12,7 @@
 
 import { findInPages, type FindMatch } from '../core/find'
 import type { Annotation, RedactionAnnotation } from '../core/types'
-import type { PageText } from '../render/page-text'
+import type { PageText, PageTexts } from '../render/page-text'
 import { findPattern, PatternError, redactionsFromMatches, textMatchRects, type MarkOptions } from '../write/redaction-marks'
 
 /** What the person searches for. */
@@ -73,15 +73,37 @@ export function previewLine(matches: readonly FindMatch[]): string {
 /** Whether two marks cover the same: same page, same words, same rectangles. */
 const sameMark = (a: RedactionAnnotation, b: RedactionAnnotation) => a.page === b.page && a.text === b.text && JSON.stringify(a.rects) === JSON.stringify(b.rects)
 
+/** The page texts a mark is made from: those searched, and the same with their letters where they're drawn. */
+export type SearchedTexts = Pick<PageTexts, 'pages' | 'placed'>
+
+/**
+ * Where matches are, their letters by where they're drawn.
+ *
+ * @param pages - the texts that were searched (index 0 = page 1)
+ * @param texts - places their letters; without it a match takes the whole of its line
+ */
+async function locate(matches: readonly FindMatch[], pages: readonly PageText[], texts: SearchedTexts | null): Promise<{ match: FindMatch; page: PageText }[]> {
+	const placed = new Map<number, PageText>()
+	for (const { page: number } of matches) {
+		const searched = pages[number - 1]
+		if (!searched || placed.has(number)) continue
+		const page = await texts?.placed(number)
+		// (Read again meanwhile, its words recognised say, a match is only right in the text it was found in.)
+		placed.set(number, page?.text === searched.text ? page : searched)
+	}
+	return matches.flatMap((match) => (placed.has(match.page) ? [{ match, page: placed.get(match.page)! }] : []))
+}
+
 /**
  * The marks for matches, padded over their words, leaving out those already marked the same way (running
  * the same search twice adds nothing).
  *
- * @param pages - each page's text and runs (index 0 = page 1), for the rectangles
+ * @param pages - each page's text and runs (index 0 = page 1), as they were searched
+ * @param texts - places the letters of those pages (`PageTexts.placed`)
  * @param existing - the companion's annotations
  */
-export function marksFor(matches: readonly FindMatch[], pages: readonly PageText[], existing: readonly Annotation[], options: MarkOptions): RedactionAnnotation[] {
-	const located = matches.flatMap((match) => (pages[match.page - 1] ? [textMatchRects(pages[match.page - 1], match)] : []))
+export async function marksFor(matches: readonly FindMatch[], pages: readonly PageText[], texts: SearchedTexts | null, existing: readonly Annotation[], options: MarkOptions): Promise<RedactionAnnotation[]> {
+	const located = (await locate(matches, pages, texts)).map(({ match, page }) => textMatchRects(page, match))
 	const marks = redactionsFromMatches(located, options)
 	const already = existing.filter((a): a is RedactionAnnotation => a.type === 'redaction')
 	return marks.filter((mark) => !already.some((old) => sameMark(old, mark)))

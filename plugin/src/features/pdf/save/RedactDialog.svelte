@@ -54,7 +54,7 @@
 	{/if}
 	<div class="modal-button-container">
 		<button onclick={cancel}>Cancel</button>
-		<button class="mod-cta mod-warning" onclick={() => model.mark()} disabled={!!model.blocked}>
+		<button class="mod-cta mod-warning" onclick={() => void model.mark()} disabled={!!model.blocked}>
 			Mark {model.result.matches.length || ''}
 			{model.result.matches.length === 1 ? 'match' : 'matches'}
 		</button>

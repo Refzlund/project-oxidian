@@ -13,6 +13,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { pageEdges } from '../render/glyph-edges'
+import { pageText as textOfPage, PageTexts } from '../render/page-text'
+import type { PdfPage, TextContent } from '../render/pdfjs-types'
 import type { ReencodeImage } from './compress'
 import { pdfjsRenderer, type CanvasAndContext, type PdfjsLike } from './render'
 
@@ -41,6 +44,20 @@ export async function pageText(bytes: Uint8Array, page: number, password?: strin
 	const content = await (await pdf.getPage(page)).getTextContent()
 	await pdf.destroy()
 	return content.items.map((item) => ('str' in item ? item.str : '')).join(' ')
+}
+
+/** A PDF's page texts as the view has them, their letters placed where they're drawn when that's asked for. */
+export async function pageTextsOf(bytes: Uint8Array): Promise<PageTexts> {
+	const pdf = await readWithPdfjs(bytes)
+	const { numPages } = pdf
+	await pdf.destroy()
+	/** Reads something of a page (1-based). */
+	const read = async <T>(number: number, of: (page: PdfPage, content: TextContent) => Promise<T> | T): Promise<T> => {
+		const pdf = await readWithPdfjs(bytes)
+		const page = await pdf.getPage(number)
+		return Promise.resolve(of(page as unknown as PdfPage, (await page.getTextContent()) as unknown as TextContent)).finally(() => pdf.destroy())
+	}
+	return new PageTexts(numPages, (page) => read(page, (_, content) => textOfPage(content)), (number) => read(number, (page, content) => pageEdges(page, content, pdfjs.OPS as unknown as Record<string, number>)))
 }
 
 /** Renderers built on `pdfjs-dist` and its Node canvas. */

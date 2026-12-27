@@ -293,6 +293,16 @@ test('the dialog says each note once, with what the check couldn’t look for', 
 	expect(notes).toEqual(['Page 1: a text box is written upright', '"QX" is too short to search the file for; only its marked area was checked'])
 })
 
+test('where marks aren’t applied, the dialog says so', async () => {
+	const { model } = await view([{ id: 'r', type: 'redaction', page: 1, map: 0, rects: [[400, 100, 440, 120]], text: 'Jane Doe' } as unknown as Annotation])
+	expect(model('print').unappliedNote).toBe('Your redaction mark isn’t applied: what it covers can be read on paper. To print without it, save a redacted copy and print that.')
+	expect([model('redacted').unappliedNote, model('annotated').unappliedNote]).toEqual([null, null])
+	const without = model('annotated')
+	without.include('redactions', false)
+	expect(without.unappliedNote).toBe('Your redaction mark isn’t applied: what it covers can be read in the copy.')
+	expect((await view([box('a', 'One')])).model('print').unappliedNote).toBeNull()
+})
+
 test('the dialog says of a file name that repeats marked words that it does', async () => {
 	const mark = { id: 'r', type: 'redaction', page: 1, map: 0, rects: [[400, 100, 440, 120]], text: 'The lease with Jane Doe' } as unknown as Annotation
 	const { model } = await view([mark])

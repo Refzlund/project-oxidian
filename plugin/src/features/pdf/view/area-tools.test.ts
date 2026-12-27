@@ -64,7 +64,7 @@ function viewWith(options: { measuring?: boolean; waiting?: boolean; paper?: str
 			revealCover: (id: string | null) => revealed.push(id)
 		},
 		// One run of 10 pt type at (100, 700), 6 pt a letter (as `text-selection.test.ts` lays runs out).
-		texts: new PageTexts(1, async () => pageText({ items: [{ str: 'Jane Doe', dir: 'ltr', transform: [10, 0, 0, 10, 100, 700], width: 48, height: 10, fontName: 'f', hasEOL: false }], styles: {} })),
+		texts: new PageTexts(1, async () => pageText({ items: [{ str: 'Jane Doe', dir: 'ltr', transform: [10, 0, 0, 10, 100, 700], width: 48, height: 10, fontName: 'f', hasEOL: false }], styles: {} }), async () => [[0, 6, 12, 18, 24, 30, 36, 42, 48]]),
 		// (The page's own text: the parts of it moved in these tests lie where they show other words, or none.)
 		source: { texts: () => new PageTexts(1, async () => pageText({ items: options.own ?? [], styles: {} })) },
 		store: {
@@ -394,7 +394,7 @@ describe('over a part of a page moved elsewhere', () => {
 		const view = viewWith({ pieces: [part()] })
 		// The part was cut through the letters: only the lower half of the line is in it.
 		const line: TextItem = { str: 'Account 1234', dir: 'ltr', transform: [10, 0, 0, 10, 100, 700], width: 72, height: 10, fontName: 'f', hasEOL: false }
-		const own = { run: line, edges: null }
+		const own = { run: line, edges: Array.from({ length: 13 }, (_, i) => i * 6) }
 		const matrix = pieceMatrix(part())
 		const shown = shownRuns([own], [[100, 690, 300, 704]], [{ matrix, source: { page: 1, rect: [100, 690, 300, 704], blanks: [] }, runs: [own] }])
 		const text = pageText({ items: shown.map(({ run }) => run), styles: {} })

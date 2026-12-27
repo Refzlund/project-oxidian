@@ -4,7 +4,7 @@ import { findQuote, type QuoteMatch } from '../core/anchor'
 import { emptyCompanion } from '../core/companion'
 import { preparePages } from '../core/normalize'
 import type { Companion, HighlightAnnotation } from '../core/types'
-import { matchRects, pageText, PageTexts, selectionOf, type CoverStretch } from '../render/page-text'
+import { matchRects, pageText, PageTexts, placeRuns, selectionOf, type CoverStretch, type PageEdges, type PageText } from '../render/page-text'
 import type { TextItem } from '../render/pdfjs-types'
 import { corpusFile } from '../testing/corpus'
 import { placeAgain } from '../store/refind'
@@ -15,6 +15,9 @@ import { lineQuads, quoteAt, rangeInLayer, selectionPart, selectionText, withCov
 
 /** A horizontal run at (x, y), 12 pt type, 6 pt per character. */
 const run = (str: string, x: number, y: number, hasEOL = false): TextItem => ({ str, dir: 'ltr', transform: [12, 0, 0, 12, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL })
+
+/** Where the characters of such runs sit. */
+const edgesOf = (text: PageText): PageEdges => text.runs.map(({ item }) => Array.from({ length: item.str.length + 1 }, (_, i) => i * 6))
 
 /** A text layer as PDF.js builds it, with spans numbered as Obsidian's (an empty run has a number, no span). */
 function layer(spans: [number, string][]): HTMLElement {
@@ -82,10 +85,11 @@ test('a run laid out on its glyphs (a span per character) is numbered the same, 
 })
 
 test("a selection's part: its words, Obsidian's numbers, one rectangle per line, and a quote that finds it again", () => {
-	const text = pageText({
+	const read = pageText({
 		items: [run('Energy is conserved in', 72, 700), run(' every closed', 204, 700, true), run('', 0, 0), run('system we have measured.', 72, 686, true)],
 		styles: {}
 	})
+	const text = placeRuns(read, edgesOf(read))
 	const part = selectionPart(3, text, { run: 0, offset: 10 }, { run: 3, offset: 6 })!
 	expect(part.selection).toEqual([0, 10, 3, 6])
 	expect(text.text.slice(part.start, part.end)).toBe('conserved in every closed\nsystem')
@@ -94,6 +98,8 @@ test("a selection's part: its words, Obsidian's numbers, one rectangle per line,
 	expect(part.quads[0][3]).toBeGreaterThan(part.quads[1][3])
 	// What a redaction of it hides: the same lines, reaching the whole type (12 pt: 3 below, 12 above).
 	expect(part.cover).toEqual([{ page: 3, text: 'conserved in every closed system', rects: part.quads.map(([l, , r], i) => [l, [697, 683][i], r, [712, 698][i]]) }])
+	// (Where nobody can tell the places of its letters, that hides all of a run it's in.)
+	expect(selectionPart(3, read, { run: 0, offset: 10 }, { run: 3, offset: 6 })!.cover![0].rects).toEqual([[72, 697, 282, 712], [72, 683, 216, 698]])
 	expect(part.quote).toEqual({ exact: 'conserved in every closed system', prefix: 'Energy is', suffix: 'we have measured.' })
 	expect(findQuote(part.quote, [text.text], 1)).toMatchObject({ page: 1, start: part.start, end: part.end, fuzzy: false })
 	expect(selectionText([part], [text])).toBe('conserved in every closed system')
@@ -102,7 +108,8 @@ test("a selection's part: its words, Obsidian's numbers, one rectangle per line,
 })
 
 test("a highlight clicked gets its whole-type lines read again from its page, by its selection= numbers", async () => {
-	const texts = new PageTexts(1, async () => pageText({ items: [run('Hello world', 100, 500)], styles: {} }))
+	const page = pageText({ items: [run('Hello world', 100, 500)], styles: {} })
+	const texts = new PageTexts(1, async () => page, async () => edgesOf(page))
 	const clicked: PdfTextSelection = { text: 'world', parts: [{ page: 1, selection: [0, 6, 0, 11], quads: [[136, 497.6, 166, 509.6]], quote: { exact: 'world', prefix: '', suffix: '' } }] }
 	const covered = await withCover(clicked, texts)
 	const cover = [{ page: 1, text: 'world', rects: [[136, 497, 166, 512]] }] as CoverStretch[]

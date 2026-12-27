@@ -123,6 +123,9 @@
 			{/if}
 		{/if}
 
+		{#if model.unappliedNote}
+			<p class="mod-warning">{model.unappliedNote}</p>
+		{/if}
 		{#if protection.encrypted}
 			<SettingItem name="Password" heading />
 			{#if protection.needsOpenPassword}

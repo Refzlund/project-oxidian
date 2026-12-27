@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian'
 import { newId } from '@oxidian/drawing/model'
 import { pagesInWords } from '../core/link'
-import type { Companion } from '../core/types'
+import type { Companion, RedactionAnnotation } from '../core/types'
 import type { PageText } from '../render/page-text'
 import { marksFor, previewLine, searchPages, type RedactSearch, type RedactSearchResult } from './redact-search'
 import type { SaveContext } from './save-context'
@@ -39,6 +39,9 @@ export class RedactDialogModel {
 	pictured: number[] = $state.raw([])
 	/** Whether some page wasn't looked at for pictures (yet, or because it couldn't be). */
 	unlooked = $state(false)
+
+	/** Whether the marks are being made. */
+	marking = $state(false)
 
 	#timer: ReturnType<typeof setTimeout> | null = null
 	#closed = false
@@ -139,11 +142,12 @@ export class RedactDialogModel {
 		if (this.problem) return this.problem
 		if (this.ctx.store.readOnly) return 'The annotations can’t be changed right now.'
 		if (!this.result.matches.length || this.result.stopped === 'budget') return 'Nothing to mark.'
+		if (this.marking) return 'Marking…'
 		return null
 	}
 
 	/** Adds a redaction mark over every match (none twice), in one change of the companion note. */
-	mark() {
+	async mark(): Promise<void> {
 		// A search still waiting would mark what was typed before the last keystroke.
 		if (this.#timer !== null) {
 			clearTimeout(this.#timer)
@@ -151,7 +155,18 @@ export class RedactDialogModel {
 		}
 		if (this.blocked || !this.pages) return
 		const { store } = this.ctx
-		const marks = marksFor(this.result.matches, this.pages, store.companion.annotations, { map: store.companion.header.pageMap, newId, color: this.color, label: this.label.trim() || undefined })
+		let marks: RedactionAnnotation[]
+		this.marking = true
+		try {
+			marks = await marksFor(this.result.matches, this.pages, store.texts, store.companion.annotations, { map: store.companion.header.pageMap, newId, color: this.color, label: this.label.trim() || undefined })
+		} catch (error) {
+			console.error('[Oxidian] PDFs: marking every match failed', error)
+			this.problem = `The matches couldn’t be marked: ${error instanceof Error ? error.message : String(error)}`
+			return
+		} finally {
+			this.marking = false
+		}
+		if (this.#closed) return
 		// (One undo step in the pane, when it has one.)
 		const change = this.ctx.changeMarks ?? ((edit: (companion: Companion) => Companion) => store.change(edit))
 		if (marks.length && !change((c) => ({ ...c, annotations: [...c.annotations, ...marks] }))) {

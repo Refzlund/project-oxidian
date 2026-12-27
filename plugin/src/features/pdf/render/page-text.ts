@@ -1,7 +1,7 @@
 import { preparePages, type PreparedPages } from '../core/normalize'
 import { letterAt, type Letter } from '../core/letters'
 import type { PageNumber, UserPoint, UserRect } from '../core/types'
-import { runBox, usualBox, type RunBox } from './glyph-edges'
+import { isVertical, runBox, usualBox, type RunBox } from './glyph-edges'
 import { isTextItem, type TextContent, type TextItem } from './pdfjs-types'
 import { letterSpans } from './text-fit'
 
@@ -38,6 +38,8 @@ export interface PageRun {
 	 * order); absent until the page's glyphs are read (`PageTexts.placed`), and for runs they can't place.
 	 */
 	edges?: readonly number[]
+	/** It's written top to bottom: its `item.height` runs down from its start, and no edges follow it. */
+	vertical?: boolean
 }
 
 /** A page's text, and which run each stretch of it came from. */
@@ -55,7 +57,8 @@ export function pageText(content: TextContent): PageText {
 	const runs: PageRun[] = []
 	for (const item of content.items) {
 		if (!isTextItem(item)) continue
-		runs.push({ start: text.length, end: text.length + item.str.length, item, box: runBox(content.styles[item.fontName]) })
+		const style = content.styles[item.fontName]
+		runs.push({ start: text.length, end: text.length + item.str.length, item, box: runBox(style), ...(isVertical(item, content.styles) ? { vertical: true } : {}) })
 		text += item.str
 		if (item.hasEOL) text += '\n'
 	}
@@ -86,9 +89,44 @@ export const typeBox: RunBox = { ascent: 1, descent: -0.25 }
  * across them the whole type (`typeBox`), or the font's box where that reaches further. A font's ascent leaves
  * out an accent over a capital (`Å` reaches 0.93 of Helvetica's size, its ascent 0.72), which a mark may, and a
  * redaction may not.
+ *
+ * → KEY: rather too much than too little. Of a run whose characters have no edges nobody can tell where one is, so all
+ *   of it is hidden: text at an angle, in both directions, or written top to bottom, and any on a page that isn't
+ *   placed (`PageTexts.placed`).
  */
 export const coverRects = (page: PageText, start: number, end: number): UserRect[] =>
-	rectsAcross(page, start, end, typeOf)
+	page.runs.flatMap((run) => {
+		if (run.end <= start || run.start >= end || !run.item.str.length) return []
+		const isPlaced = !run.vertical && run.edges?.length === run.item.str.length + 1
+		return isPlaced ? rectsAcross({ text: '', runs: [run] }, start, end, typeOf) : wholeRun(run)
+	})
+
+/** How far letters written top to bottom reach to either side of their line, and past its two ends, in shares of their size. */
+const besideColumn = 0.6
+
+/**
+ * The boxes that hide all of a run: one for a level run, else one for each stretch of it, the shorter the steeper it is.
+ * One around a long run at an angle would hide much beside it, and so would these if they were joined into one: each
+ * overlaps the next by less than half its height, which keeps them apart (`core/letters.ts` `joined`, `lineQuads`).
+ */
+function wholeRun(run: PageRun): UserRect[] {
+	const { transform, width, height } = run.item
+	const [a, b, c, d, e, f] = transform
+	const size = Math.hypot(c, d) || 1
+	const { ascent, descent } = typeOf(run)
+	const across = Math.hypot(a, b) || 1
+	// Along the run and across it. (Written top to bottom, its line runs down through the middle of its letters from their top.)
+	const [long, from, to] = run.vertical ? [height, -besideColumn, besideColumn] : [width, descent, ascent]
+	const place = run.vertical
+		? (along: number, beside: number) => ({ x: e + a * beside - (c * along) / size, y: f + b * beside - (d * along) / size })
+		: (along: number, up: number) => ({ x: e + (a * along) / across + c * up, y: f + (b * along) / across + d * up })
+	const past = run.vertical ? besideColumn * size : 0
+	const [ahead, start] = [place(1, 0), place(0, 0)]
+	const slope = Math.abs(ahead.x - start.x) / Math.abs(ahead.y - start.y)
+	const count = Math.max(1, Math.floor((long + 2 * past) / (size * Math.max(1, 2 * (to - from) * slope))) || 1)
+	const step = (long + 2 * past) / count
+	return Array.from({ length: count }, (_, i) => boxOf([i, i + 1].flatMap((at) => [from, to].map((side) => place(at * step - past, side)))))
+}
 
 /** What of a page's text the PDF has in one place, and the rectangles that hide it there (`coverRects`). */
 export interface CoverStretch {

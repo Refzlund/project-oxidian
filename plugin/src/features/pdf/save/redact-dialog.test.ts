@@ -51,26 +51,26 @@ function pane(redaction?: SaveContext['redaction']) {
 }
 
 describe('Redact every match: how its boxes look', () => {
-	test('it starts from the look new marks get, and marks the matches in it', () => {
+	test('it starts from the look new marks get, and marks the matches in it', async () => {
 		const { store, model } = pane({ color: '#b22222', label: 'Number' })
 		expect([model.color, model.label]).toEqual(['#b22222', 'Number'])
-		model.mark()
+		await model.mark()
 		expect(store.companion.annotations).toMatchObject([{ type: 'redaction', text: '1234', color: '#b22222', label: 'Number' }])
 	})
 
-	test('a colour and label chosen in the dialog are the marks’; an empty label leaves plain boxes', () => {
+	test('a colour and label chosen in the dialog are the marks’; an empty label leaves plain boxes', async () => {
 		const { store, model } = pane({ color: '#000000', label: 'Redacted' })
 		model.color = '#1e90ff'
 		model.label = '  '
-		model.mark()
+		await model.mark()
 		const [mark] = store.companion.annotations
 		expect(mark).toMatchObject({ type: 'redaction', color: '#1e90ff' })
 		expect('label' in mark).toBe(false)
 	})
 
-	test('without a look given (no settings reach it), boxes are black and plain', () => {
+	test('without a look given (no settings reach it), boxes are black and plain', async () => {
 		const { store, model } = pane()
-		model.mark()
+		await model.mark()
 		expect(store.companion.annotations).toMatchObject([{ type: 'redaction', color: '#000000' }])
 		expect('label' in store.companion.annotations[0]).toBe(false)
 	})
@@ -93,7 +93,7 @@ describe('Redact every match: one undo step in the pane', () => {
 		const model = new dialog.RedactDialogModel(saveContext(view)!, () => {})
 		model.pages = [page]
 		model.result = { matches: [{ page: 1, start: 7, end: 11 }] }
-		model.mark()
+		await model.mark()
 		expect(store.companion.annotations.map((a) => a.type)).toEqual(['redaction'])
 		expect(history.undo('ink')).toBe('ink')
 		expect(store.companion.annotations).toEqual([])
@@ -168,13 +168,13 @@ describe('Redact every match says what it can’t have seen', () => {
 		expect([await ctx.mostlyPicture!(7), await ctx.mostlyPicture!(8)]).toEqual([true, false])
 	})
 
-	test('the notice after marking says it too, and stays; without anything to say it is as before', () => {
+	test('the notice after marking says it too, and stays; without anything to say it is as before', async () => {
 		notices.length = 0
 		const sure = pane().model
-		sure.mark()
+		await sure.mark()
 		const { model } = pane()
 		model.pages = [page, read(''), read('Secret', true)]
-		model.mark()
+		await model.mark()
 		expect(notices).toEqual([
 			['Marked 1 match for redaction. Save a redacted copy to apply them.', undefined],
 			['Marked 1 match for redaction. Page 2 has no text, so it wasn’t searched: anything you see there isn’t marked. The text on page 3 was recognised from a picture, so words may be misread or missing. Check those pages yourself. Save a redacted copy to apply them.', 0]

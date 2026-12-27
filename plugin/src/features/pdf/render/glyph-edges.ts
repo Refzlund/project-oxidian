@@ -375,7 +375,7 @@ function glyphForms(): (text: string) => string[] {
 }
 
 /** Whether a run is written top to bottom (its font's style says so), which no edges follow. */
-const isVertical = (item: TextItem, styles: Readonly<Record<string, unknown>>) => !!(styles[item.fontName] as { vertical?: boolean } | undefined)?.vertical
+export const isVertical = (item: TextItem, styles: Readonly<Record<string, unknown>>) => !!(styles[item.fontName] as { vertical?: boolean } | undefined)?.vertical
 
 /**
  * One run's edges, matching its characters to glyphs from `from` on (where the run before ended), else from
