@@ -139,6 +139,8 @@ const TIMINGS: BindingTimings = { soonMs: 50, soonTries: 40, openMs: 1000, openT
  * → KEY: a bound view saves only over what it last saved or loaded (`savesOverKnown`). Obsidian saves over whatever is there, two seconds after
  *   what was typed, and hears of another program's save a moment after it: one in between was gone. And it tells a view that is just saving nothing
  *   of a change at all: that is looked at once the save is over (`fileSaved`).
+ * → KEY: one edit is taken in at a time, each as a change of what the one before left in the file (`taking`). A view is told of a change while it takes in the
+ *   last one, or while it saves: as a change of an older text, a line that is in the note by then would come in once more.
  * → KEY: whatever comes into an editor any other way is the person's, and goes on at once. It can't be told by the change itself: Obsidian
  *   writes each letter typed in a canvas card, an embed or a popover of the note into its tab as it writes in what it loads (user event
  *   `set`), also while the tab saves itself, and so it does with an edited property.
@@ -154,6 +156,8 @@ export class EditorBindings {
 	private readonly bound = new Map<EditorView, Binding>()
 	/** Views asked before they load their file again (`askBeforeLoading`), and how to have each as it was. */
 	private readonly asking = new Map<MarkdownView, () => void>()
+	/** What another program wrote into a file, while that is taken into its note (`takeIn`): one at a time, whichever pane of it was told. */
+	private readonly taking = new Map<TFile, Promise<boolean>>()
 	/** Editors that left their note, while Obsidian may still be making its last save of it (see `fileSaved`). */
 	private readonly leaving = new Set<Binding>()
 	/**
@@ -442,9 +446,12 @@ export class EditorBindings {
 		const load = loading.loadFileInternal
 		if (this.asking.has(view) || typeof load !== 'function') return
 		const own = Object.hasOwn(loading, 'loadFileInternal')
-		const asks = async (file: TFile, clear: boolean, inSave = false) => {
+		const asks = async (file: TFile, clear: boolean, inSave = false): Promise<void> => {
 			const { text, had } = (clear ? null : await this.toLoad(view, file, inSave)) ?? { text: null, had: undefined }
 			if (text === null) return load.call(view, file, clear)
+			// (Another one is just being taken in: what it leaves is what this one is a change of, and by then the file may hold something else.)
+			const taking = had === undefined ? undefined : this.taking.get(file)
+			if (taking) return taking.then(() => asks(file, clear, inSave))
 			if (had !== undefined && (await this.takeIn(view, file, text, had))) return
 			// → KEY: reading the file is the first thing Obsidian does in there, and it's given the text that was asked about. So nothing comes
 			//   between the answer and the loading: no other change of the file, and no letter typed into an editor that has let the note go,
@@ -474,18 +481,27 @@ export class EditorBindings {
 	 * What another program wrote goes into the note's document, which `view` shows, and the view knows that it's in the file.
 	 * @returns false: the view isn't bound now, or it couldn't be merged. The view loads it as Obsidian does
 	 */
-	private async takeIn(view: MarkdownView, file: TFile, text: string, had: string): Promise<boolean> {
+	private takeIn(view: MarkdownView, file: TFile, text: string, had: string): Promise<boolean> {
+		const takes = this.takesIn(view, file, text, had).finally(() => this.taking.delete(file))
+		this.taking.set(file, takes)
+		return takes
+	}
+
+	private async takesIn(view: MarkdownView, file: TFile, text: string, had: string): Promise<boolean> {
 		const binding = [...this.bound.values()].find((b) => b.view === view && b.path === file.path)
 		if (!binding || !this.replaces) return false
 		// (Another pane of the note may have done it by now.)
 		if (!this.anotherPaneHas(binding, text) && !(await this.engine()?.takeIn(binding.live.fileId, asShown(text), asShown(had)))) return false
 		// → KEY: only now. A tab that closes before has the document written over what it last saved: over this, it would go.
-		binding.saved = text
+		// (And every pane of the note knows it: one that wasn't told of this change would take the next one in as a change of what was before both.)
+		for (const pane of [binding, ...this.bound.values()]) {
+			if (pane.path !== binding.path) continue
+			pane.saved = text
+			if (pane.view.file === file) (pane.view as unknown as Saving).lastSavedData = text
+		}
 		if (view.file !== file) return true
-		const saving = view as unknown as Saving
-		saving.lastSavedData = text
 		// (The document has more than the file now: it's saved as what is typed.)
-		if (view.getViewData() !== asShown(text)) saving.requestSave?.()
+		if (view.getViewData() !== asShown(text)) (view as unknown as Saving).requestSave?.()
 		return true
 	}
 

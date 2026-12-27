@@ -113,6 +113,12 @@ export async function saveOver(view: Saver, { path, adapter, replaces, read }: P
 		view.later()
 		return null
 	}
+	/** The file doesn't have it. The view goes on from what that held, or from what it has taken in there meanwhile, which is newer. */
+	const refused = () => {
+		const known = view.known()
+		if (known !== undefined && known !== text) [before, text] = [known, view.text()]
+		view.held(before)
+	}
 	let mark = ''
 	for (let tries = 1; ; tries++) {
 		if (tries > 1 && !view.goesOn()) return leave()
@@ -132,13 +138,13 @@ export async function saveOver(view: Saver, { path, adapter, replaces, read }: P
 			// → KEY: not at once in Obsidian's way, which writes over whatever is there by then: a program that puts a new file in the place of the old
 			//   one has both for a moment, and on a busy computer for longer.
 			if (tries === SAVE_TRIES) return { text, before }
-			view.held(before)
+			refused()
 			await wait(STEP_MS)
 			continue
 		}
 
 		// Another program saved it since: that is taken in first, and then what both make of it is saved.
-		view.held(before)
+		refused()
 		// (One that never stops: the next save goes on from here.)
 		if (tries === SAVE_TRIES) return leave()
 		const there = await read().catch(() => null)

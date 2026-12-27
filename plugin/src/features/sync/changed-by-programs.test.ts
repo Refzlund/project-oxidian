@@ -1099,6 +1099,83 @@ describe('another program saves a note that is open in a tab, while somebody typ
 		for (const d of [pc, ben]) expect([d.fs.text(PATH), d.fs.text(copy)]).toEqual([PLAN.replace('for all', 'for hers'), PLAN.replace('for all', 'for its own')])
 	})
 
+	/** What the program makes of the text it read, each time: lines that are alike. */
+	const line = (which: string, text: string) => `${which} by the program\n${text}`
+
+	/** The tab begins to save just as the program's first line is taken in, and by the time it gets to the file the second one is there. */
+	async function savesAsTakenIn(view: NoteView) {
+		const { engine } = pc
+		const takeIn = engine.takeIn.bind(engine)
+		let saved: Promise<void> | undefined
+		engine.takeIn = (...of) => {
+			engine.takeIn = takeIn
+			saved = view.save()
+			return takeIn(...of)
+		}
+		vault.writeMs = 20
+		put({ [PATH]: line('first', PLAN) })
+		vault.changed(PATH)
+		await until(() => view.getViewData().startsWith('first'))
+		put({ [PATH]: line('second', pc.fs.text(PATH)!) })
+		await saved
+	}
+
+	test('the tab begins to save just as a line of the program’s is taken in, and the next one is there by then: each is there once', async () => {
+		const view = await tab()
+		view.type('hers\n')
+		await savesAsTakenIn(view)
+		vault.changed(PATH)
+		await allThere(view, line('second', line('first', `${PLAN}hers\n`)))
+	})
+
+	test('and the program had read the file before that save: what was typed stays, too', async () => {
+		const view = await tab()
+		view.type('hers, with some more words after that\n')
+		await savesAsTakenIn(view)
+		put({ [PATH]: line('third', line('second', line('first', PLAN))) })
+		vault.changed(PATH)
+		await until(() => view.getViewData().startsWith('third'))
+		await allThere(view, line('third', line('second', line('first', `${PLAN}hers, with some more words after that\n`))))
+	})
+
+	test('the next line is there while the one before is still being taken in: each is there once', async () => {
+		const view = await tab()
+		view.type('hers\n')
+		const { engine } = pc
+		const takeIn = engine.takeIn.bind(engine)
+		engine.takeIn = async (...of) => {
+			engine.takeIn = takeIn
+			await Bun.sleep(40)
+			return takeIn(...of)
+		}
+		for (const which of ['first', 'second']) {
+			put({ [PATH]: line(which, pc.fs.text(PATH)!) })
+			vault.changed(PATH)
+			await Bun.sleep(15)
+		}
+		await until(() => view.getViewData().includes('second'))
+		await allThere(view, line('second', line('first', `${PLAN}hers\n`)))
+	})
+
+	test('of two panes of the note one is told of a line and the other of the next one, as while they save: each is there once', async () => {
+		const [one, two] = [await tab(), await tab()]
+		one.type('hers\n')
+		const { onModify } = two
+		two.onModify = () => {}
+		put({ [PATH]: line('first', PLAN) })
+		vault.changed(PATH)
+		await until(() => one.getViewData().startsWith('first'))
+		await Bun.sleep(20)
+		;[one.onModify, two.onModify] = [two.onModify, onModify]
+		put({ [PATH]: line('second', pc.fs.text(PATH)!) })
+		vault.changed(PATH)
+		await until(() => one.getViewData().includes('second'))
+		await Bun.sleep(20)
+		one.onModify = onModify
+		two.close()
+		await allThere(one, line('second', line('first', `${PLAN}hers\n`)))
+	})
+
 	test('again and again, with every save of the tab and every word somewhere in between', async () => {
 		const view = await tab()
 		const live = (await ben.engine.openNote(PATH))!
