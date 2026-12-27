@@ -317,6 +317,7 @@ describe('right after typing in a note and closing it, in the half minute in whi
 		his = await own.setup('Arthur');
 		await online(his);
 		his.fs.put('Day.md', 'Morning.\n');
+		his.fs.put('On.md', 'On and on.\n');
 		await own.settle();
 		hers = await own.join(await his.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
 		await online(hers);
@@ -348,4 +349,29 @@ describe('right after typing in a note and closing it, in the half minute in whi
 			console.log(`${what} made right after typing reached Basia in ${Date.now() - since} ms`);
 			await until(() => hers.fs.text('Day.md')!.includes('And then. '));
 		});
+
+	test('a note he makes while he types on in a third one reaches her all the same', async () => {
+		// Mutant killed: the count planned anew with every letter, so that it goes out only once he stops.
+		const on = (await his.engine.openNote('On.md'))!;
+		const type = async (words: string) => {
+			const live = (await his.engine.openNote('Day.md'))!;
+			live.text.insert(live.text.length, words);
+			return live;
+		};
+		const before = await type('Once more. ');
+		await Bun.sleep(LIMITS.liveBatchMs + 500);
+		before.close();
+		await Bun.sleep(1000);
+
+		(await type('And on. ')).close();
+		his.fs.put('Fast/typing.md', 'Made while typing\n');
+		his.engine.fileChanged('Fast/typing.md');
+		const typing = setInterval(() => on.text.insert(on.text.length, 'x'), 30);
+		try {
+			await until(() => hers.fs.files.has('Fast/typing.md'), NOT_THE_LONG_HOLD);
+		} finally {
+			clearInterval(typing);
+			on.close();
+		}
+	});
 });

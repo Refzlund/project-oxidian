@@ -510,6 +510,22 @@ describe.each([...kinds])('a $what in a note, edited in place', (kind: Kind) => 
 	}, 30_000)
 
 	// Mutant killed: a block whose editor is closed asked again as Obsidian quits, for as long as Obsidian runs.
+	test('the note open in two panes, Done pressed in the second: written with that one\'s editor, whose undo takes it back', async () => {
+		const { hers } = await together(note('first'))
+		const second = await hers.open()
+		const block = await second.edit()
+		block.add('hers1')
+		const written: string[] = []
+		for (const [name, { pane }] of Object.entries({ hers, second })) {
+			const { replaceRange } = pane.editor
+			pane.editor.replaceRange = (...change) => (written.push(name), replaceRange(...change))
+		}
+		block.host.done()
+		await settled()
+		expect(written).toEqual(['second'])
+		expect(inFiles()).toEqual(both('first', 'hers1'))
+	}, 30_000)
+
 	test('after Done, Obsidian quitting asks nothing of it', async () => {
 		const { hers } = await together(note('first'))
 		const block = await hers.edit()
