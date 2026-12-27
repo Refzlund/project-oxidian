@@ -13,13 +13,20 @@ import { textDiff } from '@oxidian/notes';
 
 	→ KEY: an older text counts only with proof: what came since isn't in what was saved, wherever, and what was taken out since is in it. Else it's a
 	  change of the last text, as if there were none of this. (Not one word alone: two people write "the" on the same day. Two in a row, or half of
-	  all that came, say that it was read. But not two that the older text has somewhere: a program's lines are often alike.)
+	  all that came, say that it was read. But not two that the older text has somewhere: a program's lines are often alike. And two short ones, as "by
+	  the", only with the word before them: they stand in any two texts.)
 	→ KEY: proof isn't enough where it can be read either way: the program changed nothing but what came since, or put something else in its place.
 	  Then the older text counts only for a moment (`HARDLY_MS`, `PLUGIN_MS`), since a program that saves an old text does so right after reading it.
 	→ KEY: a program that saves an older text as it was, to the letter, takes out what came since. One that had only read it has no reason to save it.
 	→ KEY: what was put back is in the note, and not in the file until that is written the next time: with what came meanwhile, in one step. So a program that
 	  read the file before that had read neither. Told by what came meanwhile, for a program that had read that knew of all of it.
-	→ KEY: what was put back once isn't put back again, whoever takes it out: a program that does so at every change would never come to an end.
+	→ KEY: what was put back once isn't put back again, whoever takes it out: a program that does so at every change would never come to an end. But hardly a
+	  moment after it was written into the file, a program may just as well have read that before, once more. Then it is, up to `TIMES` in all. Not if the
+	  very same words come with it once more, though: a program that makes a line in another list of it, say, would have that there once more each time.
+	→ KEY: where the program wrote at the very place of what came since (`placeOf`), that is put back once and no more, and two short words say as much there as
+	  any. Whether it added its own beside that or put it there instead (a date for `{{date}}`, a shorter line), the texts don't say. If it's the latter,
+	  its words are in the note once more each time. (Not so with records, where one beside another isn't in its place. A sheet's cell
+	  is there once in any case. A drawing's shape isn't, if the program gives the one that it puts there instead a new id each time.)
 	→ NOTE: a text that has less than half of the older one is no change of that, but another one. Saved by a program, it takes the place of all there
 	  was. Come since, there is nothing that a change of the older one could be put into.
 	→ KEY: a record's line (a sheet's cell, a drawing's shape: JSON) is one word, as every one of them has the same names in it: told apart word by word, a
@@ -40,6 +47,8 @@ export const PLUGIN_MS = 100;
 const LETTERS = 8_000_000;
 /** Lines of so many letters are compared word by word, for a computer has other things to do. More than that is another text. */
 const COMPARED = 200_000;
+/** The same words are put back into a file so often, before it's taken for meant that they go. */
+const TIMES = 3;
 /** So much of what was put back is remembered, in all files: the latest. */
 const PUT_BACK = 1_000;
 
@@ -62,8 +71,22 @@ function saidBy(record: string): string {
 /** A sheet's values, as they are in its note. */
 const VALUES = '<!-- oxidian-sheet-values -->';
 const withoutValues = (text: string) => (text.includes(VALUES) ? text.replace(/<!-- oxidian-sheet-values -->[^]*?<!-- \/oxidian-sheet-values -->/, '') : text);
-/** Two in a row, one of which isn't only a number. Or a whole record: nobody writes the very same one by chance. */
-const pairsOf = (line: string): string[] => (isRecord(line) ? wordsOf(line) : wordsOf(line).flatMap((word, i, all) => (i && /\p{L}/u.test(all[i - 1] + word) ? [`${all[i - 1]} ${word}`] : [])));
+/** Two words with fewer letters than this together, as "by the", stand somewhere in any two texts, whatever language they're in. */
+const SHORT = 8;
+/**
+ * Two in a row, one of which isn't only a number. If they're `SHORT`, with the word before them, or as what the line begins with. Or a whole record: nobody
+ * writes the very same one by chance.
+ */
+function pairsOf(line: string, short = SHORT): string[] {
+	if (isRecord(line)) return wordsOf(line);
+	// (A ticked box is no word.)
+	const words = wordsOf(line.replace(/\[x\]/i, ''));
+	return words.slice(1).flatMap((word, i) => {
+		const pair = `${words[i]} ${word}`;
+		if (!/\p{L}/u.test(pair)) return [];
+		return words[i].length + word.length < short ? `${words[i - 1] ?? ''} ${pair}` : pair;
+	});
+}
 const inWord = (letter: string | undefined) => letter !== undefined && /\S/.test(letter);
 /** How many more of each word there are, or fewer. */
 type Words = Map<string, number>;
@@ -91,6 +114,22 @@ interface Change {
 	removed: string;
 	inserted: string;
 	words: Words;
+}
+
+/**
+ * @returns from where to where `text` changes as it becomes `to`: in whole lines, or in whole words where no line comes or goes. (By the letters, a line that
+ *   is put before one that begins alike seems to stand somewhere in that one.)
+ */
+function placeOf(text: string, to: string): [number, number] | null {
+	const diff = textDiff(text, to);
+	if (!diff) return null;
+	const { at, remove, insert } = diff;
+	const isLines = (text.slice(at, at + remove) + insert).includes('\n');
+	const isApart = (letter: string | undefined) => (isLines ? letter === undefined || letter === '\n' : !inWord(letter));
+	let [start, end] = [at, at + remove];
+	while (!isApart(text[start - 1])) start--;
+	while (remove && end < text.length && !isApart(text[end - 1])) end++;
+	return [start, end];
 }
 
 /** What of two texts is different, in whole words and whole records: two that begin alike are two. */
@@ -129,10 +168,13 @@ function changeOf(from: string, to: string, wordsIn = wordsOf): Change | null {
 /** What this device wrote into one file, one after the other, up to `text`. */
 interface Writes {
 	text: string;
-	/** Oldest first. `held`: what the file held before one that wrote what was put back as well, which is no part of it (`mended`). */
-	changes: (Change & { at: number; held?: string })[];
-	/** What a program saved as `now` was put right: what it became but for what nobody had written into the file yet. */
-	mended?: { now: string; to: string | null };
+	/**
+	 * Oldest first. `held`: what the file held before one that wrote what was put back as well, which is no part of it (`mended`). `isBack`: one that wrote
+	 * no word but what was put back.
+	 */
+	changes: (Change & { at: number; held?: string; isBack?: boolean })[];
+	/** What a program saved as `now` was put right: what it became but for what nobody had written into the file yet. `inPlace`: as in `Older`. */
+	mended?: { now: string; to: string | null; inPlace: boolean };
 }
 
 /** The older text that what a program saved is a change of. */
@@ -140,8 +182,12 @@ export interface Older {
 	text: string;
 	/** What came since came hardly a moment ago. */
 	hardly: boolean;
-	/** The words that came since. */
+	/** The words that came since, and that what was saved hasn't: those that are put back. */
 	words: string;
+	/** The program wrote at the very place of what came since. */
+	inPlace: boolean;
+	/** The words that the program brought, and those that it took out besides. */
+	its: string;
 }
 
 type Merged = { text: string } | { conflict: true };
@@ -153,7 +199,8 @@ export type MergeRecords = (from: string, last: string, lastWins: boolean) => st
 export class JustWritten {
 	/** The one written into last comes last. */
 	private readonly files = new Map<string, Writes>();
-	private readonly putBack = new Set<string>();
+	/** What was put back, how often, and what the program had written the last time (`Older.its`). */
+	private readonly putBack = new Map<string, { times: number; its: string }>();
 
 	constructor(private readonly now: () => number) {}
 
@@ -161,12 +208,13 @@ export class JustWritten {
 	wrote(fileId: string, before: string | undefined, after: string): void {
 		if (before === undefined) return;
 		let file = this.files.get(fileId);
-		let held: string | undefined;
-		if (file?.mended?.now === before) {
+		const mended = file?.mended?.now === before ? file.mended : undefined;
+		// (A space, a full stop or a line break is no word: whether a program had read the last write can't be told by that. Put back at the program's own
+		// place, it's known from then on.)
+		const isBack = !!mended && !mended.inPlace && mended.to !== null && !changeOf(mended.to, after)?.words.size;
+		if (mended) {
 			// What was put back is no news any more; what is written with it is.
-			held = before;
-			const text = file.mended.to ?? after;
-			file = { text, changes: [] };
+			file = isBack ? undefined : { text: mended.to ?? after, changes: [] };
 		} else if (file && before !== file.text) {
 			// (Many programs empty a file and then fill it: found empty, it may be one that is just saving what it read before that.)
 			if (before) file = undefined;
@@ -174,7 +222,7 @@ export class JustWritten {
 		file ??= { text: before, changes: [] };
 
 		const change = changeOf(file.text, after);
-		if (change) file.changes.push({ ...change, at: this.now(), held });
+		if (change) file.changes.push({ ...change, at: this.now(), held: isBack ? undefined : mended?.now, isBack });
 		else if (file.text !== after) file.changes = [];
 		file.text = after;
 		this.files.delete(fileId);
@@ -202,8 +250,9 @@ export class JustWritten {
 		if (!changes.length) return null;
 		const isHardly = (at: number, ms = hardlyMs) => this.now() - at < ms;
 		// (Where a file can't be written in one step, it's empty for a moment as this device writes it, and a program may have read that. A file that is
-		// empty is waited for before it's read (`whileEmpty`), so it's a little later by now.)
-		if (!now) return isHardly(changes.at(-1)!.at, HARDLY_MS * 2) ? { text: '', hardly: true, words: '' } : null;
+		// empty is waited for before it's read (`whileEmpty`), so it's a little later by now. Empty again as soon as it was filled again, it's meant.)
+		const latest = changes.at(-1)!;
+		if (!now) return isHardly(latest.at, HARDLY_MS * 2) && !latest.isBack ? { text: '', hardly: true, words: '', inPlace: false, its: '' } : null;
 
 		// How many more of each word what was saved has than each of the older texts: than the last one first.
 		const more = changeOf(last, now)?.words;
@@ -230,7 +279,8 @@ export class JustWritten {
 			}
 			// (What was only taken out has to be there again. Where others came in its place, both may have changed the same words: that's a conflict.)
 			const isProof = fresh ? has * 2 < fresh : came.size && !lacks;
-			if (isProof && own <= least) [first, least] = [i, own];
+			const { at, isBack } = changes[i];
+			if (isProof && (!isBack || isHardly(at)) && own <= least) [first, least] = [i, own];
 		}
 		if (first < 0) return null;
 
@@ -243,9 +293,21 @@ export class JustWritten {
 		const older = (text: string, came: Words, more: Words): Older | null => {
 			// (Of records any number may be changed at once, and each of them says by itself which one it is.)
 			const isAnother = [came, more].some((words) => lettersOf(new Map([...words].filter(([word, n]) => n < 0 && !isRecord(word)))) * 2 > lettersIn(text));
-			if ((!more.size && !hardly) || isAnother || this.hasPairs(text, last, now)) return null;
-			const words = [fileId, ...[...came].map(([word, n]) => `${n} ${word}`).sort()].join('\n');
-			return this.putBack.has(words) && file.mended?.now !== now ? null : { text, hardly, words };
+			const [its, theirs] = [placeOf(text, now), placeOf(text, last)];
+			const isText = [...came.keys()].some((word) => !isRecord(word));
+			// (With no more than blanks between them, too.)
+			const inPlace = isText && !!its && !!theirs && !/\S/.test(text.slice(its[1], theirs[0]) + text.slice(theirs[1], its[0]));
+			if ((!more.size && !hardly) || isAnother || this.hasPairs(text, last, now, inPlace ? 0 : SHORT)) return null;
+			const missing = new Map(came);
+			for (const [word, n] of came) {
+				const m = more.get(word) ?? 0;
+				count(missing, word, n > 0 ? -Math.max(Math.min(n, m), 0) : -Math.min(Math.max(n, m), 0));
+			}
+			const words = [fileId, ...[...missing].map(([word, n]) => `${n} ${word}`).sort()].join('\n');
+			const itsOwn = JSON.stringify([...more].filter(([word]) => !missing.has(word)).sort());
+			const was = this.putBack.get(words);
+			const isMeant = !!was && (was.its === itsOwn || was.times >= (hardly && !inPlace ? TIMES : 1));
+			return isMeant && file.mended?.now !== now ? null : { text, hardly, words, inPlace, its: itsOwn };
 		};
 		// (No file ever held `text` then: what was put back came with what was written, too.)
 		const { held } = changes[first];
@@ -254,11 +316,12 @@ export class JustWritten {
 	}
 
 	/** Whether what was saved has two words in a row that came since the older text, and that this has nowhere. */
-	private hasPairs(older: string, last: string, now: string): boolean {
-		const its = changeOf(older, now, pairsOf)?.words;
-		const shared = [...(changeOf(older, last, pairsOf)?.words ?? [])].filter(([pair, n]) => n > 0 && (its?.get(pair) ?? 0) > 0);
+	private hasPairs(older: string, last: string, now: string, short: number): boolean {
+		const pairs = (line: string) => pairsOf(line, short);
+		const its = changeOf(older, now, pairs)?.words;
+		const shared = [...(changeOf(older, last, pairs)?.words ?? [])].filter(([pair, n]) => n > 0 && (its?.get(pair) ?? 0) > 0);
 		if (!shared.length) return false;
-		const had = new Set(older.split('\n').flatMap(pairsOf));
+		const had = new Set(older.split('\n').flatMap(pairs));
 		return shared.some(([pair]) => !had.has(pair));
 	}
 
@@ -280,9 +343,14 @@ export class JustWritten {
 
 		const alone = other === last ? merged : from(last);
 		const file = this.files.get(fileId);
-		if (file) file.mended = { now, to: 'text' in alone ? alone.text : null };
-		if (older.words) this.putBack.add(older.words);
-		if (this.putBack.size > PUT_BACK) this.putBack.delete(this.putBack.values().next().value!);
+		// (Asked again before it was written, it's no other time. At the program's own place, one is enough.)
+		if (older.words && file?.mended?.now !== now) {
+			const times = older.inPlace ? TIMES : (this.putBack.get(older.words)?.times ?? 0) + 1;
+			this.putBack.delete(older.words);
+			this.putBack.set(older.words, { times, its: older.its });
+		}
+		if (file) file.mended = { now, to: 'text' in alone ? alone.text : null, inPlace: older.inPlace };
+		if (this.putBack.size > PUT_BACK) this.putBack.delete(this.putBack.keys().next().value!);
 		return merged;
 	}
 

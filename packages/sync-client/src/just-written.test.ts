@@ -63,6 +63,21 @@ describe('a program read the file before what was just written into it', () => {
 		expect(wrote(PLAN, `${PLAN}his line\n`).saved(`${PLAN}a row\n`)).toBe(`${PLAN}his line\na row\n`);
 	});
 
+	for (const [typed, its] of [
+		['a walk by the sea and home again', 'done by the program'],
+		['en tur ved det store hav og hjem igen', 'gemt ved det nye program'],
+		['дом на том берегу реки и лес за ним', 'записано на том сервере']
+	])
+		test(`and adds a line with two short words in a row that were typed as well: ${its}`, () => {
+			expect(wrote(PLAN, `${PLAN}${typed}\n`).saved(`${its}\n${PLAN}`)).toBe(`${its}\n${PLAN}${typed}\n`);
+		});
+
+	test('and adds a line with two words in a row that were typed as well: that is chance up to seven letters, and with eight it had read them', () => {
+		const at = (place: string) => wrote(PLAN, `${PLAN}we walk to the ${place} and home again\n`).saved(`done at the ${place}\n${PLAN}`);
+		expect(at('lake')).toBe(`done at the lake\n${PLAN}we walk to the lake and home again\n`);
+		expect(at('beach')).toBe(`done at the beach\n${PLAN}`);
+	});
+
 	test('in a language with signs on its letters', () => {
 		const [before, his] = ['# योजना\n\nकल हम बाज़ार गए थे\n', 'मेरी बहन ने दो नई किताबें खरीदी हैं\n'];
 		const { saved, clock } = wrote(before, before + his);
@@ -88,6 +103,11 @@ const KNEW: [string, string, string, string][] = [
 	['writes another text altogether', PLAN, `${PLAN}his words\n`, 'nothing of all that, but a list\n- of\n- other things\n'],
 	['writes something like the older text over one that was written anew', 'by hand 0\n', 'an agent 0\n', 'by hand 1\n'],
 	['keeps little of it', PLAN, `${PLAN}call the plumber about the kitchen tap and the old bath upstairs\n`, `${PLAN}call the plumber: done\n`],
+	['keeps two short words that its line begins with', PLAN, `${PLAN}buy milk and eggs, and bread for the tea at six\n`, `${PLAN}buy milk: done\n`],
+	['keeps three short words in a row of it', PLAN, `${PLAN}tomorrow we go to the sea with all of the others from there\n`, `${PLAN}plan: go to the sea\n`],
+	['makes it shorter: two short words of its middle are left', PLAN, `${PLAN}we go to the shop in the car\n`, `${PLAN}to the\n`],
+	['writes something shorter there, with two short words of it', PLAN, `${PLAN}we go to the shop in the car\n`, `${PLAN}Done: in the car\n`],
+	['ticks a task and makes it shorter', '- [ ] eggs\n', '- [ ] eggs\n- [ ] buy milk and bread for the tea at six\n', '- [ ] eggs\n- [x] buy milk\n'],
 	['writes a short note anew', '---\nPrivate: [\n---\ntwo\n', '---\nPrivate: true\n---\ntwo again\n', 'two, by herself\n'],
 	['sorts a row into its place', '- an apple\n- one cherry\n- the date\n', '- an apple\n- one cherry\n- the date\n- a banana\n', '- a banana\n- an apple\n- one cherry\n- the date\n'],
 	['puts a card on another list', '## Todo\n\n- [ ] one\n\n## Done\n\n- [x] zero\n', '## Todo\n\n- [ ] one\n- [ ] paint the shed\n\n## Done\n\n- [x] zero\n', '## Todo\n\n- [ ] one\n\n## Done\n\n- [x] paint the shed\n- [x] zero\n'],
@@ -137,7 +157,8 @@ test('what was put back once isn’t put back again, whatever else comes', () =>
 	just.wrote('a', withLine(PLAN), withLine(his));
 	expect(just.older('a', withLine(PLAN), withLine(his))).toBeNull();
 
-	// With more that nobody had written into the file yet: that is new.
+	// With more that nobody had written into the file yet: that is new. (The rest was in the file for longer than hardly a moment.)
+	clock.now += HARDLY_MS;
 	const more = `${withLine(his)}and hers\n`;
 	just.wrote('a', withLine(his), more);
 	expect(saved(withLine(`another thing\n${PLAN}`), more)).toBe(`${withLine(`another thing\n${PLAN}`)}and hers\n`);
@@ -145,18 +166,20 @@ test('what was put back once isn’t put back again, whatever else comes', () =>
 	// The very same words come in once more, much later.
 	clock.now += 60_000;
 	just.wrote('a', PLAN, his);
+	clock.now += HARDLY_MS;
 	expect(just.older('a', withLine(PLAN), his)).toBeNull();
 	expect(just.older('a', PLAN, his)).toBeNull();
 });
 
 describe('what was put back is not in the file until that is written again', () => {
-	/** She types and saves, and a program saves each time what it makes of a text: what the file holds then, the note, and how often `word` was put back. */
-	function turns(times: number, typed: (i: number) => string, saves: (file: string, written: string, i: number) => string, word = 'word0') {
-		const { just, saved } = wrote();
+	/** She types and saves, and a program saves each time what it makes of a text, `ms` later: what the file holds then, the note, and how often `word` was put back. */
+	function turns(times: number, typed: (i: number) => string, saves: (file: string, written: string, i: number) => string, ms = 0, word = 'word0') {
+		const { just, saved, clock } = wrote();
 		let [file, note, back] = [PLAN, PLAN, 0];
 		for (let i = 0; i < times; i++) {
 			const written = note + typed(i);
 			just.wrote('a', file, written);
+			clock.now += ms;
 			file = saves(file, written, i);
 			note = saved(file, written);
 			if (note.includes(word) && !file.includes(word)) back++;
@@ -176,6 +199,169 @@ describe('what was put back is not in the file until that is written again', () 
 		const { note, back } = turns(6, (i) => (i ? typed(i) : 'word0 that is not to be here '), (_, written, i) => written.replace('word0 that is not to be here ', '').replace(/^# Plan.*/, `# Plan, ${i} o'clock`));
 		expect(back).toBe(1);
 		expect(note).toBe(`${PLAN.replace('# Plan', "# Plan, 5 o'clock")}${all(6).slice(typed(0).length)}`);
+	});
+
+	const itsLine = (file: string, _: string, i: number) => `its line ${i}\n${file}`;
+	test('and nobody types meanwhile: what was typed last stays, if all that was hardly a moment ago', () => {
+		const last = (i: number) => (i ? '' : 'word0 is the last of it\n');
+		for (const times of [1, 2, 3]) expect(turns(times, last, itsLine, HARDLY_MS - 1).note).toEndWith('word0 is the last of it\n');
+		for (const sign of [' ', '\n', '. ']) expect(turns(3, (i) => (i ? sign : 'word0 is the last of it'), itsLine).note).toEndWith(`word0 is the last of it${sign}${sign}`);
+		expect(turns(2, last, itsLine, HARDLY_MS).note).toEndWith(PLAN);
+	});
+
+	test('and she types above other lines, and the program adds its own at the end each time, and nobody types meanwhile: what was typed last stays', () => {
+		const [above, below] = ['# Plan\n\n', '- one\n- two\n'];
+		const { just, saved } = wrote();
+		let [file, note] = [above + below, `${above}word0 is the last of it\n${below}`];
+		for (let i = 0; i < 3; i++) {
+			just.wrote('a', file, note);
+			file += `its line ${i}\n`;
+			note = saved(file, note);
+			expect(note).toBe(`${above}word0 is the last of it\n${file.slice(above.length)}`);
+		}
+	});
+
+	test('and the program changes another word of the same line each time, and nobody types meanwhile: what was typed last stays', () => {
+		const start = `${PLAN}State: 0. She says: `;
+		const { just, saved } = wrote();
+		let [file, note] = [start, `${start}word0 is the last of it`];
+		for (let i = 0; i < 3; i++) {
+			just.wrote('a', file, note);
+			file = file.replace(/State: \d/, `State: ${i + 1}`);
+			note = saved(file, note);
+			expect(note).toBe(`${PLAN}State: ${i + 1}. She says: word0 is the last of it`);
+		}
+	});
+
+	test('and the program saves a few times more before that, and nobody types meanwhile: what was typed last stays, for three times in all', () => {
+		const { just, saved } = wrote();
+		const note = `${PLAN}word0 is the last of it\n`;
+		const lines = (n: number) => Array.from({ length: n }, (_, i) => `its line ${n - 1 - i}\n`).join('');
+		for (let i = 1; i <= 4; i++) {
+			const read = lines(i * 3 - 3) + PLAN;
+			just.wrote('a', read, lines(i * 3 - 3) + note);
+			expect(saved(`its line ${i * 3 - 3}\n${read}`, lines(i * 3 - 3) + note)).toBe(lines(i * 3 - 2) + (i <= 3 ? note : PLAN));
+			// (These it makes of what it saved itself.)
+			for (const n of [i * 3 - 1, i * 3]) expect(just.older('a', lines(n) + PLAN, lines(n - 1) + PLAN)).toBeNull();
+		}
+	});
+
+	test('and it takes that out at every change, with something of its own each time: it goes in the end, whoever types meanwhile', () => {
+		const out = (_: string, written: string, i: number) => written.replace('word0 is the last of it\n', '').replace(/^# Plan.*/, `# Plan, ${i} o'clock`);
+		const { note, back } = turns(5, (i) => (i ? '' : 'word0 is the last of it\n'), out);
+		expect(back).toBe(3);
+		expect(note).toBe(PLAN.replace('# Plan', "# Plan, 4 o'clock"));
+		// (She types on: whether it had read that is told by what came last.)
+		expect(turns(3, (i) => (i ? typed(i) : 'word0 is the last of it\n'), out)).toMatchObject({ back: 1, note: `${PLAN.replace('# Plan', "# Plan, 2 o'clock")}${typed(1)}${typed(2)}` });
+	});
+
+	test('and it takes that out at every change, and saves once more each time, and she types on: it goes after the first time', () => {
+		const { just, saved } = wrote();
+		let [file, note, back] = [PLAN, PLAN, 0];
+		for (let i = 0; i < 6; i++) {
+			note += i ? `word${i} ` : 'a line of many words that is not to be here\n';
+			just.wrote('a', file, note);
+			const without = note.replace('a line of many words that is not to be here\n', '');
+			file = without.replace(/^# Plan.*/, `# Plan, ${i} o'clock`);
+			note = saved(file, note);
+			if (note.includes('not to be here')) back++;
+			// (The tab takes that in as a change of what it was told of last.)
+			const again = file.replace(`${i} o'clock`, `${i} o'clock sharp`);
+			note = note.replace(`${i} o'clock`, `${i} o'clock sharp`);
+			file = again;
+		}
+		expect(back).toBe(1);
+		expect(note).toBe(`${PLAN.replace('# Plan', "# Plan, 5 o'clock sharp")}${[1, 2, 3, 4, 5].map((i) => `word${i} `).join('')}`);
+	});
+
+	test('and she types the same word each time: every one of them stays', () => {
+		expect(turns(6, () => 'very ', itsLine).note).toEndWith(`${PLAN}${'very '.repeat(6)}`);
+	});
+
+	test('and it is asked more than once before that: it’s one time all the same', () => {
+		const { just, saved } = wrote();
+		let [file, note] = [PLAN, `${PLAN}word0 is the last of it\n`];
+		for (let i = 0; i < 3; i++) {
+			just.wrote('a', file, note);
+			file = `its line ${i}\n${file}`;
+			const last = note;
+			for (let asked = 0; asked < 3; asked++) note = saved(file, last);
+			expect(note).toEndWith('word0 is the last of it\n');
+		}
+	});
+
+	describe('and the program had read it, and puts something in its place each time: as often as it was put back before, its words are there', () => {
+		/** The place that she types in: the end, above lines that begin as what the program writes does, and among others. */
+		const PLACES = { 'at the end': ['# Log\n\n', ''], 'above other dates': ['# Log\n\n', '- 2026-12-26 swim\n- 2026-12-25 run\n'], 'among other links': ['- [Home](h.org)\n', '- [A shop](b.org)\n'], 'in an empty note': ['', ''] };
+		const EDITS = { 'a date': ['- {{date}}\n', '- 2026-12-27\n'], 'a link with its title': ['- https://a.org/some/page\n', '- [A page of it](a.org)\n'], 'what is done': ['call the plumber about the kitchen tap and the old bath\n', 'Done: buy milk\n'] };
+		const ALSO = { '': (text: string) => text, ', and counts at the top': (text: string, i: number) => `count: ${i}\n${text.replace(/^count: \d+\n/, '')}`, ', and adds a line at the end': (text: string, i: number) => `${text}log ${i}\n` };
+		for (const [where, [above, below]] of Object.entries(PLACES))
+			for (const [what, [typed, its]] of Object.entries(EDITS))
+				for (const [also, does] of Object.entries(ALSO))
+					test(`${what} ${where}${also}`, () => {
+						const { just, saved } = wrote();
+						let [file, note] = [above + below, above + typed + below];
+						for (let i = 0; i < 5; i++) {
+							just.wrote('a', file, note);
+							if (!note.includes(typed)) break;
+							[file, note] = [does(note.replace(typed, its), i), note];
+							note = saved(file, note);
+						}
+						expect(note.split(its).length - 1).toBe(2);
+						expect(note).not.toContain(typed);
+					});
+
+		for (const [what, typed, again] of [
+			['and saves once more before that', '{{date}}\n', true],
+			['where no line ends, so that both run together', 'call the plumber about the kitchen tap and the old bath upstairs', false]
+		] as const)
+			test(what, () => {
+				const { just, saved } = wrote();
+				let [file, note] = [PLAN, `${PLAN}${typed}\n\nthe end\n`];
+				file = `${PLAN}\n\nthe end\n`;
+				for (let i = 0; i < 5; i++) {
+					just.wrote('a', file, note);
+					if (!note.includes(typed.trim())) break;
+					[file, note] = [note.replace(typed.trim(), '2026-12-27'), note];
+					note = saved(file, note);
+					if (again) [file, note] = [file, note].map((text) => `at ${i}\n${text.replace(/^at \d+\n/, '')}`);
+				}
+				expect(note.split('2026-12-27').length - 1).toBe(2);
+			});
+
+		for (const [where, puts] of Object.entries({
+			'in a list above': (text: string, its: string) => text.replace('## Tasks\n', `## Tasks\n${its}`),
+			'at the top': (text: string, its: string) => its + text,
+			'at the end': (text: string, its: string) => text + its
+		}))
+			test(`not in its place, but ${where}`, () => {
+				const [typed, its] = ['@ai what is the capital of France\n', '- [ ] Paris\n'];
+				const { just, saved } = wrote();
+				let [file, note] = ['## Tasks\n- [ ] eggs\n\n## Inbox\n- old\n\n## Notes\nmore\n', `## Tasks\n- [ ] eggs\n\n## Inbox\n${typed}- old\n\n## Notes\nmore\n`];
+				for (let i = 0; i < 5; i++) {
+					just.wrote('a', file, note);
+					if (!note.includes(typed)) break;
+					[file, note] = [puts(note.replace(typed, ''), its), note];
+					note = saved(file, note);
+				}
+				expect(note.split(its).length - 1).toBe(2);
+				expect(note).not.toContain(typed);
+			});
+
+		test('but it had only read what came before, and wrote elsewhere, the first time: its words are there once', () => {
+			const { just, saved } = wrote(PLAN, `${PLAN}{{date}}\n`);
+			const note = saved(`its line\n${PLAN}`);
+			expect(note).toBe(`its line\n${PLAN}{{date}}\n`);
+			just.wrote('a', `its line\n${PLAN}`, note);
+			expect(saved(note.replace('{{date}}', '2026-12-27'), note)).toBe(`its line\n${PLAN}2026-12-27\n`);
+		});
+	});
+
+	test('and it empties the note each time: the second time it is empty', () => {
+		const { just, saved } = wrote(PLAN, `${PLAN}his words\n`);
+		expect(saved('')).toBe(`${PLAN}his words\n`);
+		just.wrote('a', '', `${PLAN}his words\n`);
+		expect(just.older('a', '', `${PLAN}his words\n`)).toBeNull();
 	});
 
 	test('and it puts back what it saved, to the letter: what was typed since then stays, and the rest goes', () => {
@@ -230,6 +416,24 @@ describe('in a sheet, whose cells are a record on each line', () => {
 		const came = first + cell('A2', 'one more') + cell('A3', 'two more') + cell('A4', 'three more');
 		const { just, last } = wrote(sheet(first), sheet(came));
 		for (const now of [came + cell('E5', '1'), first + cell('A2', 'one more') + cell('A3', '2'), came.replace('one more', '1')]) expect(just.older('a', sheet(now), last)).toBeNull();
+	});
+
+	test('nothing more is typed, and the program adds one again and again, right below hers: hers is put back each time, up to three times', () => {
+		const { just } = wrote();
+		const hers = cell('A2', 'hers');
+		let [file, its, back] = [sheet(first), '', 0];
+		for (let i = 0; i < 4; i++) {
+			const last = sheet(first + hers + its);
+			just.wrote('a', file, last);
+			const now = sheet(first + its + cell(`A${i + 3}`, `its ${i}`));
+			const older = just.older('a', now, last);
+			if (older) expect(older.text).toBe(file);
+			if (older) back++;
+			its += cell(`A${i + 3}`, `its ${i}`);
+			just.ofLast('a', { older, now, last }, () => sheet(first + hers + its));
+			file = now;
+		}
+		expect(back).toBe(3);
 	});
 
 	test('as a change of the last text: with what came since, and of a cell that both changed the one that is meant', () => {

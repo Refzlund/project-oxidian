@@ -967,6 +967,91 @@ describe('another program saves a note that is open in a tab, while somebody typ
 			await allThere(view, `another\n${ALL}`)
 		})
 
+	test('it had read the text before the tab last saved, and before it saves once more, and she types no more: her last words stay', async () => {
+		const view = await tab()
+		const first = pc.fs.text(PATH)!
+		view.type('her last words\n')
+		await view.save()
+		put({ [PATH]: withLine(first) })
+		vault.changed(PATH)
+		await until(() => view.getViewData() === `its line\n${PLAN}her last words\n`)
+		await Bun.sleep(20)
+		const second = pc.fs.text(PATH)!
+		await view.save()
+		expect(pc.fs.text(PATH)).toBe(`its line\n${PLAN}her last words\n`)
+		put({ [PATH]: `another\n${second}` })
+		vault.changed(PATH)
+		await until(() => view.getViewData().startsWith('another\n'))
+		await allThere(view, `another\nits line\n${PLAN}her last words\n`)
+	})
+
+	test('it takes a line of hers out at every change, and writes down when: after three times the line stays away, everywhere', async () => {
+		const view = await tab()
+		view.type('not to be here\n')
+		let back = 0
+		for (let i = 0; i < 6; i++) {
+			await view.save()
+			put({ [PATH]: `changed ${i} times\n${PLAN}` })
+			vault.changed(PATH)
+			await until(() => view.getViewData().startsWith(`changed ${i} times\n`))
+			await Bun.sleep(20)
+			if (view.getViewData().includes('not to be here')) back++
+		}
+		expect(back).toBe(3)
+		await allThere(view, `changed 5 times\n${PLAN}`)
+	})
+
+	/** She types something at the end, and each time that the tab has saved it, a program that has read that makes something else of it at once. */
+	async function makesOfIt(typed: string, makes: (text: string) => string, by: 'a program' | 'a plugin') {
+		const view = await tab()
+		view.type(typed)
+		for (let i = 0; i < 4; i++) {
+			await view.save()
+			await Bun.sleep(by === 'a plugin' ? 10 : 60)
+			const [read, text] = [pc.fs.text(PATH)!, makes(pc.fs.text(PATH)!)]
+			if (text === read) break
+			if (by === 'a plugin') savedHere.set(text, 'by a plugin')
+			put({ [PATH]: text })
+			vault.changed(PATH)
+			await Bun.sleep(30)
+		}
+		await view.save()
+		view.close()
+		await quiet()
+		for (const d of [pc, phone]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, ben.fs.text(PATH)])
+		expect(pc.events.filter(({ type }) => type === 'conflict')).toEqual([])
+		return ben.fs.text(PATH)!
+	}
+	for (const by of ['a program', 'a plugin'] as const) {
+		for (const [what, typed, its] of [
+			['a date for a command', '{{date}}\n', '2026-12-27\n'],
+			['a link with its title for an address', 'https://a.org/some/page\n', '[A page of it](a.org)\n']
+		] as const)
+			test(`${by} puts something in the place of what she has just typed, each time: ${what} is there twice at most`, async () => {
+				expect(await makesOfIt(typed, (text) => text.replace(typed, its), by)).toBe(PLAN + its + its)
+			})
+
+		for (const [typed, its] of [
+			['@ai what is the capital of France\n', '- [ ] Paris\n'],
+			['we have to call Bo about the kitchen tap and the old bath upstairs\n', '- [ ] call Bo\n']
+		] as const)
+			test(`${by} takes out what she has just typed, and writes its own into another list of the note, each time: ${its.trim()} is there twice at most`, async () => {
+				put({ [PATH]: '## Tasks\n- [ ] eggs\n\n## Inbox\n- old\n' })
+				await world.settle()
+				readSince(pc)
+				const text = await makesOfIt(typed, (text) => (text.includes(typed) ? text.replace(typed, '').replace('## Tasks\n', `## Tasks\n${its}`) : text), by)
+				expect(text).toBe(`## Tasks\n${its}${its}- [ ] eggs\n\n## Inbox\n- old\n`)
+			})
+
+		for (const [what, typed, its] of [
+			['only what is done of it', 'we buy milk and eggs, and bread for the tea at six\n', 'Done: buy milk\n'],
+			['two short words of its middle', 'we go to the shop in the car\n', 'to the\n']
+		] as const)
+			test(`${by} makes a line shorter that she has just typed: ${what} is there, once`, async () => {
+				expect(await makesOfIt(typed, (text) => text.replace(typed, its), by)).toBe(PLAN + its)
+			})
+	}
+
 	test('the tab is closed just then', async () => {
 		const view = await tab()
 		await typesThere(view, 'his words, ')
@@ -994,6 +1079,17 @@ describe('another program saves a note that is open in a tab, while somebody typ
 		vault.changed(PATH)
 		await quiet()
 		for (const d of [pc, phone, ben]) expect([d.name, d.fs.text(PATH)]).toEqual([d.name, ALL])
+	})
+
+	test('it had read the text before the tab last saved, and has two words in a row in its line that she has typed: all of hers stay', async () => {
+		const view = await tab()
+		const read = pc.fs.text(PATH)!
+		view.type('a walk by the sea\nand home again\n')
+		await view.save()
+		put({ [PATH]: `done by the program\n${read}` })
+		vault.changed(PATH)
+		await until(() => view.getViewData().startsWith('done by the program\n'))
+		await allThere(view, `done by the program\n${PLAN}a walk by the sea\nand home again\n`)
 	})
 
 	for (const [what, before, typed, its, all] of [
@@ -1126,6 +1222,29 @@ describe('another program saves a note that is open in a tab, while somebody typ
 		await savesAsTakenIn(view)
 		vault.changed(PATH)
 		await allThere(view, line('second', line('first', `${PLAN}hers\n`)))
+	})
+
+	test('and the disk refuses the tab for a moment, with no other line by then: the file has both as soon as it is saved', async () => {
+		const view = await tab()
+		view.type('hers\n')
+		const { engine } = pc
+		const takeIn = engine.takeIn.bind(engine)
+		let saved: Promise<void> | undefined
+		engine.takeIn = (...of) => {
+			engine.takeIn = takeIn
+			saved = view.save()
+			return takeIn(...of)
+		}
+		let tries = 0
+		onSave = () => {
+			if (tries++ < 2) throw new Error('EPERM: operation not permitted')
+		}
+		put({ [PATH]: line('first', PLAN) })
+		vault.changed(PATH)
+		await until(() => saved !== undefined)
+		await saved
+		expect(pc.fs.text(PATH)).toBe(line('first', `${PLAN}hers\n`))
+		await allThere(view, line('first', `${PLAN}hers\n`))
 	})
 
 	test('and the program had read the file before that save: what was typed stays, too', async () => {
