@@ -672,6 +672,9 @@
 			if ([...selected].some((id) => !ids.has(id))) selected = new Set([...selected].filter((id) => ids.has(id)))
 		}
 		passed.clear()
+		// (Once what the gesture changed is saved, and the others were told how it ended.)
+		if (afterHold) queueMicrotask(afterHold)
+		afterHold = null
 	}
 
 	/**
@@ -1267,6 +1270,7 @@
 		session.setTool = hostSetTool
 		session.select = hostSelect
 		session.relocate = hostRelocate
+		session.afterHold = hostAfterHold
 		session.insert = hostInsert
 		session.edit = hostEdit
 		session.recordStep = hostRecordStep
@@ -1277,6 +1281,7 @@
 			if (session.setTool === hostSetTool) session.setTool = null
 			if (session.select === hostSelect) session.select = null
 			if (session.relocate === hostRelocate) session.relocate = null
+			if (session.afterHold === hostAfterHold) session.afterHold = null
 			if (session.insert === hostInsert) session.insert = null
 			if (session.edit === hostEdit) session.edit = null
 			if (session.recordStep === hostRecordStep) session.recordStep = null
@@ -1307,20 +1312,28 @@
 	/**
 	 * `DrawingSession.relocate`: the host moved what's under the elements; they move with it, in the history too,
 	 * which is kept. Not a change of the drawing, so nothing is saved.
-	 * → KEY: a pan, a selection box or a pen stroke in hand holds none of the elements, so they move under it (`unlessInHand`). One that
-	 *   changes elements is worked out from where they were as it began (`before`), so nothing moves then.
+	 * → KEY: a pan, a selection box or a pen stroke in hand holds none of the elements, so they move under it (`carryOn`). One that
+	 *   changes elements is worked out from where they were as it began (`before`): the host waits for it (`hostAfterHold`).
 	 */
-	function hostRelocate(move: (el: DrawingElement) => DrawingElement, unlessInHand = false): boolean {
-		if (gesture && 'before' in gesture && unlessInHand) return false
+	function hostRelocate(move: (el: DrawingElement) => DrawingElement, carryOn = false) {
 		// (A drawing given a moment ago, which the effect above hasn't taken yet, is from before this move: taken after it, its elements
 		// would be back where they were, and the next change would save each of them there.)
 		takeGiven(session.drawing, session.file)
-		if (gesture && !unlessInHand) cancelGesture()
+		if (gesture && (!carryOn || 'before' in gesture)) cancelGesture()
 		const asSavedLast = elements === lastSaved.elements
 		// (The undo step of a text being edited moves too, or undoing the edit would put things back where they were.)
 		;({ elements, editBefore: textStep.before } = relocateHeld({ elements, editBefore: textStep.before }, history, move))
 		// (What was saved last too: a change from elsewhere is told by it, and one that only the host moved isn't one.)
 		lastSaved = { ...lastSaved, elements: asSavedLast ? elements : lastSaved.elements.map(move) }
+	}
+
+	/** What the host does once the gesture changing elements has ended; null: nothing. */
+	let afterHold: (() => void) | null = null
+
+	/** `DrawingSession.afterHold`. */
+	function hostAfterHold(then: () => void): boolean {
+		if (!gesture || !('before' in gesture)) return false
+		afterHold = then
 		return true
 	}
 	// The camera and the tool, for the host to follow (a plain copy: the host can't move the camera by it).

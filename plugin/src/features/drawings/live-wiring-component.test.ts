@@ -273,9 +273,9 @@ describe('a PDF’s pages under the editor', () => {
 		const page = () => opened.arrangement.slots[1].page
 		const at = { x: page().x + 50.1234, y: page().y + 160.4567 }
 		/** The mouse at a place under the canvas (the editor's camera isn't at the origin once it showed the PDF). */
-		const press = (type: string, x: number, y: number) => {
+		const press = (type: string, x: number, y: number, on: Element = editor.canvas) => {
 			const { camera } = editor.session
-			editor.canvas.dispatchEvent(pointer(type, x * camera.zoom + camera.x, y * camera.zoom + camera.y))
+			on.dispatchEvent(pointer(type, x * camera.zoom + camera.x, y * camera.zoom + camera.y))
 		}
 		/** Draws with the pen; `meanwhile` happens with the stroke in hand. */
 		const draw = async (meanwhile = async () => {}) => {
@@ -374,26 +374,74 @@ describe('a PDF’s pages under the editor', () => {
 		done()
 	})
 
-	test('a drag in hand as somebody else’s ink moves the page ends where it is let go, and nothing else moves on its page', async () => {
-		const { session, press, at, page, ids, noted, shown, arrives, done } = await drawnOnPage2()
-		const top = page().y
-		const mine = ids()[1]
-		const [there, was] = ['there', mine].map(noted)
-		const { x, y } = shown(mine)
-		session.setTool!('select')
-		press('pointerdown', at.x, at.y)
-		press('pointermove', at.x + 30, at.y + 20)
-		await arrives((notes) => [...notes, ink('theirs', 1, -70)])
-		expect(page().y).toBeGreaterThan(top)
-		press('pointermove', at.x + 60, at.y + 200)
-		press('pointerup', at.x + 60, at.y + 200)
-		await settle()
-		expect(noted(mine)).not.toBe(was)
-		// (A drag is on the grid: within a square of where it was let go.)
-		expect(Math.abs(shown(mine).x - x - 60)).toBeLessThan(20)
-		expect(Math.abs(shown(mine).y - y - 200)).toBeLessThan(20)
-		expect(noted('there')).toBe(there)
-		done()
+	const holds: [string, string, (editor: Awaited<ReturnType<typeof drawnOnPage2>>, mine: string, meanwhile: () => Promise<void>) => Promise<void>][] = [
+		['a drag', 'select', async ({ press, at }, _mine, meanwhile) => {
+			press('pointerdown', at.x, at.y)
+			press('pointermove', at.x + 30, at.y + 20)
+			await meanwhile()
+			press('pointermove', at.x + 60, at.y + 200)
+			press('pointerup', at.x + 60, at.y + 200)
+		}],
+		['a drag let go without another move', 'select', async ({ press, at }, _mine, meanwhile) => {
+			press('pointerdown', at.x, at.y)
+			press('pointermove', at.x + 60, at.y + 200)
+			await meanwhile()
+			press('pointerup', at.x + 60, at.y + 200)
+		}],
+		['a resize', 'select', async ({ session, target, press, shown }, mine, meanwhile) => {
+			session.select!([mine])
+			await settle()
+			const { x, y, w, h } = shown(mine)
+			const corner = target.querySelector('[data-handle="se"]')!
+			press('pointerdown', x + w, y + h, corner)
+			press('pointermove', x + w + 20, y + h + 20, corner)
+			await meanwhile()
+			press('pointermove', x + w + 60, y + h + 40, corner)
+			press('pointerup', x + w + 60, y + h + 40, corner)
+		}],
+		['the eraser', 'eraser', async ({ press, at }, _mine, meanwhile) => {
+			press('pointerdown', at.x + 40, at.y - 60)
+			press('pointermove', at.x + 40, at.y + 60)
+			await meanwhile()
+			press('pointermove', at.x + 80, at.y - 60)
+			press('pointerup', at.x + 80, at.y - 60)
+		}],
+		['a click', 'select', async ({ press, at }, _mine, meanwhile) => {
+			press('pointerdown', at.x, at.y)
+			await meanwhile()
+			press('pointerup', at.x, at.y)
+		}]
+	]
+	test.each(holds)('%s in hand as somebody else’s ink moves the page ends on it as it does with nobody else there, and so does undo', async (name, tool, act) => {
+		/** What is on page 2 after the gesture, and after undoing it, each as it was with `theirs` arriving meanwhile or not. */
+		const run = async (theirs: boolean) => {
+			const editor = await drawnOnPage2()
+			const { session, page, ids, noted, arrives, undo, done } = editor
+			const top = page().y
+			const mine = ids()[1]
+			// (The pieces an eraser leaves have ids of their own each time, as has the stroke.)
+			const lines = () => ids().filter((id) => id !== 'theirs').map((id) => ({ ...JSON.parse(noted(id)!), id: null }))
+			const before = lines()
+			session.setTool!(tool)
+			await settle()
+			await act(editor, mine, async () => {
+				if (!theirs) return
+				await arrives((notes) => [...notes, ink('theirs', 1, -70)])
+				// (Nothing moves under the hand.)
+				expect(page().y).toBe(top)
+			})
+			await settle()
+			expect(page().y > top).toBe(theirs)
+			const after = lines()
+			if (name !== 'a click') await undo()
+			expect(lines()).toEqual(before)
+			done()
+			return { before, after }
+		}
+		const alone = await run(false)
+		const among = await run(true)
+		if (name !== 'a click') expect(alone.after).not.toEqual(alone.before)
+		expect(among).toEqual(alone)
 	})
 
 	test('pages that move again before the editor took what arrived leave every mark on its page', async () => {

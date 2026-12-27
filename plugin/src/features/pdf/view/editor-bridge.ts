@@ -25,6 +25,8 @@ import { boxAround } from './targets'
 	→ KEY: the editor is given the drawing again only when the ink itself changed elsewhere (it rebases its
 	  undo history onto it, and keeps it across a reload of the same PDF). When only the pages moved (writing
 	  beside a page grew its slot), the editor's elements are moved with them (`relocate`).
+	→ KEY: while this person has elements in hand (a drag, the eraser), what others write moves no page: the
+	  gesture is worked out from where things were as it began. The pages move once it has ended (`afterHold`).
 */
 
 /** A highlight's box in world units, for arrows to attach to. */
@@ -63,6 +65,8 @@ export class EditorBridge {
 	#shown = new Map<string, Shown>()
 	/** The ink deleted in the editor since the PDF was opened, as it was last: undo brings it back on the page it had. */
 	#gone = new Map<string, Shown>()
+	/** The PDF whose pages wait for the gesture in this person's hand to end; null: none. */
+	#waiting: OpenedPdf | null = null
 
 	constructor(private host: EditorBridgeHost) {}
 
@@ -94,12 +98,13 @@ export class EditorBridge {
 	forget(): void {
 		this.#shown = new Map()
 		this.#gone.clear()
+		this.#waiting = null
 	}
 
 	/** The companion changed elsewhere (on disk, another pane, a tool): the pages and the editor follow. */
 	storeChanged(opened: OpenedPdf): void {
 		const { companion } = opened.store
-		const placed = this.arrange(opened)
+		const placed = this.#waitsForHold(opened) ? null : this.arrange(opened)
 		// Only when the ink itself changed is the editor given the drawing again (its undo history kept and
 		// rebased, as `show` says): a highlight added by a tool leaves the editor as it is.
 		const ink = companion.annotations.filter((a) => isInk(a) && !a.unplaced && a.page <= opened.geometries.length && !opened.arrangement.slots[a.page - 1]?.hidden)
@@ -107,8 +112,7 @@ export class EditorBridge {
 		const order = [...this.#shown.keys()]
 		const sameInk = ink.length === order.length && ink.every((a, i) => a.id === order[i] && sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
-			// (Pages moved by what arrived: what the editor holds goes with them first. Not while a drag is changing elements, which that
-			// would end: the editor is then given every element afresh.)
+			// (Pages moved by what arrived: what the editor holds goes with them first.)
 			this.show(opened, !placed || this.#relocate(opened, placed, true))
 			return
 		}
@@ -116,6 +120,16 @@ export class EditorBridge {
 		for (const a of ink) this.#shown.get(a.id)!.stored = a as Shown['stored']
 		if (placed && !this.#relocate(opened, placed)) this.show(opened)
 		this.#showPageMarks(opened, companion)
+	}
+
+	/** Whether this person is changing elements now: the pages are then placed again once they let go. */
+	#waitsForHold(opened: OpenedPdf): boolean {
+		const waits = !!this.host.session.afterHold?.(() => {
+			if (this.#waiting === opened) this.layout(opened, false)
+			this.#waiting = null
+		})
+		this.#waiting = waits ? opened : null
+		return waits
 	}
 
 	/** The editor changed its elements: back into the companion, in each page's user space. */
@@ -221,10 +235,10 @@ export class EditorBridge {
 
 	/**
 	 * The pages moved: the editor's elements move with their pages, and its undo history is kept
-	 * (`DrawingSession.relocate`, whose `unlessInHand` this is too).
-	 * @returns false where the pages also turned, or the editor didn't move them: it's to be given the drawing again
+	 * (`DrawingSession.relocate`, whose `carryOn` this is too).
+	 * @returns false where the pages also turned, or there is no editor to move them: it's to be given the drawing again
 	 */
-	#relocate(opened: OpenedPdf, placed: Placed, unlessInHand = false): boolean {
+	#relocate(opened: OpenedPdf, placed: Placed, carryOn = false): boolean {
 		const relocate = this.host.session.relocate
 		if (!relocate || !placed.kept) return false
 		const moves = pageMoves(placed.before, opened.arrangement.slots)
@@ -233,7 +247,7 @@ export class EditorBridge {
 		for (const entry of this.#shown.values()) byCanvas.set(entry.canvas, entry)
 		// (One element is often held by several of the history's states: it's moved once, and stays one object.)
 		const done = new Map<DrawingElement, DrawingElement>()
-		return relocate((el) => {
+		relocate((el) => {
 			const known = done.get(el)
 			if (known) return known
 			const entry = byCanvas.get(el)
@@ -246,7 +260,8 @@ export class EditorBridge {
 			// unchanged element is still saved exactly as it was read.
 			if (entry && moved !== el) entry.canvas = moved
 			return moved
-		}, unlessInHand)
+		}, carryOn)
+		return true
 	}
 }
 

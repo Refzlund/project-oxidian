@@ -38,7 +38,6 @@ function fakeEditor() {
 		// The editor's own relocation, on what it holds (no text being edited here).
 		relocate(move: (el: DrawingElement) => DrawingElement) {
 			editor.elements = relocateHeld({ elements: editor.elements, editBefore: null }, history, move).elements
-			return true
 		}
 	}
 	editor.session = session as unknown as DrawingSession
@@ -332,14 +331,47 @@ test('ink changed elsewhere is shown as it is now; and what didn’t change goes
 	expect(editor.elements.map((el) => el.x)).toEqual([s1.x + 30, s2.x])
 	expect(editor.elements[1]).toBe(s2)
 
-	// Below page 1, with a drag in this person's hand: the editor moves nothing.
+	// Below page 1, with no editor that moves what it holds.
 	const top = opened.arrangement.slots[1].page.y
-	editor.session.relocate = () => false
+	editor.session.relocate = null
 	opened.store.change((c) => ({ ...c, annotations: [...c.annotations, stroke('below', 1, 200, -70)] }))
 	bridge.storeChanged(opened)
 	const now = opened.arrangement.slots[1].page.y
 	expect(now).toBeGreaterThan(top)
 	expect(editor.elements[1]).toMatchObject({ id: 's2', y: s2.y + now - top })
+})
+
+test('with a drag in this person’s hand no page moves, until it is let go', () => {
+	const editor = fakeEditor()
+	const bridge = bridgeFor(editor)
+	const opened = openedWith(2, [stroke('s1', 1, 100, 700), stroke('s2', 2, 100, 700)])
+	bridge.layout(opened)
+	const [, s2] = editor.elements
+	const top = opened.arrangement.slots[1].page.y
+	const arrives = (id: string, y: number) => {
+		opened.store.change((c) => ({ ...c, annotations: [...c.annotations, stroke(id, 1, 200, y)] }))
+		bridge.storeChanged(opened)
+	}
+	let letGo = () => {}
+	editor.session.afterHold = (then) => {
+		letGo = then
+		return true
+	}
+	arrives('below', -70)
+	arrives('further', -170)
+	expect(editor.elements.map((el) => el.id)).toEqual(['s1', 's2', 'below', 'further'])
+	expect(editor.elements[1]).toBe(s2)
+	expect(opened.arrangement.slots[1].page.y).toBe(top)
+	letGo()
+	const now = opened.arrangement.slots[1].page.y
+	expect(now).toBeGreaterThan(top)
+	expect(editor.elements[1]).toMatchObject({ id: 's2', y: s2.y + now - top })
+
+	// Closed meanwhile: its pages are placed no more.
+	arrives('last', -400)
+	bridge.forget()
+	letGo()
+	expect(opened.arrangement.slots[1].page.y).toBe(now)
 })
 
 test('undo takes back a stroke drawn here though ink of somebody else arrived since', () => {
