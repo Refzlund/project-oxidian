@@ -279,6 +279,14 @@ export class LeftClosed {
 	}
 
 	/**
+	 * @description Who would have to wait for a file that isn't made, as it's to go into another one (pdf-note-joins.ts).
+	 * @param row - as if it were made, of the kind `blob` with its text's hash and size: there is no note to read them from
+	 */
+	wouldWait(row: FileRow, by: By, word: Word): readonly string[] {
+		return (this.back(row, word?.was) ?? this.judge(row, by, word)).waits;
+	}
+
+	/**
 	 * @description A file that is one that was deleted, by its device's word: whoever was kept from that waits for this one.
 	 * → KEY: also whom only its own words closed it to (`unsaid`). They may have been put in elsewhere, after this device last had it. (Where
 	 *   it has them still, it's closed by them, and nobody waits.)

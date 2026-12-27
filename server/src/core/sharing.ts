@@ -975,6 +975,36 @@ export class Sharing implements EmbedAccessHost {
 		return true;
 	}
 
+	// ── A PDF's second annotations note, that would go into its first (pdf-note-joins.ts) ──
+
+	/**
+	 * Whether what is in one note may stand in another: whoever has that one, gets it in time or by its owner's "Share now", or is
+	 * invited next, would have as much of the first. `from`: that note where it is, and in every other place it has a claim to.
+	 * `waits`: who would wait for it there (`LeftClosed.wouldWait`).
+	 */
+	mayStandIn(from: readonly FileRow[], into: FileRow, waits: readonly string[]): boolean {
+		const has = (person: string): Level => {
+			if (person === into.owner) return 'edit';
+			const now = this.row(into.file_id, person);
+			return loosest([this.byItself(into, person), now?.level ?? 'hidden', now?.pending ?? 'hidden']);
+		};
+		const gets = (row: FileRow, person: string): Level => (waits.includes(person === NEWCOMER ? NEXT : person) ? 'hidden' : this.byItself(row, person));
+		return from.every((row) => !('error' in factsOf(row)) && [NEWCOMER, ...this.people.others(row.owner)].every((person) => LEVEL_ORDER[gets(row, person)] >= LEVEL_ORDER[has(person)]));
+	}
+
+	/** Whether nothing but the short first hold of a new file keeps somebody from writing in it. Not the longer one, of a file that may be a closed one (`Files.holdNew`). */
+	opensSoon(person: string, row: FileRow): boolean {
+		const access = this.row(row.file_id, person);
+		return access?.level === 'hidden' && access.pending === 'edit' && access.loosen_at !== null && this.newFileHeld(row) && this.holdOf(row) <= LIMITS.newFileHoldMs;
+	}
+
+	/** Its first hold is over (`opensSoon`). */
+	openNow(row: FileRow): void {
+		this.sql.run('UPDATE files SET hold_ms = 0 WHERE file_id = ?', row.file_id);
+		this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND loosen_at IS NOT NULL', this.now(), row.file_id);
+		this.tick();
+	}
+
 	/**
 	 * Its owner edited a new file still in its first hold: the hold starts again from now, so a note made empty is
 	 * held while it's typed, whatever the typing changes (its facts may stay as they were). Who may then see it is

@@ -500,15 +500,20 @@ export class AgentMade {
 	 *     told: then it waits if anything of its owner's is held.
 	 */
 	keepCopy(row: FileRow): void {
-		if (!CONFLICT.test(row.path)) return;
+		if (this.isCopyOfClosed(row)) this.sharing.keptClosed.set(row.file_id, WAITS);
+	}
+
+	/** Whether a conflict copy waits (`keepCopy`). */
+	isCopyOfClosed(row: FileRow): boolean {
+		if (!CONFLICT.test(row.path)) return false;
 		const { sharing } = this;
 		const gets = [undefined, ...sharing.others(row.owner)].filter((person) => sharing.opensTo(row, person));
-		if (!gets.length) return;
+		if (!gets.length) return false;
 		// (One that was cut short may have lost its extension.)
 		const originals = this.hadName(row.path.replace(CONFLICT, '$1$2'), row.owner, !/\)(\.[^./]+)?$/.test(row.path));
 		const held = new Set(sharing.heldOf(row.owner).map((file) => file.file_id));
 		const isThere = originals.some((file) => !file.deleted);
-		if ((!isThere && held.size) || originals.some((file) => held.has(file.file_id) || gets.some((person) => this.isClosedTo(file, person)))) sharing.keptClosed.set(row.file_id, WAITS);
+		return (!isThere && held.size > 0) || originals.some((file) => held.has(file.file_id) || gets.some((person) => this.isClosedTo(file, person)));
 	}
 
 	/**
