@@ -253,6 +253,15 @@ describe('values that aren’t ready, or change', () => {
 		for (const { texts } of embeds) expect(texts()).toEqual(['Sum 7 kr'])
 	})
 
+	test('a part in a drawing or a spreadsheet shows it too, with no other embed of the PDF', async () => {
+		const { part, cell, arrive } = withCell({ error: sheetLoading })
+		const { texts } = await part()
+		expect(texts()).toEqual(['Sum {{Budget:A1}} kr'])
+		cell.answer = { value: 7 }
+		await arrive()
+		expect(texts()).toEqual(['Sum 7 kr'])
+	})
+
 	test('a maths answer says it is worked out, that it gave up, then its value', async () => {
 		const job = (state: string) => ({ error: 'Not yet', job: { key: 'k', state } }) as Result
 		const { embed, cell, arrive } = withCell(job('working'))
