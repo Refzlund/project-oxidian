@@ -475,11 +475,16 @@ export class AgentPrivacy {
 	 *   what the owner did waits (kept-closed.ts).
 	 * → KEY: within another `telling`, the files it names are watched along with the other's, from here on. A new note's
 	 *   embeds are only known once it's stored, and skipping them there let a note open the Private pictures it named.
+	 * → NOTE: subscriptions look at each changed file once, at its end (`Files.through`).
 	 * @param files - ids of all the change can affect: the note or picture itself, and the pictures the note embeds, before
 	 *   and after
 	 * @param editor - who makes the change
 	 */
 	telling<T>(files: Iterable<string>, editor: Editor, change: () => T): T {
+		return this.files.through(() => this.watched(files, editor, change));
+	}
+
+	private watched<T>(files: Iterable<string>, editor: Editor, change: () => T): T {
 		const outer = this.watch;
 		const watch = outer ?? { agents: null, files: new Map() };
 		this.watch = watch;

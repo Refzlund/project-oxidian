@@ -132,6 +132,20 @@ export interface SubscriptionPorts {
 	linked?(person: string, row: FileRow, properties: Record<string, unknown>, locationProps?: readonly string[]): { place: Place | null; via: string[] };
 }
 
+/** Notes in `change` what became of one file in this request: its latest state alone, however often it changed. */
+function latest(change: SubscriptionChange, what: 'added' | 'changed', item: SubscriptionItem): void;
+function latest(change: SubscriptionChange, what: 'removed', fileId: string): void;
+function latest(change: SubscriptionChange, what: 'added' | 'changed' | 'removed', of: SubscriptionItem | string): void {
+	const id = typeof of === 'string' ? of : of.fileId;
+	// One added in this request is new to the device, whatever changed about it after.
+	const isNew = what === 'added' || (what === 'changed' && change.added.some((item) => item.fileId === id));
+	change.added = change.added.filter((item) => item.fileId !== id);
+	change.changed = change.changed.filter((item) => item.fileId !== id);
+	change.removed = change.removed.filter((other) => other !== id);
+	if (typeof of === 'string') change.removed.push(of);
+	else (isNew ? change.added : change.changed).push(of);
+}
+
 /**
  * Standing questions: "every file matching this filter, now and whenever it changes". Each subscription keeps the
  * files it matches (with a signature of the data it sends), so every change to a file is checked against each
@@ -422,14 +436,13 @@ export class Subscriptions {
 			const is = new Map(windowAfter.map((x) => [x.item.fileId, x]));
 			let any = false;
 			for (const [id, x] of is) {
-				if (!was.has(id)) (change.added.push(x.item), (any = true));
-				else if (was.get(id) !== x.sig) (change.changed.push(x.item), (any = true));
+				if (!was.has(id)) (latest(change, 'added', x.item), (any = true));
+				else if (was.get(id) !== x.sig) (latest(change, 'changed', x.item), (any = true));
 			}
-			for (const id of was.keys()) if (!is.has(id)) (change.removed.push(id), (any = true));
+			for (const id of was.keys()) if (!is.has(id)) (latest(change, 'removed', id), (any = true));
 			if (!any) return;
-		} else if (item && !before) change.added.push(item);
-		else if (item) change.changed.push(item);
-		else change.removed.push(fileId);
+		} else if (item) latest(change, before ? 'changed' : 'added', item);
+		else latest(change, 'removed', fileId);
 		this.bump(sub);
 		this.stampFile(sub, fileId, found !== null);
 	}
@@ -465,14 +478,7 @@ export class Subscriptions {
 			sub.row.device_id,
 			sub.row.sub_id
 		);
-		const c = this.change(sub);
-		c.version = sub.row.version;
-		// One file changing twice in a request is one entry: its latest state.
-		const last = new Map<string, SubscriptionItem>();
-		for (const i of c.changed) last.set(i.fileId, i);
-		c.changed = [...last.values()].filter((i) => !c.added.some((a) => a.fileId === i.fileId));
-		c.added = [...new Map(c.added.map((i) => [i.fileId, i])).values()];
-		c.removed = [...new Set(c.removed)].filter((id) => !c.added.some((a) => a.fileId === id));
+		this.change(sub).version = sub.row.version;
 	}
 
 	/**

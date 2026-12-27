@@ -416,8 +416,27 @@ export class Files {
 		return { files, head, ...(this.sharing.oneAudience(reader) ? { oneAudience: true } : {}), ...(reader.agent && this.sharing.agentMade.waits(reader.agent) ? { newWaits: true } : {}) };
 	}
 
-	/** Called for every change logged (what subscriptions watch). */
+	/** Called for every file logged (what subscriptions watch): once for each at the end of a change made by `through`, else at each entry. */
 	onLog: ((fileId: string) => void) | null = null;
+	/** The files logged by the change under way (`through`). */
+	private logged: Set<string> | null = null;
+
+	/**
+	 * Makes a change, and calls `onLog` once it's through for each file it logged: a file is looked at once, as it is then for
+	 * everybody. Within another change, that one's end counts. One that throws calls nothing.
+	 */
+	through<T>(change: () => T): T {
+		if (this.logged) return change();
+		const logged = (this.logged = new Set<string>());
+		let result: T;
+		try {
+			result = change();
+		} finally {
+			this.logged = null;
+		}
+		for (const fileId of logged) this.onLog?.(fileId);
+		return result;
+	}
 
 	log(fileId: string, action: string, path: string, from: string | null = null, person: string | null = null): void {
 		// A note's log entry says "this note changed": only the latest one matters, so older ones are dropped.
@@ -433,7 +452,8 @@ export class Files {
 		);
 		// The same of any other file, but never past a move or a delete of it (log-repeats.ts).
 		if (action === 'put') this.repeats.written(fileId);
-		this.onLog?.(fileId);
+		if (this.logged) this.logged.add(fileId);
+		else this.onLog?.(fileId);
 	}
 
 	private hold: Hold | null = null;
