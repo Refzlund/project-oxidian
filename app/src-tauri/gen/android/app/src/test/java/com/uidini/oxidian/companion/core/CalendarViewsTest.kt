@@ -318,6 +318,20 @@ class CalendarViewsTest {
     }
 
     @Test
+    fun aFilterThatReadsAnotherNoteIsNotCertain() {
+        // That one may change while this phone has no signal, and the birthday's own note tells nothing of it.
+        for (filter in listOf("Group.asFile().properties.Kind == \"family\"", "file(\"Family\").tags.contains(\"on\")", "link(Group).asFile ().hasTag(\"family\")")) {
+            val (plan, source) = birthdays(filters = filter)
+            assertFalse(filter, certain(plan, source, answered(source, bo)))
+        }
+        // The note's own file, and a link that is only compared.
+        for (filter in listOf("file.hasTag(\"family\")", "Group == link(\"Family\")", "Profile == 1")) {
+            val (plan, source) = birthdays(filters = filter)
+            assertTrue(filter, certain(plan, source, answered(source, bo)))
+        }
+    }
+
+    @Test
     fun aLimitThatLeavesNotesOutIsNotCertain() {
         fun person(id: String) = JSONObject(bo.toString()).put("fileId", id).put("path", "People/$id.md")
         val (plan, source) = birthdays("limit" to 2)
