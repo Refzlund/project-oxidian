@@ -44,7 +44,17 @@ export interface LiveLink {
 	mark?(): DraftMark | null
 	/** Whether this device's view has everything another's `mark` names; null when that can't be told. Optional. */
 	covers?(mark: DraftMark): boolean | null
+	/**
+	 * What this device's own change of the note's properties waits for, if there may be one: `unread`: the note's file
+	 * changed and the view hasn't taken that in; `unsent`: the server hasn't said that it has them. Null when there is
+	 * none. What a view shares beside the note comes after them: nothing in hand goes to the others while this is
+	 * `unsent`, and nothing new while it is `unread`. Optional: a link without it never has any.
+	 */
+	propertiesWait?(): PropertiesWait
 }
+
+/** What a change of a note's properties waits for (`LiveLink.propertiesWait`). */
+export type PropertiesWait = 'unread' | 'unsent' | null
 
 /** Per segment of a note's document: a device's Yjs client id and its clock there (`LiveText.mark`). */
 export type DraftMark = Record<string, [client: number, clock: number]>
@@ -113,6 +123,8 @@ export interface LiveHost {
 	 * (`LiveTextView.withholds`). Read for `LiveLink.mark`. Optional: a view without it never does.
 	 */
 	liveWithholds?(): boolean
+	/** Whether the note's file changed and the view hasn't taken that in yet. Read for `LiveLink.propertiesWait`. Optional. */
+	liveUnread?(): boolean
 }
 
 /** Whether a view can be bound live. */
@@ -218,6 +230,11 @@ export interface Draft {
 	 * last against `body`) as a `DraftStep`, so a keystroke costs about its own size. Read with `draftSteps`.
 	 */
 	steps?: DraftStep[]
+	/**
+	 * Held, and left as it is for a while (`restAfterMs`), so it isn't sent again every `heartbeatMs`: a receiver goes on
+	 * showing it for `restTimeoutMs` after it last heard of this person.
+	 */
+	rests?: true
 }
 
 /**
@@ -330,6 +347,7 @@ export function draftOf(value: unknown): Draft | null {
 	if (steps) draft.steps = steps
 	const last = lastOf(d.last)
 	if (last) draft.last = last
+	if (d.rests === true) draft.rests = true
 	return draft
 }
 

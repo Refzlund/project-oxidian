@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Doc } from 'yjs'
-import { Awareness } from 'y-protocols/awareness'
+import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
 import { parseRange } from './address'
 import { spreadsheetWith } from './engine/workbook-fixture'
@@ -71,6 +71,11 @@ describe('presence in a live spreadsheet (SheetPresence)', () => {
 
 	test('a text committed goes as it was typed, in the grid it was typed in, though a change arrives before that is told', () => {
 		const awareness = new Awareness(new Doc())
+		// (Somebody else is there: nobody is sent what is typed otherwise.)
+		const other = new Awareness(new Doc())
+		other.setLocalStateField('user', { name: 'Ana' })
+		applyAwarenessUpdate(awareness, encodeAwarenessUpdate(other, [other.clientID]), 'remote')
+		other.destroy()
 		const session = liveSession(awareness)
 		const presence = new SheetPresence(session)
 		svelte.flush()

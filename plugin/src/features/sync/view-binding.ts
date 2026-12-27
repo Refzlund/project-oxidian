@@ -2,6 +2,7 @@ import type { App, View } from 'obsidian'
 import { LiveText, PUT_OVER, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
 import { isLiveHost, type LiveHost, type LiveLink } from '../../shared/live-view'
 import { reported } from '../../shared/reported'
+import { OwnProperties } from './own-properties'
 
 /** One view bound to its note. */
 interface Bound {
@@ -19,6 +20,8 @@ interface Bound {
 	texts: Set<number>
 	/** The note's awareness: shared by every pane of the note on this device. */
 	awareness: LiveLink['awareness']
+	/** Whether the server has the note's properties as this device has them. */
+	properties: OwnProperties
 	/** Hands the view its link again (what it advertises in the awareness, said again). */
 	relink: () => void
 }
@@ -167,6 +170,10 @@ export class ViewBindings {
 
 	private attach(host: LiveHost, path: string, note: LiveNote): void {
 		let live: LiveText | null = null
+		// (`data`: the note's text as the view has it, though what it shows may not be written into that yet. It never waits to
+		// write the properties there: only its own block.)
+		const inView = () => (host as unknown as { data?: string }).data ?? host.liveText()
+		const properties = new OwnProperties(note, inView, (key, sv) => this.engine()?.api?.noteState(key, sv) ?? null)
 		/** A link as the note is now: `readOnly` is fixed in it, so a view watching its link sees a change. */
 		const link = (): LiveLink => ({
 			changed: () => live?.changed(),
@@ -175,7 +182,9 @@ export class ViewBindings {
 			fileId: note.fileId,
 			mayTakeIn: async (text, had) => (await this.engine()?.mayTakeIn(note.fileId, text, had)) ?? true,
 			mark: () => live?.mark() ?? null,
-			covers: (mark) => live?.covers(mark) ?? null
+			covers: (mark) => live?.covers(mark) ?? null,
+			// (Not connected, nobody gets what is in hand, so none of it is kept for them: it is read afresh after.)
+			propertiesWait: () => (note.answered === false ? 'unsent' : host.liveUnread?.() ? 'unread' : properties.waits() ? 'unsent' : null)
 		})
 		// Bound first, so the view merges what the document has as a live change, not a disk one.
 		host.liveAttach(link())
@@ -184,7 +193,7 @@ export class ViewBindings {
 		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
 		const momentary = host.liveMomentary ? { momentary: (op: unknown) => host.liveMomentary!(op) } : {}
 		const texts = [...this.bound.values()].find((other) => other.awareness === note.awareness)?.texts ?? new Set<number>()
-		const bound = { path, awareness: note.awareness, relink: () => host.liveAttach(link()), saved: lastSaved(host, path), texts } as Bound
+		const bound = { path, awareness: note.awareness, properties, relink: () => host.liveAttach(link()), saved: lastSaved(host, path), texts } as Bound
 		const had = (text: string) => {
 			if (bound.saved !== undefined) return text
 			texts.add(printOf(text))
@@ -239,6 +248,7 @@ export class ViewBindings {
 			return
 		}
 		this.bound.delete(host)
+		bound.properties.stop()
 		// Its last changes go before the note is let go, what it held back included (a spreadsheet holding its sends
 		// while others agree a change: `barrier.ts`), or the document would write over them as the note closes.
 		asked(() => host.liveLeaving?.())

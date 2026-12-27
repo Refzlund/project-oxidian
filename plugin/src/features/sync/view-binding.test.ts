@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test'
+import { toBase64 } from '@oxidian/protocol'
 import * as Y from 'yjs'
 import { Awareness } from 'y-protocols/awareness'
 import type { LiveHost, LiveLink } from '../../shared/live-view'
@@ -27,6 +28,7 @@ function liveNote(text: string) {
 		onLayout() {},
 		awareness: new Awareness(new Y.Doc()),
 		level: 'edit' as 'edit' | 'read',
+		answered: undefined as boolean | undefined,
 		closedFns: [] as ((reason: string) => void)[],
 		levelFns: [] as (() => void)[],
 		onLevel(fn: () => void) {
@@ -107,6 +109,13 @@ function setup(hosts: TextHost[], texts: Record<string, string>, wait: Record<st
 			const note = liveNote(texts[path])
 			notes.set(path, note)
 			return note
+		},
+		// (The server has all there is.)
+		api: {
+			noteState: async (key: string) => {
+				const { doc } = [...notes.values()].find((note) => note.keys()[0] === key)!
+				return { update: toBase64(Y.encodeStateAsUpdate(doc)), sv: toBase64(Y.encodeStateVector(doc)) }
+			}
 		}
 	}
 	const app = { workspace: { iterateAllLeaves: (fn: (leaf: { view: unknown }) => void) => hosts.forEach((view) => fn({ view })) } }
@@ -289,6 +298,33 @@ test('the link marks where the document is and says whether a mark is reached; n
 	expect(host.link!.covers!({ 'a\n': [doc.clientID, mark['a\n'][1] + 1] })).toBe(false)
 	withheld = true
 	expect(host.link!.mark!()).toBeNull()
+	bindings.unbindAll()
+})
+
+test('the link says what the note’s properties wait for: the file being read, the view’s own not in the note, the server', async () => {
+	const host = new TextHost('Budget.md', '---\na: 1\n---\n')
+	let unread = false
+	Object.assign(host, { liveUnread: () => unread })
+	const { bindings, notes } = setup([host], { 'Budget.md': '---\na: 1\n---\n' })
+	await bindings.refresh()
+	const waits = () => host.link!.propertiesWait!()
+	expect(waits()).toBe('unsent')
+	await Bun.sleep(0)
+	expect(waits()).toBeNull()
+	host.text = '---\na: 2\n---\n'
+	expect(waits()).toBe('unsent')
+	// (As the view has them, not as it hands them out: it may be holding them back.)
+	host.text = '---\na: 1\n---\n'
+	expect(waits()).toBeNull()
+	Object.assign(host, { data: '---\na: 2\n---\n' })
+	expect(waits()).toBe('unsent')
+	unread = true
+	expect(waits()).toBe('unread')
+	// (Not connected: nobody has anything to keep.)
+	notes.get('Budget.md')!.answered = false
+	expect(waits()).toBe('unsent')
+	notes.get('Budget.md')!.answered = true
+	expect(waits()).toBe('unread')
 	bindings.unbindAll()
 })
 
