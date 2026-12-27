@@ -58,7 +58,7 @@ describe('paths from an untrusted list of names', () => {
 			const repo = fs.isRepo(path);
 			if (cannotHold(path)) expect(await repo).toBe(false);
 			else expect(await reason(repo)).toBe('outside');
-			expect(await readdir(base)).toEqual(['outside', 'vault']);
+			expect((await readdir(base)).sort()).toEqual(['outside', 'vault']);
 			expect(await readFile(join(outside, 'secret.md'), 'utf8')).toBe('mine');
 			expect(await read('ok.md')).toBe('ok.md');
 		});
