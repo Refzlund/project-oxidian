@@ -124,6 +124,11 @@ describe('the same words', () => {
 	})
 })
 
+test('a name with three short words within it', () => {
+	expect(repeats(['Ana de la O. Ruiz'], [comparedWith('signed by Ana de la O. Ruiz today')!])).toBe(true)
+	expect(repeats(['Ask Ana Ruiz'], [comparedWith('signed by Ana de la O. Ruiz today')!])).toBe(true)
+})
+
 test('a short name in quotation marks', () => {
 	for (const phrase of ["signed by 'Al Bo' today", 'signed by ‘Al Bo’ today']) expect(repeats(['Al Bo is here'], [comparedWith(phrase)!])).toBe(true)
 })

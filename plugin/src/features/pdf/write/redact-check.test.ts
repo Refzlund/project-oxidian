@@ -262,22 +262,30 @@ describe('the check passes a correct copy', () => {
 		}
 		const widths = { FirstChar: 0, LastChar: 255, Widths: Array.from({ length: 256 }, () => 500) }
 		const simple = (more: object) => () => ({ Type: 'Font', Subtype: 'TrueType', BaseFont: 'ABCDEF+Own', ...widths, ...more })
-		const type0 = (map?: string) => (context: PDFContext) => ({
-			Type: 'Font', Subtype: 'Type0', BaseFont: 'ABCDEF+Own', Encoding: 'Identity-H',
+		const type0 = (map?: string, encoding = 'Identity-H') => (context: PDFContext) => ({
+			Type: 'Font', Subtype: 'Type0', BaseFont: 'ABCDEF+Own', Encoding: encoding,
 			DescendantFonts: [{ Type: 'Font', Subtype: 'CIDFontType2', BaseFont: 'ABCDEF+Own', CIDSystemInfo: { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 } }],
 			...(map ? { ToUnicode: context.register(context.flateStream(`begincodespacerange <0000> <ffff> endcodespacerange 3 beginbfchar ${map} endbfchar`)) } : {})
 		})
 		const own = { FontDescriptor: { Type: 'FontDescriptor', FontName: 'ABCDEF+Own', Flags: 4 } }
 		const names = (...of: string[]) => ({ Encoding: { Type: 'Encoding', Differences: [1, ...of] } })
 
+		const type3 = (context: PDFContext, ...of: string[]) => ({
+			Type: 'Font', Subtype: 'Type3', FontBBox: [0, 0, 500, 500], FontMatrix: [0.001, 0, 0, 0.001, 0, 0], FirstChar: 1, LastChar: 3, Widths: [500, 500, 500], ...names(...of), Resources: {},
+			CharProcs: Object.fromEntries(of.map((name) => [name, context.register(context.stream('500 0 d0 0 0 400 400 re f'))]))
+		})
 		const [page, none] = [[2], [] as number[]]
 		for (const [what, font, codes, phrase, unread, found] of [
 			['glyph numbers without a table', type0(), '000100020003', 'Bob', page, false],
 			['glyph numbers with one', type0('<0001> <0042> <0002> <006f> <0003> <0062>'), '000100020003', 'Bob', none, true],
 			['with one that lacks a letter', type0('<0001> <0042> <0003> <0062>'), '000100020003', 'Bob', page, false],
 			['with one that says a letter is none', type0('<0001> <0042> <0002> <fffd> <0003> <0062>'), '000100020003', 'Bob', page, false],
+			['with one that gives a letter a sign of the font’s own', type0('<0001> <0042> <0002> <e001> <0003> <0062>'), '000100020003', 'Bob', page, false],
+			['with one, but codes of unknown length', type0('<0001> <0042> <0002> <0069> <0003> <0062>', '90ms-RKSJ-H'), '010203', 'Bob', page, false],
 			['with one for other words', type0('<0001> <0042> <0002> <0069> <0003> <0062>'), '000100020003', 'Bob', none, false],
 			['a font with codes of its own', simple(own), '212223', 'Bob', page, false],
+			['one with a known encoding all the same', simple({ ...own, Encoding: 'WinAnsiEncoding' }), '426f62', 'Bob', none, true],
+			['one whose space is a letter', simple(own), '202020', 'Bob', page, false],
 			['one that is a plain one', simple({}), '426f62', 'Bob', none, true],
 			['one that says it is', simple({ FontDescriptor: { ...own.FontDescriptor, Flags: 32 } }), '426f62', 'Bob', none, true],
 			['one that says nothing of itself', simple({ FontDescriptor: { ...own.FontDescriptor, Flags: 0 } }), '426f62', 'Bob', page, true],
@@ -288,8 +296,21 @@ describe('the check passes a correct copy', () => {
 			['with names in other forms', simple(names('uni0042', 'o.sc', 'u0062')), '010203', 'Bob', none, true],
 			['one name for two letters', simple(names('B', 'o_b')), '0102', 'Bob', none, true],
 			['with names that say nothing', simple({ ...own, ...names('g1', 'g2', 'g3') }), '010203', 'Bob', page, false],
+			['drawn glyphs with names', (context: PDFContext) => type3(context, 'B', 'o', 'b'), '010203', 'Bob', none, true],
+			['and with numbers', (context: PDFContext) => type3(context, '66', '111', '98'), '010203', 'Bob', page, false],
 			['signs', () => ({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Symbol' }), '424f42', 'Rob', page, false]
 		] as const) test(what, async () => expect(await told(font, codes, phrase)).toEqual({ unread: [...unread], found }))
+
+		test('in a pattern of the page', async () => {
+			const doc = await strippedCopy('offsetBoxes')
+			const { context } = doc
+			const font = context.register(context.obj(type0()(context) as never))
+			const tile = context.register(context.flateStream('BT /F9 6 Tf 2 20 Td <000100020003> Tj ET', { Type: 'Pattern', PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, 50, 50], XStep: 50, YStep: 50, Resources: { Font: { F9: font } } }))
+			const page = doc.addPage([612, 792])
+			page.node.set(PDFName.of('Resources'), context.obj({ Pattern: { P0: tile } }))
+			appendContent(page, 'q /Pattern cs /P0 scn 0 0 400 400 re f Q')
+			expect((await check(await savedPlain(doc), [{ page: 1, rect: [100, 100, 150, 150] }], ['Bob'])).unread).toEqual([2])
+		})
 	})
 
 	test('a labelled copy: checked before its boxes, and the boxes change nothing outside the marks', async () => {

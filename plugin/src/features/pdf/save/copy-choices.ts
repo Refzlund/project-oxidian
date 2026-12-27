@@ -137,7 +137,7 @@ export function copyOptions(kind: CopyKind, choices: CopyChoices, encrypted: boo
 */
 
 /** A PDF's name without its extension: `Paper.pdf` → `Paper`. */
-export const stem = (name: string) => name.replace(/\.pdf$/i, '')
+const stem = (name: string) => name.replace(/\.pdf$/i, '')
 
 /** The copy's default name: `Paper (annotated).pdf`, `Paper (redacted).pdf`. */
 export const copyName = (pdfName: string, what: 'annotated' | 'redacted') => `${stem(pdfName)} (${what}).pdf`

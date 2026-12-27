@@ -21,7 +21,7 @@ export function couldStand(drawn: Drawn, phrase: string): boolean {
 	for (const glyph of drawn) {
 		if (glyph === null) {
 			const next = new Set<number>()
-			for (const end of [0, ...ends]) for (let more = end ? 0 : 1; more <= mostInOne; more++) next.add(end + more)
+			for (const end of [0, ...ends]) for (let more = 0; more <= mostInOne; more++) next.add(end + more)
 			ends = next
 		} else {
 			for (const letter of glyph) {

@@ -2,7 +2,7 @@ import { Notice } from 'obsidian'
 import type { CopyInclude } from '../write/copy'
 import { isOwnerPassword, openForWrite, PasswordError, readEncryption } from '../write/load'
 import { comparedWith, holds, type Compared } from '../write/same-words'
-import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, printNotice, stem, textNotes, unreadNote, type CopyChoices, type CopyKind } from './copy-choices'
+import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, printNotice, textNotes, unreadNote, type CopyChoices, type CopyKind } from './copy-choices'
 import { copyRuntime } from './copy-deps'
 import { sortPasswords } from './copy-passwords'
 import type { SaveContext } from './save-context'
@@ -120,7 +120,7 @@ export class CopyDialogModel {
 
 	/** What to say of the copy's file name: that it repeats words marked in the PDF; null when it doesn't. */
 	get nameNote(): string | null {
-		if (this.kind === 'print' || !this.choices.include.redactions || !holds([stem(this.choices.fileName)], this.#marked)) return null
+		if (!this.choices.include.redactions || !holds([this.choices.fileName], this.#marked)) return null
 		return 'This name repeats words you marked for redaction.'
 	}
 
