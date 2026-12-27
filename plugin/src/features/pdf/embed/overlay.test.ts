@@ -70,13 +70,13 @@ describe('a text box in an embed', () => {
 	})
 
 	/** The box showing a value, laid out at a size, and given it. */
-	function valued(el: DrawingElement, laidOut: { w: number; h: number }) {
+	function valued(el: DrawingElement, laidOut: { w: number; h: number }, shown = 'A value of more words than were typed') {
 		const doc = new Window().document as unknown as Document
 		const svg = drawMarks(doc, { highlights: [], covers: [], elements: [el], bookmarks: [] }, {
 			...options,
-			text: () => 'A value of more words than were typed',
-			fits: (shown, fit) => {
-				Object.defineProperties(shown, { offsetWidth: { value: laidOut.w }, offsetHeight: { value: laidOut.h } })
+			text: () => shown,
+			fits: (div, fit) => {
+				Object.defineProperties(div, { offsetWidth: { value: laidOut.w }, offsetHeight: { value: laidOut.h } })
 				fit()
 			}
 		})!
@@ -97,7 +97,13 @@ describe('a text box in an embed', () => {
 		expect(valued({ ...box, angle: 30 } as DrawingElement, { w: 60, h: 112 }).turned).toBe('rotate(30 40 76)')
 		expect(valued({ ...box, angle: 30, autoSize: true } as DrawingElement, { w: 199, h: 28 }).turned).toBe('rotate(30 110 34)')
 		// (Not laid out yet: about its stored one.)
-		expect(valued({ ...box, angle: 30 } as DrawingElement, { w: 0, h: 0 }).turned).toBe('rotate(30 40 34)')
+		expect(valued({ ...box, h: 56, angle: 30 } as DrawingElement, { w: 0, h: 0 }).turned).toBe('rotate(30 40 48)')
+	})
+
+	test('one whose Markdown marks alone are taken away keeps the size the view gave it', () => {
+		const { div, box: size, turned } = valued({ ...box, h: 64, angle: 180, text: '**First**\n\nSecond' } as DrawingElement, { w: 60, h: 84 }, 'First\n\nSecond')
+		expect([div.textContent, div.classList.contains('is-tall')]).toEqual(['First\n\nSecond', false])
+		expect([size, turned]).toEqual([[10, 20, 60, 64], 'rotate(180 40 52)'])
 	})
 
 	test('a shape’s label with a value stays cut at its shape', () => {

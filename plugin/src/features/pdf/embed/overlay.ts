@@ -13,6 +13,7 @@ import { isLayered, paintInk } from '../../drawings/stroke-ink'
 import { textLook } from '../../drawings/text-color'
 import { fittedSize, isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
+import { mayShowValue } from '../text-values/note'
 import type { TextElement } from '../text-values/shown'
 import type { PageMarks } from './layers'
 
@@ -50,7 +51,7 @@ export interface OverlayOptions {
 	/** What a text box or shape label says, its `{{variables}}` and answers worked out; without it, its text as typed. */
 	text?(el: TextElement): string
 	/**
-	 * Hears of each text box that shows something else than was typed, whose stored size is another text's.
+	 * Hears of each text box that shows a value, whose stored size may be another value's.
 	 * @param shown - its text as laid out: as wide as the box, or as its longest line, and as tall as its lines
 	 * @param fit - gives the box the size of the text; to be called once that is laid out, and when its size changes
 	 */
@@ -180,7 +181,8 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 		const unwrapped = isAutoSized(el)
 		const shown = options.text?.(el) ?? el.text
 		// One that shows a value may need more lines than its box was made for: it is as tall as they are, as in the view.
-		const valued = el.type === 'text' && shown !== el.text
+		// (A text without one may differ too, its Markdown marks taken away: its box is as the view measured it.)
+		const valued = el.type === 'text' && mayShowValue(el.text) && shown !== el.text
 		const object = make(doc, 'foreignObject', { x: el.x, y: el.y, width: Math.max(1, box.width), height: Math.max(1, box.height), ...(unwrapped || valued ? { overflow: 'visible' } : {}) }, g)
 		const div = doc.createElement('div')
 		div.className = `oxidian-pdf-embed-text is-${el.align ?? (el.type === 'text' ? 'left' : 'center')}${unwrapped ? ' is-auto' : valued ? ' is-tall' : ''}`
