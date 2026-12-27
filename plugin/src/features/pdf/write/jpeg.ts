@@ -23,31 +23,33 @@ const standsAlone = (marker: number) => (marker >= 0xd0 && marker <= 0xd7) || ma
 
 /**
  * A JPEG's segments, up to the end of its picture; a scan's segment has its picture's data in it.
- * @returns null for bytes that aren't a JPEG's, or whose segments don't follow each other to that end
+ * @returns `isWhole`: whether they follow each other to that end; if not, those before what doesn't parse (none for bytes
+ *   that aren't a JPEG's)
  */
-function segmentsOf(bytes: Uint8Array): Segment[] | null {
-	if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
+function segmentsOf(bytes: Uint8Array): { segments: Segment[]; isWhole: boolean } {
 	const segments: Segment[] = []
+	const broken = { segments, isWhole: false }
+	if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return broken
 	let at = 2
 	while (at + 1 < bytes.length) {
-		if (bytes[at] !== 0xff) return null
+		if (bytes[at] !== 0xff) return broken
 		const from = at
 		// (A marker may have more than one 0xff before it.)
 		while (bytes[at + 1] === 0xff) at++
 		const marker = bytes[at + 1]
 		at += 2
-		if (marker === 0xd9) return [...segments, { marker, from, to: at }]
+		if (marker === 0xd9) return { segments: [...segments, { marker, from, to: at }], isWhole: true }
 		if (!standsAlone(marker)) {
 			const length = (bytes[at] << 8) | bytes[at + 1]
 			// (Its own two bytes are in it. One that goes past the file's end finds no end of the picture there.)
-			if (length < 2) return null
+			if (length < 2) return broken
 			at += length
 		}
-		// A scan's data goes on until a marker: 0xff with something else than the 0 that makes it a plain byte.
-		if (marker === 0xda) while (at + 1 < bytes.length && (bytes[at] !== 0xff || bytes[at + 1] === 0 || standsAlone(bytes[at + 1]))) at++
+		// A scan's data goes on until a marker: 0xff with something else than the 0 that makes it a plain byte, or one more 0xff.
+		if (marker === 0xda) while (at + 1 < bytes.length && (bytes[at] !== 0xff || bytes[at + 1] === 0 || bytes[at + 1] === 0xff || standsAlone(bytes[at + 1]))) at++
 		segments.push({ marker, from, to: at })
 	}
-	return null
+	return broken
 }
 
 /**
@@ -56,8 +58,8 @@ function segmentsOf(bytes: Uint8Array): Segment[] | null {
  * @returns the bytes as they were when there is nothing to leave out, or when their segments don't parse
  */
 export function pictureOnly(bytes: Uint8Array): Uint8Array {
-	const segments = segmentsOf(bytes)
-	if (!segments) return bytes
+	const { segments, isWhole } = segmentsOf(bytes)
+	if (!isWhole) return bytes
 	const kept = segments.filter(({ marker }) => !about.has(marker))
 	if (kept.length === segments.length && segments.at(-1)!.to === bytes.length) return bytes
 
@@ -74,9 +76,13 @@ export function pictureOnly(bytes: Uint8Array): Uint8Array {
 /** EXIF's name for how a picture is turned, in its first directory. */
 const orientationTag = 0x0112
 
-/** How a JPEG's EXIF says it's turned: 1 (as it is) to 8; 1 when it says nothing that can be read. */
+/**
+ * How a JPEG's EXIF says it's turned: 1 (as it is) to 8; 1 when it says nothing that can be read. As a browser reads it: from
+ * what comes before the picture's first scan, also when the file is cut short or doesn't parse after that.
+ */
 export function orientationOf(bytes: Uint8Array): number {
-	for (const { marker, from, to } of segmentsOf(bytes) ?? []) {
+	for (const { marker, from, to } of segmentsOf(bytes).segments) {
+		if (marker === 0xda) break
 		if (marker !== 0xe1) continue
 		// (Its marker's own two bytes and its length, after any more 0xff.)
 		let start = from
@@ -97,7 +103,8 @@ function orientationIn(tiff: Uint8Array): number {
 		const count = view.getUint16(directory, little)
 		for (let i = 0; i < count; i++) {
 			const entry = directory + 2 + i * 12
-			if (view.getUint16(entry, little) !== orientationTag) continue
+			// (One number of 16 bits, or a browser doesn't follow it.)
+			if (view.getUint16(entry, little) !== orientationTag || view.getUint16(entry + 2, little) !== 3 || view.getUint32(entry + 4, little) !== 1) continue
 			const orientation = view.getUint16(entry + 8, little)
 			return orientation >= 1 && orientation <= 8 ? orientation : 1
 		}
