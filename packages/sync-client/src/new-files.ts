@@ -1,3 +1,4 @@
+import { pdfOfNote } from '@oxidian/notes/pdf-notes';
 import { syncs } from '@oxidian/paths';
 import { LIMITS, SyncError, type CommitOp, type CommitResult } from '@oxidian/protocol';
 import { keepBase } from './blob-sync';
@@ -183,6 +184,9 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 		return [...left, ...ready.map((r) => r.path)];
 	}
 	if (!ready.length) return left;
+	// (A PDF goes before its annotations note: the server looks for that one's PDF as it comes.)
+	const isOfPdf = ({ path }: Ready) => Number(pdfOfNote(path) !== null);
+	ready.sort((a, b) => isOfPdf(a) - isOfPdf(b));
 	for (const { item, made } of notes) await sending(ctx, item.path, made.text);
 	const results = await ctx.api.commit(
 		ready.map((r) => r.op),

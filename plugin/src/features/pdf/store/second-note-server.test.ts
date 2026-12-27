@@ -148,6 +148,43 @@ test('notes as PDFs write them, with text boxes and the version of the PDF, are 
 	for (const words of ['His words', 'Her words']) expect(text.split(words)).toHaveLength(3)
 })
 
+test.each([0, 3])('she goes on typing in a mark while it goes up and his comes first, with %d other new files', async (others) => {
+	const typed = (text: string) => JSON.stringify({ id: 'b1', type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text })
+	let commits = 0
+	await start({
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			if (!String(input).endsWith('/commit') || commits++) return fetch(input as string, init)
+			arthur.fs.put(note, noteWith(stroke('a1')))
+			await arthur.engine.syncNow()
+			const response = await fetch(input as string, init)
+			basia.fs.put(note, noteWith(typed('Hello, this is what I meant')))
+			return response
+		}) as typeof fetch
+	})
+	await offline(basia)
+	for (let n = 0; n < others; n++) basia.fs.put(`New/${n}.md`, `new ${n}`)
+	basia.fs.put(note, noteWith(typed('H')))
+	commits = 0
+	await online(basia)
+	await world.settle(6)
+	expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1'] })
+	expect(arthur.fs.text(note)).toContain(typed('Hello, this is what I meant'))
+	expect(arthur.fs.text(note)).not.toContain(typed('H'))
+})
+
+test('another PDF put where one was moved away, and marked, with no connection: each keeps its own marks', async () => {
+	await start()
+	await offline(basia)
+	const away = pdf.replace('Papers/', 'Read/')
+	await basia.fs.rename(pdf, away)
+	basia.fs.put(pdf, 'the next one')
+	basia.fs.put(note, noteWith(stroke('b1')))
+	await online(basia)
+	await world.settle(6)
+	expect(oneAndQuiet()).toEqual({ [note]: ['b1'] })
+	expect(arthur.fs.files.has(away)).toBe(true)
+})
+
 describe('the answer to her first save got lost', () => {
 	const typed = (id: string, text: string) => JSON.stringify({ id, type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text })
 
@@ -196,6 +233,18 @@ describe('the answer to her first save got lost', () => {
 		expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1'] })
 		expect(text).toContain(typed('b1', 'Hello, this is what I meant'))
 		expect(text).not.toContain(typed('b1', 'H'))
+	})
+
+	test('once her note came back by itself, nothing of that save is left when it’s deleted and she begins anew', async () => {
+		await lostAnswer(noteWith(stroke('b1')), noteWith(stroke('b1')), null)
+		expect(oneAndQuiet()).toEqual({ [note]: ['b1'] })
+		expect(await basia.store.keys('sent:')).toEqual([])
+		await arthur.fs.remove(note, true)
+		arthur.engine.fileDeleted(note)
+		await world.settle()
+		basia.fs.put(note, noteWith(stroke('b2')))
+		await world.settle()
+		expect(oneAndQuiet()).toEqual({ [note]: ['b2'] })
 	})
 
 	test('the same with nobody else’s note there', async () => {

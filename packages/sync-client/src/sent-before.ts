@@ -11,7 +11,7 @@ import { textHash, type Ctx } from './context';
 	those deleted since. So its texts are kept until an answer comes. The next commit names them, and where the server says which one it has
 	(`CommitResult.had`), what came since goes in as an edit of that.
 
-	→ KEY: named by their hash alone, never sent once more: what never arrived may hold what was deleted or closed since.
+	→ KEY: named by their hash alone, never sent once more: what goes up is always the note as it is now.
 	→ NOTE: only for annotations notes, which the server joins. Any other note that meets one at its path becomes a conflict copy, which has it all.
 */
 
