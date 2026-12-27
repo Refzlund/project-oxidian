@@ -2118,7 +2118,8 @@ export class VaultCore {
 		}
 		if (hold && !reader.agent) this.sql.tx(() => this.sharing.leftClosed.settle({ person: reader.person, device: p.device }));
 		// (A PDF's first annotations note goes to the others now: pdf-note-joins.ts.)
-		if (ops.some((op) => op.op === 'note' && pdfOfNote(op.path) !== null) && this.sharing.tick() > 0) this.enforceOpen();
+		const opened = ops.some((op) => op.op === 'note' && pdfOfNote(op.path) !== null) && this.sharing.tick() > 0;
+		if (opened) this.enforceOpen();
 		// Only who can do something about it is told: the caller by the answer, somebody else whose files they are by themselves.
 		for (const person of this.sharing.leftClosed.takeNews()) {
 			const answer = results.find((r) => r.ok);
@@ -2133,7 +2134,7 @@ export class VaultCore {
 		for (const person of this.people.agents.logBrakes()) this.nudge('agents', person);
 		// → GOTCHA: not for an answer that only says what is there already (`had`): its device, told of a change, would look, find its note
 		//   unanswered still, and send it again at once, for as long as the answers get lost.
-		if (results.some((r) => r.ok || (r.joined && !r.had))) this.announceHead();
+		if (opened || results.some((r) => r.ok || (r.joined && !r.had))) this.announceHead();
 		return results;
 	}
 

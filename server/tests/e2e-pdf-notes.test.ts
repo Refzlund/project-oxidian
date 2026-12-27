@@ -237,13 +237,14 @@ describe('a PDF that moved or went', () => {
 		await arthur.fs.rename(pdf, 'Read/Paper.pdf');
 		arthur.engine.fileRenamed(pdf, 'Read/Paper.pdf');
 		await arthur.engine.syncNow();
-		const marks = Array.from({ length: 700 }, (_, n) => stroke(`c${n}`, { points: Array.from({ length: 100 }, () => [123, 456]) }));
+		const marks = Array.from({ length: 1400 }, (_, n) => stroke(`c${n}`, { points: Array.from({ length: 100 }, () => [123, 456]) }));
 		const parts = layoutText(madeFor(5, ...marks), { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap })!;
-		expect(parts.length).toBeGreaterThan(1);
+		// (The marks' block goes on in the second.)
+		expect(parts[0]).not.toContain('\n```\n');
 		const [result] = await carl.engine.api.commit([{ op: 'note', path: note, update: '', segments: parts.map((part) => toBase64(freshDocument(part))), mtime: 1 }]);
 		expect(result.ok).toBe(true);
 		await world.settle();
-		for (const d of [arthur, basia, carl]) expect(Object.entries(notesOf(d)).map(([path, ids]) => [path, ids.length])).toEqual([['Read/Paper.pdf.annotations.md', 700]]);
+		for (const d of [arthur, basia, carl]) expect(Object.entries(notesOf(d)).map(([path, ids]) => [path, ids.length])).toEqual([['Read/Paper.pdf.annotations.md', 1400]]);
 	});
 
 	test('a second one joins the first there, and leaves the old place', async () => {
