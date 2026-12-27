@@ -74,10 +74,14 @@ interface Compiled {
 	row: SubRow;
 	spec: SubscriptionSpec;
 	ast: FilterAst;
+	/** Its stored filter can't be read (a limit came later): what it held stays, and asking for it is refused, as registering it is. */
+	unread: boolean;
 	/** `spec.lenient`: matched with `matchesLenient`, and its answers carry `skipped`. */
 	lenient: boolean;
 	/** A lenient subscription's skipped leaves: those the parse skipped, then those that failed for some file. */
 	skipped: string[];
+	/** What `noteSkipped` was told last. */
+	told?: readonly string[];
 	/** The subscriber's minutes ahead of UTC at an instant, through the year (`offsetsOf`). */
 	offsetAt: (instant: number) => number;
 	/** The file `spec.base` named when last looked up (null: none the subscriber may see), for `touched`. */
@@ -260,6 +264,7 @@ export class Subscriptions {
 	answer(reader: Reader, device: string, subId: string, cursor?: string, since?: number): SubscriptionAnswer {
 		const sub = this.load(device, subId);
 		if (!sub || sub.row.person_id !== reader.person) throw new SyncError('not-found');
+		if (sub.unread) throw new SyncError('bad-request');
 		if (since !== undefined && !cursor) {
 			const changes = this.changesSince(sub, since);
 			if (changes) return changes;
@@ -534,7 +539,7 @@ export class Subscriptions {
 		const text = () => (read ??= this.ports.text(row.file_id));
 		// Strict: as always. Lenient: without what isn't as Obsidian has it (filter-vault.ts, lenientFile).
 		const file: FilterFile = lenient ? this.lenientFileOf(row, path, lenient) : { path, facts, size: row.size, mtime: row.mtime };
-		if (!this.matchFor(sub, file, ctx)) return null;
+		if (sub.unread ? !this.holds(sub, row.file_id) : !this.matchFor(sub, file, ctx)) return null;
 		const formulas = formulaProps(sub.spec);
 		const props: Record<string, unknown> = {};
 		// An unread note's (none, or an older reader's) may not be Obsidian's: the answer counts it (`unreadIn`).
@@ -683,9 +688,18 @@ export class Subscriptions {
 		return m.value;
 	}
 
+	/** Whether a file is in a subscription's answer as it was last worked out. */
+	private holds(sub: Compiled, fileId: string): boolean {
+		return this.sql.all('SELECT 1 FROM sub_items WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId).length > 0;
+	}
+
 	/** Adds what a lenient subscription couldn't answer for some file to its `skipped` (written only when one is new). */
-	private noteSkipped(sub: Compiled, sources: string[]): void {
-		const fresh = sources.filter((source) => !sub.skipped.includes(source));
+	private noteSkipped(sub: Compiled, sources: readonly string[]): void {
+		// (Once a batch's work is spent it's the same list for every file: @oxidian/filters `matchesLenient`.)
+		if (!sources.length || sources === sub.told) return;
+		sub.told = sources;
+		const known = new Set(sub.skipped);
+		const fresh = sources.filter((source) => !known.has(source));
 		if (!fresh.length) return;
 		sub.skipped = [...sub.skipped, ...new Set(fresh)];
 		this.sql.run('UPDATE subscriptions SET skipped = ? WHERE device_id = ? AND sub_id = ?', JSON.stringify(sub.skipped), sub.row.device_id, sub.row.sub_id);
@@ -763,10 +777,9 @@ export class Subscriptions {
 		const spec = JSON.parse(row.spec) as SubscriptionSpec;
 		const lenient = spec.lenient === true;
 		const parsed = parseFilter(spec.filter, 'subscription', { lenient });
-		// A stored filter that no longer parses matches nothing.
-		const ast: FilterAst = parsed.ok ? parsed.value : { expr: { k: 'lit', v: false }, source: 'false' } as never;
+		const ast: FilterAst = parsed.ok ? parsed.value : { and: [] };
 		const skipped = lenient ? [...new Set([...skippedLeaves(ast), ...storedList(row.skipped)])] : [];
-		const c: Compiled = { row, spec, ast, lenient, skipped, offsetAt: offsetsOf(spec), baseId: null };
+		const c: Compiled = { row, spec, ast, unread: !parsed.ok, lenient, skipped, offsetAt: offsetsOf(spec), baseId: null };
 		this.compiled.set(k, c);
 		return c;
 	}
