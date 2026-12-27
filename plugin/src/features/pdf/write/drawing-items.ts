@@ -249,6 +249,7 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 		align: el.align ?? (label ? 'center' : 'left'),
 		// (A text box sized to its text: its lines as written, the box grown to hold them in the copy's font.)
 		...(!label && isAutoSized(el) ? { unwrapped: true } : {}),
+		...(label ? { label: true } : {}),
 		...turnOf(el),
 		...(fill ? { fill } : {}),
 		...(ink ? ink.opacity : el.opacity !== undefined ? { opacity: el.opacity } : {})

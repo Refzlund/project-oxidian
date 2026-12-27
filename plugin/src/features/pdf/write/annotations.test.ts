@@ -1,15 +1,16 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFStream, PDFString, type PDFWidgetAnnotation } from '@cantoo/pdf-lib'
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFStream, PDFString, type PDFNumber, type PDFWidgetAnnotation } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { emptyCompanion } from '../core/companion'
+import { displayMatrix, elementToCanvas, elementToUser } from '../core/coords'
 import { fieldChange, storedFor, valueFrom, type WidgetData } from '../forms/values'
 import { corpusFile } from '../testing/corpus'
 import type { UserRect } from '../core/types'
-import { companionToExport, exportAnnotations, wrapText, type ExportItem } from './annotations'
+import { companionToExport, exportAnnotations, wrapText, type ExportItem, type ExportOptions } from './annotations'
 import { drawingItems, type DrawingItemDeps, type PlacedElement } from './drawing-items'
-import { walkPage } from './content'
+import { contains, identity, safeDecode, walkContent, walkPage, type ContentEvent } from './content'
 import { readEncryption } from './load'
 import { fieldsOf, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
 
@@ -470,6 +471,101 @@ describe('an editable text box’s default appearance (/DA)', () => {
 	})
 })
 
+describe('a text box of fixed width whose text needs more room than it has', () => {
+	const deps: DrawingItemDeps = { colour: (stored) => (stored.startsWith('#') ? stored : '#202020'), strokeOutline: () => [], plainText: (el) => shown[el.id] ?? el.text ?? '' }
+	/** What the boxes show for the `{{…}}` typed in them. */
+	const shown: Record<string, string> = {
+		value: 'A value of many more words than were typed in the box',
+		word: 'an-account-number-of-one-long-word-without-any-spaces',
+		script: '漢字'.repeat(20)
+	}
+	const placed = (id: string, more: object = {}) => ({ id, type: 'text', page: 1, map: 0, x: 100, y: 500, w: 90, h: 16.8, text: '{{it}}', fontSize: 12, fill: '#ffeeaa', ...more }) as unknown as PlacedElement
+
+	/** A box in both copies: its place (the annotation's, or its background in the page), and those of its letters and pictures. */
+	async function written(el: PlacedElement, pictureText?: ExportOptions['pictureText']) {
+		const { bytes } = await corpusFile('text')
+		const { items } = await drawingItems(el, deps)
+		const options = { font: await liberationSans(), pictureText }
+		const inside: { rect: UserRect; background?: UserRect; drawn: UserRect[] }[] = []
+		for (const mode of ['editable', 'flatten'] as const) {
+			const doc = await PDFDocument.load((await exportAnnotations(bytes, items, { mode, ...options })).bytes)
+			const page = doc.getPage(0)
+			const drawn: UserRect[] = []
+			let background: UserRect | undefined
+			const look = (event: ContentEvent) => {
+				if (event.kind === 'path') background = event.rectangle
+				else if (event.kind === 'glyph' ? !event.blank : event.kind === 'image') drawn.push((event as { box: UserRect }).box)
+			}
+			if (mode === 'editable') {
+				const own = doc.context.lookup(page.node.Annots()!.get(0), PDFDict)
+				const appearance = own.lookup(PDFName.of('AP'), PDFDict).lookup(PDFName.of('N'), PDFStream)
+				walkContent(doc, safeDecode(appearance)!, appearance.dict.lookup(PDFName.of('Resources'), PDFDict), identity, look)
+				inside.push({ rect: own.lookup(PDFName.of('Rect'), PDFArray).asArray().map((n) => (n as PDFNumber).asNumber()) as UserRect, background, drawn })
+			} else {
+				const before = new Set<string>()
+				walkPage((await PDFDocument.load(bytes)).getPage(0), (event) => 'box' in event && before.add(`${event.box}`))
+				walkPage(page, (event) => 'box' in event && !before.has(`${event.box}`) && look(event))
+				inside.push({ rect: background!, background, drawn })
+			}
+		}
+		return inside
+	}
+
+	for (const id of ['value', 'word']) {
+		test(`its box grows down to hold every line, its width and top left kept (${id})`, async () => {
+			for (const { rect, background, drawn } of await written(placed(id))) {
+				expect([rect[0], rect[2]]).toEqual([100, 190])
+				expect(rect[3]).toBeCloseTo(516.8, 3)
+				expect(rect[1]).toBeLessThan(500)
+				expect(background!.map((n) => +n.toFixed(2))).toEqual(rect.map((n) => +n.toFixed(2)))
+				expect(drawn).toHaveLength(shown[id].replaceAll(' ', '').length)
+				// (A letter's box here is as tall as its font says, a little over the box for the first line's: no letter is that tall.)
+				expect(drawn.filter((letter) => !contains([rect[0], rect[1], rect[2], rect[3] + 1], letter, 0.01))).toEqual([])
+			}
+		})
+	}
+
+	test('drawn as a picture, it is as tall as the picture’s lines', async () => {
+		// (Four lines, where one was asked for.)
+		const asked: { width: number; height: number; maxHeight?: number }[] = []
+		const pictures = await written(placed('script'), async (item) => (asked.push(item), new Uint8Array(encodePng([new Uint8Array(180 * 116 * 4).buffer], 180, 116, 0))))
+		for (const { rect, background, drawn } of pictures) {
+			for (const box of [rect, background!, ...drawn]) expect(box.map((n) => +n.toFixed(2))).toEqual([100, 458.8, 190, 516.8])
+			expect(drawn).toHaveLength(1)
+		}
+		expect(asked[0].width).toBe(90)
+		expect(asked[0].height).toBeCloseTo(16.8, 3)
+		// (Forty letters, seven on a line.)
+		expect(asked[0].maxHeight).toBeGreaterThan(6 * 12 * 1.2)
+	})
+
+	test('a turned one’s top left is where the view has it, before it is turned', async () => {
+		const el = placed('value', { angle: 30 })
+		const matrix = displayMatrix({ mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 })
+		// (The view keeps the top left of the box it draws and gives it the height of its text: `drawings/text-size.ts`.)
+		const seen = elementToUser({ ...elementToCanvas(el, { x: 0, y: 0 }, matrix), h: 84 }, { x: 0, y: 0 }, matrix)
+		for (const { rect } of await written(el)) {
+			expect(rect[0]).toBeCloseTo(seen.x, 3)
+			expect(rect[3]).toBeCloseTo(seen.y + seen.h, 3)
+			expect(rect[2] - rect[0]).toBeCloseTo(seen.w, 3)
+			expect(rect[1]).toBeLessThan(500)
+		}
+	})
+
+	test('one tall enough for its lines keeps its place exactly, and so does a shape’s label', async () => {
+		// (As tall as the view makes one of five lines.)
+		const [{ rect }] = await written(placed('value', { y: 400, h: 84 }))
+		expect(rect).toEqual([100, 400, 190, 484])
+		const [{ rect: oneLine }] = await written(placed('short', { text: 'Short' }))
+		expect(oneLine).toEqual([100, 500, 190, 516.8])
+		const { items } = await drawingItems(placed('value', { type: 'rectangle', h: 60 }), deps)
+		const { bytes } = await exportAnnotations((await corpusFile('text')).bytes, items, { mode: 'editable' })
+		const doc = await PDFDocument.load(bytes)
+		const [, label] = doc.getPage(0).node.Annots()!.asArray().map((ref) => doc.context.lookup(ref, PDFDict).lookup(PDFName.of('Rect'))!.toString())
+		expect(label).toBe('[ 100 522.5 190 537.5 ]')
+	})
+})
+
 describe('the rest', () => {
 	test('a protected original keeps its password when asked', async () => {
 		const { bytes, password } = await corpusFile('encrypted')
@@ -519,8 +615,9 @@ describe('the rest', () => {
 		expect(auto[3]).toBe(524)
 		expect(auto[2]).toBeCloseTo(100 + widest + 4, 1)
 		expect(auto[1]).toBeLessThan(524 - 20 * 1.2 - 20)
-		// A fixed-width box keeps its rect (and wraps in it).
-		expect(fixed).toEqual([100, 300, 180, 324])
+		// One of fixed width wraps in it, and is grown down only.
+		expect([fixed[0], fixed[2], fixed[3]]).toEqual([100, 180, 324])
+		expect(fixed[1]).toBeLessThan(324 - 3 * 20 * 1.2)
 		// Flattened, the text drawn: the auto box's two lines as written, the fixed one wrapped.
 		const flat = await exportAnnotations(bytes, [tight, { ...tight, id: 'fixed', rect: [100, 300, 180, 324], unwrapped: undefined }], { mode: 'flatten' })
 		const items = (await (await (await readWithPdfjs(flat.bytes)).getPage(1)).getTextContent()).items.flatMap((i) => ('str' in i && i.str.trim() ? [{ str: i.str, y: i.transform[5] }] : []))

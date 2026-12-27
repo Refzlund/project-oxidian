@@ -18,7 +18,7 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream, type PDF
 import { grown } from '../core/drawn-shapes'
 import { mappedRect, pieceMatrix, placedPieces, redactedInSource } from '../core/pieces'
 import type { Annotation, PageNumber, RedactionAnnotation, UserRect } from '../core/types'
-import { appearanceOf, canShow, commentWords, drawsPart, grownTo, loadFont, turned, wrapText, type DrawContext, type ExportItem } from './annotations'
+import { appearanceOf, canShow, commentWords, drawsPart, grownTo, loadFont, tallestPicture, turned, viewLineHeight, wrapText, type DrawContext, type ExportItem } from './annotations'
 import { boxOf, contains, identity, pageContentBytes, safeDecode, walkContent, type ContentEvent } from './content'
 import { labelId } from './drawing-items'
 import { meets } from './redact-check'
@@ -60,9 +60,6 @@ function crosses(a: UserRect, b: UserRect): boolean {
 /** Where each outline of a path drawn is, its line with it. */
 const outlineBoxes = (event: ContentEvent & { kind: 'path' }): UserRect[] => event.outlines.filter(({ points }) => points.length > 1).map(({ points }) => grown(boxOf(points), event.line / 2))
 
-/** How far apart the view sets a text's lines, as a share of its size (`line-height` in `styles.css`). */
-const viewLineHeight = 1.4
-
 /**
  * Where a text's words may be, upright: its box, and as far past it as its lines go, in the copy or in the view, which sets
  * them in another font.
@@ -71,16 +68,27 @@ const viewLineHeight = 1.4
 function textReach(item: ExportItem & { kind: 'text' }, font: PDFFont, centred: boolean): UserRect {
 	const { fontSize: size, rect } = item
 	const [l, b, r, t] = rect
+	// (Its first line's type is a little taller than the room it's given.)
+	const top = t + Math.max(0, size / 4 - 2)
 	// (Another font's letters are a little wider or narrower.)
-	const room = Math.max(1, (r - l - 4) * 0.9)
+	const room = (r - l - 4) * 0.9
 	const known = canShow(font, item.text)
 	const width = (line: string) => (known ? font.widthOfTextAtSize(line, size) : [...line].length * size)
+	const widest = (lines: string[]) => Math.max(...lines.map(width))
 	const written = item.text.split(/\r?\n/)
-	const count = item.unwrapped ? written.length : known ? wrapText(item.text, font, size, room).length : written.reduce((lines, line) => lines + Math.max(1, Math.ceil(width(line) / room)), 0)
-	const height = Math.max(count * size * viewLineHeight, font.heightAtSize(size) + (count - 1) * size * 1.2 + 4)
-	const reach = grownTo(rect, item.unwrapped ? Math.max(...written.map(width)) * 1.1 + 4 : r - l, height)
+	const heightOf = (count: number) => Math.max(count * size * viewLineHeight, font.heightAtSize(size) + (count - 1) * size * 1.2 + 4)
+	if (item.unwrapped) {
+		const [left, bottom, right] = grownTo(rect, widest(written) * 1.1 + 4, heightOf(written.length))
+		return [left, bottom, right, top]
+	}
+	/** Its lines in the copy. (Not always the fewer: `wrapText` leaves some words of a label whole.) */
+	const lines = known ? wrapText(item.text, font, size, r - l - 4, !centred) : []
+	const height = known ? heightOf(Math.max(lines.length, wrapText(item.text, font, size, room, !centred).length)) : tallestPicture(item, room)
+	// (A letter wider than its box, or such a word, goes past it: on the right, the left or both, as it's aligned.)
+	const past = known ? Math.max(0, widest(lines) + 4 - (r - l)) : 0
+	const reach: UserRect = [l - past, Math.min(b, t - height), r + past, top]
 	const middle = (b + t) / 2
-	return centred ? [reach[0], Math.min(reach[1], middle - height / 2), reach[2], Math.max(t, middle + height / 2)] : reach
+	return centred ? [reach[0], Math.min(reach[1], middle - height / 2), reach[2], Math.max(top, middle + height / 2)] : reach
 }
 
 /** What draws an item only to see where it's drawn: nothing of it is embedded anywhere. */

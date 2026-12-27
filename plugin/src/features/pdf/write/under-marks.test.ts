@@ -236,13 +236,13 @@ function randomFrom(seed: number): () => number {
 
 test('many layouts', async () => {
 	let [leftOut, stayed] = [0, 0]
-	for (let seed = 1; seed <= 60; seed++) {
+	for (let seed = 1; seed <= 400; seed++) {
 		const next = randomFrom(seed)
 		const between = (low: number, high: number) => low + (high - low) * next()
 		const one = <T>(...of: T[]): T => of[Math.floor(next() * of.length)]
-		const words = () => Array.from({ length: 1 + Math.floor(next() * 12) }, () => one('Å', 'gyp', 'word', 'longer-than-that', 'two\nlines', '漢字', 'WIDE')).join(' ')
+		const words = () => Array.from({ length: 1 + Math.floor(next() * 12) }, () => one('Å', 'gyp', 'word', 'longer-than-that', 'two\nlines', '漢字', 'WIDE', 'example.org/a-long-address/of-one-word/without-spaces', 'x\nfirst-of-its-line')).join(one(' ', ' ', '\n'))
 		const annotations = Array.from({ length: 8 }, (_, i): Annotation => {
-			const [x, y, w, h] = [between(-60, 560), between(-40, 740), between(10, 200), between(8, 80)]
+			const [x, y, w, h] = [between(-60, 560), between(-40, 740), one(between(3, 30), between(10, 200)), between(8, 80)]
 			const look = { stroke: '#1e1e1e', strokeWidth: one(1, 4, 12), strokeStyle: one('solid', 'dashed'), edges: one('round', 'sharp'), ...(next() < 0.5 ? { fill: '#ccccff' } : {}), ...(next() < 0.5 ? { angle: between(-180, 180) } : {}) }
 			const type = one('text', 'text', 'rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'stroke', 'image', 'highlight', 'closed')
 			const points = Array.from({ length: 4 }, () => [between(0, w), between(0, h), 0.5])
@@ -268,6 +268,6 @@ test('many layouts', async () => {
 		expect({ seed, mode, problems: await addedUnder(base, bytes, plan.places, []) }).toEqual({ seed, mode, problems: [] })
 	}
 	// (Both happen often, or this says nothing.)
-	expect(leftOut).toBeGreaterThan(80)
-	expect(stayed).toBeGreaterThan(200)
+	expect(leftOut).toBeGreaterThan(500)
+	expect(stayed).toBeGreaterThan(1400)
 }, 120_000)

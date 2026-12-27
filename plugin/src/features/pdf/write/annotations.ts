@@ -27,6 +27,7 @@ import { readOutline, remapOutline, wrapPageContent, writeOutline, type OutlineT
 import { moveAnnotations, type StayedBehind } from './piece-annotations'
 import { pieceDrawer, type PieceDrawn, type PieceItem } from './pieces'
 import { latin1 } from './streams'
+import { wrapLines } from './wrap'
 
 /*
 	──────────────────────────────
@@ -101,6 +102,8 @@ export type ExportItem =
 			 * measure of the text as rendered (another font, maths typeset), so the rect grows to hold the lines.
 			 */
 			unwrapped?: boolean
+			/** A shape's label: kept to its rect. (Any other text that isn't `unwrapped` grows down to hold its lines, as the editor's does.) */
+			label?: boolean
 			/** How it's turned where it's seen, degrees counter-clockwise around its box's middle: it's written upright. */
 			seenTurned?: number
 	  })
@@ -131,8 +134,11 @@ export interface ExportOptions extends PasswordChoice {
 	outside?: 'grow' | 'leave-out'
 	/** A TrueType/OpenType font for text (subset-embedded); Helvetica when not given. */
 	font?: Uint8Array
-	/** A picture of text the font can't show (PNG), for text boxes and comments drawn flat. */
-	pictureText?: (item: { text: string; fontSize: number; color: string; width: number; height: number }) => Promise<Uint8Array | undefined>
+	/**
+	 * A picture of text the font can't show (PNG), for text boxes: of the size asked for, or with `maxHeight` as much
+	 * taller as its lines need. Undefined when it can't be made, or its lines need more than that.
+	 */
+	pictureText?: (item: { text: string; fontSize: number; color: string; width: number; height: number; maxHeight?: number }) => Promise<Uint8Array | undefined>
 	/** The input's password. */
 	password?: string
 	/** Who wrote the annotations (`/T`). */
@@ -313,38 +319,19 @@ function lineEnd(kind: LineEnd, tip: UserPoint, from: UserPoint, width: number):
 	return { ops: `${polygon(diamond)} B`, points: diamond }
 }
 
-/** Splits text into lines that fit `width` at `size` (words wrap; a word too long for a line is cut). */
-export function wrapText(text: string, font: PDFFont, size: number, width: number): string[] {
-	const lines: string[] = []
-	for (const paragraph of text.split(/\r?\n/)) {
-		let line = ''
-		for (const word of paragraph.split(/(\s+)/)) {
-			const tryLine = line + word
-			if (!line || font.widthOfTextAtSize(tryLine.trimEnd(), size) <= width) {
-				line = tryLine
-				continue
-			}
-			lines.push(line.trimEnd())
-			line = word.trimStart()
-			while (line && font.widthOfTextAtSize(line, size) > width && line.length > 1) {
-				let cut = line.length - 1
-				while (cut > 1 && font.widthOfTextAtSize(line.slice(0, cut), size) > width) cut--
-				lines.push(line.slice(0, cut))
-				line = line.slice(cut)
-			}
-		}
-		lines.push(line.trimEnd())
-	}
-	return lines
-}
+/** Splits text into lines that fit `width` at `size` in a font (`wrapLines`, which says what `cutsFirst` is). */
+export const wrapText = (text: string, font: PDFFont, size: number, width: number, cutsFirst = false): string[] => wrapLines(text, width, (line) => font.widthOfTextAtSize(line, size), cutsFirst)
 
 /**
- * A box grown to hold `width` by `height` from its top left, never shrunk: an unwrapped text's room in its own
- * font, where its rect is the size the editor measured.
+ * A box grown to hold `width` by `height` from its top left, never shrunk: a text's room in its own font, where its
+ * rect is the size the editor measured.
  */
 export function grownTo([l, b, r, t]: UserRect, width: number, height: number): UserRect {
 	return [l, Math.min(b, t - height), Math.max(r, l + width), t]
 }
+
+/** How far apart the view sets a text's lines, as a share of its size (`line-height` in `styles.css`). */
+export const viewLineHeight = 1.4
 
 /** The code points each font can show, read once per font. */
 const characterSets = new WeakMap<PDFFont, Set<number>>()
@@ -359,10 +346,20 @@ export function canShow(font: PDFFont, text: string): boolean {
 	return [...text.replace(/\s/g, '')].every((c) => set.has(c.codePointAt(0)!))
 }
 
+/**
+ * How tall a picture of a text may be at a width: a letter the copy's font lacks can't be measured, so each is taken for
+ * an em, an emoji for one and a half, and the lines for as far apart as the view sets them.
+ */
+export function tallestPicture({ text, fontSize }: ExportItem & { kind: 'text' }, width: number): number {
+	const measure = (line: string) => ([...line].length + (line.match(/\p{Extended_Pictographic}/gu)?.length ?? 0) / 2) * fontSize
+	return wrapLines(text, width, measure, true).length * fontSize * viewLineHeight
+}
+
 /** What drawing an item needs besides the item. */
 export interface DrawContext {
 	font: PDFFont
-	picture: (item: ExportItem & { kind: 'text' }) => Promise<PDFImage | undefined>
+	/** A picture of a text in its rect; with `maxHeight`, as tall as its lines need, but no taller. */
+	picture: (item: ExportItem & { kind: 'text' }, maxHeight?: number) => Promise<PDFImage | undefined>
 	images: (bytes: Uint8Array) => Promise<PDFImage>
 	/** What draws a moved part; null when its source page isn't there, or can't be read. */
 	piece: (item: PieceItem) => PieceDrawn | null
@@ -478,23 +475,35 @@ export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<
 		const size = item.fontSize
 		const background = ([l, b, r, t]: UserRect) => (item.fill ? `${fillColor(item.fill)} ${num(l)} ${num(b)} ${num(r - l)} ${num(t - b)} re f ` : '')
 		const written = item.unwrapped ? item.text.split(/\r?\n/) : null
+		const grows = !written && !item.label
 		if (!canShow(ctx.font, item.text)) {
 			// (The font can't measure letters it lacks: an em a letter is room enough for the picture's lines.)
 			const rect = written ? grownTo(item.rect, Math.max(...written.map((line) => [...line].length)) * size, written.length * size * 1.2) : item.rect
-			const [l, b, r, t] = rect
-			const picture = await ctx.picture({ ...item, rect })
+			const [l, bottom, r, t] = rect
+			const maxHeight = grows ? Math.max(t - bottom, tallestPicture(item, r - l)) : undefined
+			const picture = await ctx.picture({ ...item, rect }, maxHeight)
 			if (picture) {
 				images.Txt = picture
 				ctx.onText(item.id, 'pictured')
-				return { ops: `q ${state(false)}${background(rect)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Txt Do Q`, bounds: rect, states, fonts, images }
+				const pixel = (r - l) / picture.width
+				const height = picture.height * pixel
+				// (Pictures are whole pixels: one a part of a pixel taller holds no more lines.)
+				const held = maxHeight !== undefined && height > t - bottom + pixel ? grownTo(rect, 0, Math.min(height, maxHeight)) : rect
+				const b = held[1]
+				return { ops: `q ${state(false)}${background(held)}${num(r - l)} 0 0 ${num(t - b)} ${num(l)} ${num(b)} cm /Txt Do Q`, bounds: held, states, fonts, images }
 			}
 			ctx.onText(item.id, 'unshowable')
 			return { ops: `q ${state(false)}${background(rect)}Q`, bounds: rect, states, fonts, images }
 		}
 		fonts.F0 = ctx.font
 		const font = ctx.font
-		const rect = written ? grownTo(item.rect, Math.max(...written.map((line) => font.widthOfTextAtSize(line, size))) + pad * 2, font.heightAtSize(size) + (written.length - 1) * size * 1.2 + pad * 2) : item.rect
-		const lines = written ?? wrapText(item.text, font, size, rect[2] - rect[0] - pad * 2)
+		const [l, b, r, t] = item.rect
+		const lines = written ?? wrapText(grows ? item.text.trimEnd() : item.text, font, size, r - l - pad * 2, grows)
+		const height = font.heightAtSize(size) + (lines.length - 1) * size * 1.2
+		let rect = item.rect
+		if (written) rect = grownTo(rect, Math.max(...written.map((line) => font.widthOfTextAtSize(line, size))) + pad * 2, height + pad * 2)
+		// (One as tall as its lines keeps its place, however little room is left around them.)
+		else if (grows && height > t - b) rect = grownTo(rect, 0, height + pad * 2)
 		return { ops: `q ${state(false)}${background(rect)}${textOps(font, 'F0', lines, size, item.color, rect, item.align ?? 'left', pad)} Q`, bounds: rect, states, fonts, images }
 	}
 
@@ -851,9 +860,9 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 			}
 			return image
 		},
-		picture: async (item) => {
+		picture: async (item, maxHeight) => {
 			const [l, b, r, t] = item.rect
-			const png = await options.pictureText?.({ text: item.text, fontSize: item.fontSize, color: item.color, width: r - l, height: t - b })
+			const png = await options.pictureText?.({ text: item.text, fontSize: item.fontSize, color: item.color, width: r - l, height: t - b, maxHeight })
 			return png ? doc.embedPng(png) : undefined
 		},
 		piece: pieceDrawer(doc, pages),
@@ -959,7 +968,7 @@ const commentSize = 8
 export function commentWords(item: ExportItem & { kind: 'comment' }, font: PDFFont): { lines: string[]; box: UserRect; isWhole: boolean } {
 	const thread = [item.text, ...(item.replies ?? []).map((r) => `> ${r.text}`)].join('\n')
 	const isWhole = canShow(font, thread)
-	const lines = wrapText(isWhole ? thread : thread.replace(/[^\x20-\x7e\n]/g, '?'), font, commentSize, 170)
+	const lines = wrapText(isWhole ? thread : thread.replace(/[^\x20-\x7e\n]/g, '?'), font, commentSize, 170, true)
 	const { x, y } = item.at
 	return { lines, box: [x + 22, y - 6 - lines.length * commentSize * 1.2, x + 202, y], isWhole }
 }
