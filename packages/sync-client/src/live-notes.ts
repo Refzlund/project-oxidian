@@ -183,6 +183,10 @@ export class NoteDocs {
 	private readonly onlyHere = new Set<string>();
 	/** Of those, the ones the last session left, each with its count then, until a welcome says what the server has. */
 	private readonly unsure = new Map<string, number>();
+	/** Notes that are here as the server gave them when they were started over (`reset`), with nothing written in them on this device since. */
+	private readonly asGiven = new Set<string>();
+	/** Notes being started over right now. What was written in them isn't settled yet, so no mark goes out meanwhile. */
+	private readonly startingOver = new Set<string>();
 	/**
 	 * The highest count this device can have told the server, kept in the store by itself (`keepTold`).
 	 * → KEY: never taken from the count of edits made. With an older copy of the device put back, a few more edits offline than the server
@@ -505,6 +509,7 @@ export class NoteDocs {
 			this.made++;
 			const made = this.made;
 			this.edited.set(fileId, made);
+			this.asGiven.delete(fileId);
 			// → KEY: listed before the document is kept. Ended in between the other way round, the next start found the edit in
 			//   the document and in the file, and on no list: it was taken for sent.
 			this.saveEdited();
@@ -1356,53 +1361,57 @@ export class NoteDocs {
 	}
 
 	/**
-	 * Throws away this device's unsent changes to a note and starts again from the server's copy. `keep` gets this device's text of the note at the moment the server's replaces it (nothing typed meanwhile
-	 * is lost to it).
+	 * @description Throws away this device's unsent changes to a note and starts again from the server's copy.
+	 * → KEY: not before that copy is here whole. Until then the note keeps its changes, listed as unsent, and the next catch-up meets the
+	 *   refusal again. Given up first, they were gone when the line dropped right after it.
+	 * → NOTE: an agent's machine gives them up all the same: it has their text in a file at once (`SyncEngine.refusedNote`).
+	 * → NOTE: typing goes out in bursts, and each one refused asks for this. The first time gives up all of them, and the others find
+	 *   nothing written here since: the note stays as it is, and `keep` gets the text the server gave.
+	 * @param keep - gets this device's text of the note at the moment the server's replaces it (nothing typed meanwhile is lost to it).
+	 *   None: nobody wants it any more, the note was deleted here, and its changes are given up in any case
+	 * @throws when the server's copy can't be had
 	 */
 	async reset(fileId: string, keep?: (text: string) => void): Promise<void> {
-		const keys = (await this.layoutOf(fileId)).keys;
-		// The server's copies are fetched first and swapped in at once, so an open editor never sees a note without
-		// its documents.
-		const fresh = await Promise.all(
-			keys.map(async (key) => {
-				const doc = new Y.Doc();
-				const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc))).catch((e: unknown) => {
-					doc.destroy();
-					throw e;
-				});
-				Y.applyUpdate(doc, fromBase64(state.update), REMOTE);
-				return doc;
-			})
-		).catch(() => null);
-		// What was refused is given up here, so the next start has nothing of it to try and to tell of again.
-		if (this.edited.delete(fileId)) this.saveEdited();
-		this.setTurned(fileId, false);
-		this.setOnlyHere(fileId, false);
-		this.dirty.delete(fileId);
-		this.parked.delete(fileId);
-		this.outgoing.delete(fileId);
-		this.sendTimers.get(fileId)?.();
-		this.sendTimers.delete(fileId);
-		const mine = () => {
-			const docs = keys.map((k) => this.docs.get(k));
-			if (keep && docs.every(Boolean)) keep(joinTexts(docs.map((d) => textOf(d!))));
-		};
-		if (fresh) {
-			mine();
-			keys.forEach((key, i) => {
-				this.docs.get(key)?.destroy();
-				this.adopt(key, fresh[i]);
+		const stays = keep && !this.api.forAgent;
+		if (keep && this.asGiven.has(fileId)) {
+			const text = this.textHere(fileId);
+			if (text !== null) keep(text);
+			if (this.live.get(fileId)?.opened === false) this.sendOpen(fileId);
+			return;
+		}
+		if (stays) {
+			// (Counted anew: a mark may have gone out that covers what was refused, and the next start would take it for sent.)
+			this.edited.set(fileId, ++this.made);
+			this.saveEdited();
+			this.keep('edit-mark', () => this.made);
+			this.setOnlyHere(fileId, true);
+		}
+		this.startingOver.add(fileId);
+		try {
+			// (In the note's turns, as whatever else swaps its documents.)
+			await this.inTurn(fileId, async () => {
+				const { layout, docs } = await this.serversOwn(fileId);
+				// From here on nothing waits, so an open editor never sees a note without its documents.
+				this.giveUp(fileId, keep);
+				this.startFrom(fileId, layout, docs);
 			});
-		} else {
-			// The layout moved on meanwhile (or the server can't be reached): start again from nothing.
-			mine();
-			for (const key of keys) {
+		} catch (e) {
+			if (stays) {
+				this.dirty.add(fileId);
+				this.stalled = true;
+				throw e;
+			}
+			this.giveUp(fileId, keep);
+			for (const key of (await this.layoutOf(fileId)).keys) {
 				this.docs.get(key)?.destroy();
 				this.docs.delete(key);
 				await this.saving;
 				await this.store.delete(`doc:${key}`);
 			}
 			await this.sync(fileId);
+		} finally {
+			this.startingOver.delete(fileId);
+			this.scheduleMark();
 		}
 		// Open in an editor: it binds to the fresh documents, and the note is opened again on them.
 		const live = this.live.get(fileId);
@@ -1411,6 +1420,79 @@ export class NoteDocs {
 			this.sendOpen(fileId);
 			for (const fn of [...live.layoutChanged]) fn();
 		}
+	}
+
+	/**
+	 * @description The server's copy of a note, in documents apart from this device's, with the segments it has by now. One answer that
+	 *   fails is asked for again at once.
+	 * @throws when a request fails twice: nothing changed here then
+	 */
+	private async serversOwn(fileId: string): Promise<{ layout: Layout; docs: Y.Doc[] }> {
+		let layout = await this.layoutOf(fileId);
+		const again = { moved: 3, failed: 1 };
+		for (;;) {
+			const docs = layout.keys.map(() => new Y.Doc());
+			try {
+				await Promise.all(
+					docs.map(async (doc, i) => {
+						const state = await this.api.noteState(layout.keys[i], toBase64(Y.encodeStateVector(doc)));
+						Y.applyUpdate(doc, fromBase64(state.update), REMOTE);
+					})
+				);
+				return { layout, docs };
+			} catch (e) {
+				for (const doc of docs) doc.destroy();
+				const why = e instanceof SyncError && e.code === 'old-epoch' ? 'moved' : 'failed';
+				if (!again[why]--) throw e;
+				if (why === 'moved') layout = await this.api.noteLayout(fileId);
+			}
+		}
+	}
+
+	/** What was written in a note here is given up, its text handed to `keep`: the next start has nothing of it to try and to tell of again. */
+	private giveUp(fileId: string, keep?: (text: string) => void): void {
+		if (this.edited.delete(fileId)) this.saveEdited();
+		this.setTurned(fileId, false);
+		this.setOnlyHere(fileId, false);
+		this.dirty.delete(fileId);
+		this.parked.delete(fileId);
+		this.outgoing.delete(fileId);
+		this.sendTimers.get(fileId)?.();
+		this.sendTimers.delete(fileId);
+		const text = keep ? this.textHere(fileId) : null;
+		if (text !== null) keep!(text);
+	}
+
+	/** A note's text as its documents have it, when all of them are loaded. */
+	private textHere(fileId: string): string | null {
+		const docs = (this.layouts.get(fileId) ?? singleLayout(fileId)).keys.map((key) => this.docs.get(key));
+		return docs.every((doc) => doc !== undefined) ? joinTexts(docs.map((doc) => textOf(doc))) : null;
+	}
+
+	/** Puts `docs`, the server's copy with `layout`'s segments, in the place of this device's documents of a note, all at once. */
+	private startFrom(fileId: string, layout: Layout, docs: Y.Doc[]): void {
+		const old = this.layouts.get(fileId) ?? singleLayout(fileId);
+		for (const key of old.keys) {
+			this.docs.get(key)?.destroy();
+			this.docs.delete(key);
+		}
+		layout.keys.forEach((key, i) => {
+			this.docs.get(key)?.destroy();
+			this.adopt(key, docs[i]);
+		});
+		this.asGiven.add(fileId);
+		if (sameLayout(old, layout)) return;
+
+		this.layouts.set(fileId, layout);
+		// (Through the queue, behind the new segments' documents: refused by the store, it's reported and tried again there.)
+		this.keep(`layout:${fileId}`, () => this.layouts.get(fileId));
+		const removed = old.keys.filter((key) => !layout.keys.includes(key));
+		this.saving = this.saving
+			.then(async () => {
+				for (const key of removed) await this.store.delete(DOC + key);
+			})
+			// RECOVER: a document that no layout names any more is never read.
+			.catch(() => undefined);
 	}
 
 	/**
@@ -1502,6 +1584,7 @@ export class NoteDocs {
 		this.leftBefore.delete(fileId);
 		this.setTurned(fileId, false);
 		this.setOnlyHere(fileId, false);
+		this.asGiven.delete(fileId);
 		if (this.edited.delete(fileId)) this.saveEdited();
 		await this.saving;
 		for (const key of layout.keys) await this.store.delete(`doc:${key}`);
@@ -1537,6 +1620,8 @@ export class NoteDocs {
 					const limited = this.api.forAgent && e instanceof SyncError && e.code === 'rate-limited';
 					if (!limited && !expectedSyncError(e)) console.error(`[Oxidian] Sync: catching up note ${fileId} failed; trying again.`, e);
 					this.stalled = true;
+					// (For the next start, which can't tell by the counts: should the note be closed to this person meanwhile, nobody has these words.)
+					if (this.isOnlyHere(fileId)) this.setOnlyHere(fileId, true);
 					// Out of reach, or past the server's limits: so are the others. (Or its request alone is cut off, every time:
 					// the others go before it in the next round.)
 					if (e instanceof SyncError && (e.code === 'network' || e.code === 'rate-limited')) {
@@ -1582,7 +1667,7 @@ export class NoteDocs {
 		const made = this.made;
 		await this.flush();
 		await this.markingHttp;
-		const left = new Set([...this.dirty, ...this.parked]);
+		const left = new Set([...this.dirty, ...this.parked, ...this.startingOver]);
 		let error: ErrorCode | undefined = this.flushError ?? undefined;
 		for (const fileId of [...this.edited.keys()]) {
 			if (!this.live.get(fileId) || left.has(fileId)) continue;
@@ -1692,7 +1777,7 @@ export class NoteDocs {
 		if (this.stopped) return;
 		// A new file waits for the mark: gathered edits go now rather than at the end of their second.
 		if (this.markWanted && this.made > this.markSent) for (const fileId of [...this.outgoing.keys()]) this.sendNow(fileId);
-		if ((this.made <= this.markSent && !this.markAgain) || this.dirty.size || this.parked.size || this.flushing || this.outgoing.size) return;
+		if ((this.made <= this.markSent && !this.markAgain) || this.dirty.size || this.parked.size || this.startingOver.size || this.flushing || this.outgoing.size) return;
 		if (!this.markWanted && this.clock.now() - this.markAt < this.markEveryMs) {
 			this.scheduleMark();
 			return;

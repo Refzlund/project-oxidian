@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { applyAwarenessUpdate, Awareness } from 'y-protocols/awareness';
 import { joinTexts, textOf, Y } from '@oxidian/notes';
-import { decodeFrame, FRAME, fromBase64, LIMITS, SyncError, toBase64 } from '@oxidian/protocol';
+import { decodeFrame, FRAME, fromBase64, LIMITS, SyncError, toBase64, type ErrorCode } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Connection } from './connection';
 import { EDITED_NOTES, NoteDocs, REMOTE, TOLD_MARK } from './live-notes';
@@ -242,6 +242,20 @@ describe('the count the server was told, kept by itself', () => {
 		online.notes.welcomed(6);
 		await online.notes.flush();
 		expect([online.text('n2'), online.text('n3')]).toEqual(['hers', 'xxxxxxxxx']);
+	});
+
+	test('it is kept when the count goes out over the socket, and when the server says that it has more', async () => {
+		const s = overHttp();
+		await s.notes.load();
+		Object.assign(s.conn, { connected: true, send: () => true });
+		textOf(await s.notes.doc('n1')).insert(0, 'hers');
+		await s.notes.flush();
+		s.runTimers();
+		await s.notes.saved();
+		expect(await s.store.get<number>(TOLD_MARK)).toBe(1);
+		s.notes.welcomed(9);
+		await s.notes.saved();
+		expect(await s.store.get<number>(TOLD_MARK)).toBe(9);
 	});
 
 	test("a store from before it was kept: what was made up to then counts as told, what is made offline from then on doesn't", async () => {
@@ -830,6 +844,270 @@ describe('a mark over HTTP that fails', () => {
 			console.error = error;
 		}
 	});
+});
+
+describe('a note started again from the server (`reset`)', () => {
+	/** `n1` as the server has it, with an edit here that the server refused and that a mark of this device covers all the same. */
+	async function refused(text = 'alpha\nbeta\n') {
+		const s = overHttp();
+		const base = new Y.Doc();
+		textOf(base).insert(0, text);
+		await s.api.noteUpdate('n1', toBase64(Y.encodeStateAsUpdate(base)));
+		await s.notes.sync('n1');
+		textOf(await s.notes.doc('n1')).insert(0, 'hers ');
+		return s;
+	}
+	const unsent = async (s: Awaited<ReturnType<typeof refused>>) => ((await s.store.get<[string, number][]>(EDITED_NOTES)) ?? []).map(([fileId]) => fileId);
+
+	test("its copy can't be had: nothing is given up, and a later start still has it to send, whatever count the server was told", async () => {
+		const s = await refused();
+		const { noteState } = s.api;
+		s.api.noteState = async () => {
+			throw new SyncError('network');
+		};
+		const kept: string[] = [];
+		await expect(s.notes.reset('n1', (text) => kept.push(text))).rejects.toThrow(SyncError);
+		await s.notes.saved();
+		expect(kept).toEqual([]);
+		expect(await s.notes.text('n1')).toBe('hers alpha\nbeta\n');
+		expect(s.notes.pending()).toBe(true);
+		expect(s.notes.isOnlyHere('n1')).toBe(true);
+		expect(await unsent(s)).toEqual(['n1']);
+
+		// (Everything up to the refused edit was counted by the server.)
+		const next = overHttp();
+		for (const [key, value] of s.store.data) next.store.data.set(key, value);
+		await next.notes.load();
+		next.notes.welcomed(1);
+		expect(next.notes.pending()).toBe(true);
+
+		s.api.noteState = noteState;
+		await s.notes.reset('n1', (text) => kept.push(text));
+		await s.notes.saved();
+		expect(kept).toEqual(['hers alpha\nbeta\n']);
+		expect(await s.notes.text('n1')).toBe('alpha\nbeta\n');
+		expect([s.notes.pending(), s.notes.isOnlyHere('n1'), s.notes.isUnanswered('n1')]).toEqual([false, false, false]);
+		expect(await unsent(s)).toEqual([]);
+	});
+
+	test('of a note that the server had no more, and has again: nothing says any longer that words of hers were turned down', async () => {
+		const s = await refused();
+		const { noteUpdate } = s.api;
+		s.api.noteUpdate = async () => {
+			throw new SyncError('not-found', 404);
+		};
+		await s.notes.flush();
+		s.api.noteUpdate = noteUpdate;
+		expect(s.notes.isUnanswered('n1')).toBe(true);
+		await s.notes.reset('n1', () => {});
+		expect(s.notes.isUnanswered('n1')).toBe(false);
+	});
+
+	test('what was gathered to go out over the socket is given up with the rest', async () => {
+		const s = await refused();
+		const note = await s.notes.open('n1');
+		const frames: unknown[] = [];
+		Object.assign(s.conn, { connected: true, send: (data: unknown) => (typeof data !== 'string' && frames.push(data), true) });
+		s.notes.handle({ t: 'opened', file: 'n1', keys: ['n1'], layout: 0, level: 'edit', ...(await s.api.noteState('n1', 'AA==')) } as never);
+		note.text.insert(0, 'one ');
+		await Bun.sleep(1);
+		note.text.insert(0, 'two ');
+		frames.length = 0;
+		await s.notes.reset('n1', () => {});
+		s.runTimers();
+		await Bun.sleep(1);
+		expect([frames, s.notes.pending()]).toEqual([[], false]);
+	});
+
+	test('segments that are never the ones the server has: it is asked a few times, not for ever', async () => {
+		const s = await refused();
+		const asked = failing(s, 'old-epoch');
+		await expect(s.notes.reset('n1', () => {})).rejects.toThrow(SyncError);
+		expect(asked.times).toBe(4);
+	});
+
+	test('its segments are others by now: those are taken, all at once, and what it was before is gone from the store', async () => {
+		const s = await refused();
+		const note = await s.notes.open('n1');
+		const seen: [boolean | undefined, string][] = [];
+		note.onLayout(() => seen.push([note.ready?.(), joinTexts(note.segments())]));
+		const { keys } = s.relayout('n1', 2);
+		const kept: string[] = [];
+		await s.notes.reset('n1', (text) => kept.push(text));
+		expect(kept).toEqual(['hers alpha\nbeta\n']);
+		expect(seen).toEqual([[true, 'alpha\nbeta\n']]);
+		await s.notes.saved();
+		expect([...s.store.data.keys()].filter((key) => key.startsWith('doc:'))).toEqual(keys.map((key) => `doc:${key}`));
+
+		const next = overHttp();
+		for (const [key, value] of s.store.data) next.store.data.set(key, value);
+		await next.notes.load();
+		expect(await next.notes.text('n1')).toBe('alpha\nbeta\n');
+	});
+
+	test('one of its new segments fails: the note stays whole, as it was here', async () => {
+		const s = await refused();
+		const { keys } = s.relayout('n1', 2);
+		const { noteState } = s.api;
+		s.api.noteState = async (key, sv) => {
+			if (key === keys[1]) throw new SyncError('network');
+			return noteState(key, sv);
+		};
+		await expect(s.notes.reset('n1', () => {})).rejects.toThrow(SyncError);
+		expect((await s.notes.layoutOf('n1')).keys).toEqual(['n1']);
+		expect(await s.notes.text('n1')).toBe('hers alpha\nbeta\n');
+		expect(s.notes.pending()).toBe(true);
+	});
+
+	test('new segments are being taken as it begins: nothing of what was given up comes back with them', async () => {
+		const s = await refused();
+		const layout = s.relayout('n1', 2);
+		// (The old segments' copy, against which what is new here is told, is slow to come.)
+		const { noteRetired } = s.api;
+		let answer = () => {};
+		const slow = new Promise<void>((resolve) => (answer = resolve));
+		s.api.noteRetired = async (key, sv) => {
+			await slow;
+			return noteRetired(key, sv);
+		};
+		const taken = s.notes.adoptLayout('n1', layout);
+		await Bun.sleep(1);
+		const kept: string[] = [];
+		const reset = s.notes.reset('n1', (text) => kept.push(text));
+		await Bun.sleep(5);
+		answer();
+		await Promise.all([taken, reset]);
+		expect(kept).toEqual(['hers alpha\nbeta\n']);
+		expect(await s.notes.text('n1')).toBe('alpha\nbeta\n');
+		await s.notes.flush();
+		expect(s.noteText('n1')).toBe('alpha\nbeta\n');
+	});
+
+	test('new segments are announced while its copy is on the way: it ends on them, with nothing of what was given up', async () => {
+		const s = await refused();
+		const { noteState } = s.api;
+		let answer = () => {};
+		const slow = new Promise<void>((resolve) => (answer = resolve));
+		s.api.noteState = async (key, sv) => {
+			const state = await noteState(key, sv);
+			if (key === 'n1') await slow;
+			return state;
+		};
+		const kept: string[] = [];
+		const reset = s.notes.reset('n1', (text) => void kept.push(text));
+		await Bun.sleep(1);
+		const layout = s.relayout('n1', 2);
+		const taken = s.notes.adoptLayout('n1', layout);
+		await Bun.sleep(5);
+		answer();
+		await Promise.all([reset, taken]);
+		expect(kept).toEqual(['hers alpha\nbeta\n']);
+		expect(await s.notes.layoutOf('n1')).toEqual(layout);
+		expect([await s.notes.text('n1'), s.notes.pending()]).toEqual(['alpha\nbeta\n', false]);
+	});
+
+	/** From now on the server's copy fails with `code`, the first `times` it is asked for (default: always). @returns how often it was asked for */
+	function failing(s: Awaited<ReturnType<typeof refused>>, code: ErrorCode, times = Infinity) {
+		const { noteState } = s.api;
+		const asked = { times: 0 };
+		s.api.noteState = async (key, sv) => {
+			if (asked.times++ < times) throw new SyncError(code);
+			return noteState(key, sv);
+		};
+		return asked;
+	}
+
+	test('it is refused twice, and the second time the copy fails: with nothing written since the first, there is nothing of hers to keep', async () => {
+		const s = await refused();
+		await s.notes.reset('n1', () => {});
+		failing(s, 'network');
+		const kept: string[] = [];
+		await s.notes.reset('n1', (text) => kept.push(text)).catch(() => {});
+		await s.notes.saved();
+		expect([s.notes.isOnlyHere('n1'), s.notes.unsentNotes(), await unsent(s), s.notes.pending()]).toEqual([false, [], [], false]);
+		expect(kept.filter((text) => text.includes('hers'))).toEqual([]);
+
+		// What she writes from then on is hers again.
+		textOf(await s.notes.doc('n1')).insert(0, 'more ');
+		await expect(s.notes.reset('n1', (text) => kept.push(text))).rejects.toThrow(SyncError);
+		expect([s.notes.isOnlyHere('n1'), s.notes.unsentNotes()]).toEqual([true, ['n1']]);
+		expect(await s.notes.text('n1')).toBe('more alpha\nbeta\n');
+	});
+
+	test('the opening after it is refused too, with nothing written here: the note is opened again all the same', async () => {
+		const s = await refused();
+		await s.notes.open('n1');
+		await s.notes.reset('n1', () => {});
+		s.sent.length = 0;
+		await s.notes.reset('n1', () => {});
+		expect(s.sent.map((said) => JSON.parse(said).t)).toEqual(['open']);
+	});
+
+	test('one answer that fails is asked for again at once; when that fails too, the note waits for the next pass', async () => {
+		const once = await refused();
+		failing(once, 'server-error', 1);
+		const kept: string[] = [];
+		await once.notes.reset('n1', (text) => kept.push(text));
+		expect(kept).toEqual(['hers alpha\nbeta\n']);
+		expect(once.notes.pending()).toBe(false);
+
+		const s = await refused();
+		const asked = failing(s, 'server-error');
+		await expect(s.notes.reset('n1', () => {})).rejects.toThrow(SyncError);
+		expect([asked.times, s.notes.pending(), s.notes.stalled]).toEqual([2, true, true]);
+	});
+
+	test('while that copy is on its way, this device says nothing of what it has sent; ended then, the next start still has it to send', async () => {
+		const s = await refused();
+		const { noteState } = s.api;
+		s.api.noteUpdate = async () => {
+			throw new SyncError('forbidden', 403);
+		};
+		await s.notes.flush();
+		let answer = () => {};
+		s.api.noteState = async (key, sv) => {
+			await new Promise<void>((resolve) => (answer = resolve));
+			return noteState(key, sv);
+		};
+		const kept: string[] = [];
+		const reset = s.notes.reset('n1', (text) => kept.push(text));
+		s.notes.markAfterCommit();
+		expect((await s.notes.confirm()).left).toEqual(['n1']);
+		for (let i = 0; i < 3; i++) {
+			s.runTimers();
+			await s.notes.saved();
+		}
+		expect(s.marks).toEqual([]);
+
+		// (Everything up to the refused edit was counted by the server before.)
+		const next = overHttp();
+		for (const [key, value] of s.store.data) next.store.data.set(key, value);
+		await next.notes.load();
+		next.notes.welcomed(1);
+		expect(next.notes.pending()).toBe(true);
+
+		await Bun.sleep(1);
+		answer();
+		await reset;
+		s.runTimers();
+		await s.notes.saved();
+		expect(kept).toEqual(['hers alpha\nbeta\n']);
+		expect(s.marks).toHaveLength(1);
+	});
+
+	for (const [what, forAgent] of [["on an agent's machine", true], ['deleted here, its text wanted by nobody', false]] as const)
+		test(`${what}: it is given up without that copy too`, async () => {
+			const s = await refused();
+			Object.assign(s.api, { forAgent });
+			s.api.noteState = async () => {
+				throw new SyncError('network');
+			};
+			const kept: string[] = [];
+			await expect(s.notes.reset('n1', forAgent ? (text) => kept.push(text) : undefined)).rejects.toThrow(SyncError);
+			expect(kept).toEqual(forAgent ? ['hers alpha\nbeta\n'] : []);
+			expect(s.notes.pending()).toBe(false);
+			expect(await s.notes.hasState('n1')).toBe(false);
+		});
 });
 
 describe("an opening's callbacks", () => {
