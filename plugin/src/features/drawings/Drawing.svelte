@@ -69,7 +69,7 @@
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
-	import { letGo, takeRemote } from './remote-rebase'
+	import { letGo, sameOnceSaved, takeRemote } from './remote-rebase'
 	import { worldSpace } from './presence'
 	import { DrawingPresence } from './drawing-presence'
 	import { elementsDraft, heldDraft, moveDraft, withPreviews, type HeldDraft, type Preview } from './live-drafts'
@@ -763,6 +763,12 @@
 		elements = after
 		save()
 		rememberTouchedLine(before, elements)
+	}
+
+	/** A gesture's change as one undo step, saved. One that ended where it began changed nothing: no step, so redo stays, and nothing to save. */
+	function commitGesture(next: DrawingElement[], before: DrawingElement[]) {
+		if (sameOnceSaved(next, before)) elements = before
+		else commit(next, before)
 	}
 
 	// Turned read-only (bound live, or the link's access changed): whatever was in hand is put down, unsaved,
@@ -2426,7 +2432,7 @@
 				const drop = mindDrop
 				mindDrop = null
 				mindHeld = new Set()
-				if (g.moved) commit(dropIdeas(elements, g.ids, drop, toWorld(e.clientX, e.clientY)), g.before)
+				if (g.moved) commitGesture(dropIdeas(elements, g.ids, drop, toWorld(e.clientX, e.clientY)), g.before)
 				else if (g.shift) selected = g.shift.clicked
 				// Alt-click: the next of what's stacked under the pointer, below what's selected there (`stackAt`).
 				else if (g.cycle) {
@@ -2499,7 +2505,7 @@
 			case 'crop':
 			case 'rotate':
 				turning = null
-				if (elements !== g.before) commit(elements, g.before)
+				commitGesture(elements, g.before)
 				return
 			case 'stroke': {
 				stopHold()

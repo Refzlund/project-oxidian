@@ -723,6 +723,29 @@ describe('what somebody else changes while it is in hand here', () => {
 		done()
 	})
 
+	test.each([['a drag', null, 150, 130], ['a resize', 'se', 200, 160], ['a turn', 'rotate-ne', 205, 95]] as const)('%s there and back saves nothing, takes no undo step and leaves redo', async (_, handle, x, y) => {
+		const { session, target, press, saved, get, undo, done } = await shared([box('a', 100), box('b', 400)])
+		await drag({ session, press }, [450, 130], [450, 330])
+		await undo()
+		expect(saved).toHaveLength(2)
+		session.select!(['a'])
+		await settle()
+		const on = handle ? target.querySelector(`[data-handle="${handle}"]`)! : undefined
+		expect(on).not.toBeNull()
+		press('pointerdown', x, y, on)
+		press('pointermove', x + 40, y + 40, on)
+		await settle()
+		press('pointermove', x, y, on)
+		press('pointerup', x, y, on)
+		await settle()
+		expect(saved).toHaveLength(2)
+		expect(get('a')).toEqual(box('a', 100))
+		session.handleShortcut!('z', true)
+		await settle()
+		expect(get('b')!.y).toBe(300)
+		done()
+	})
+
 	test('a line on the shape dragged here stays deleted, let go without another move', async () => {
 		const editor = await shared([box('a', 100), { ...line('l', 130), x: 200, start: { id: 'a' } } as DrawingElement])
 		const { deletes, ids, get, undo, done } = editor
