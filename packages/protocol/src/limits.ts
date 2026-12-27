@@ -52,8 +52,6 @@ export const LIMITS = {
 	commitBatch: 200,
 	/** Files a new one says it may be (`CommitOp.mayBe`), and files from elsewhere in a moved folder (`joined`). Of more, it says so. */
 	mayBeMost: 50,
-	/** Texts one op says its device sent before with no answer (`CommitOp.unanswered`). */
-	unanswered: 16,
 	/** Files asked about in one `files/closed`, or told of in one `files/replaced`. */
 	closedMost: 1000,
 	/** Most log entries one changes request returns. */

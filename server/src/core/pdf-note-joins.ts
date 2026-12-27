@@ -71,16 +71,17 @@ export class PdfNotes {
 		const first = this.firstOf(reader, place);
 		if (first) {
 			if (!mayStandIn([sent, there], first)) return { atOnce };
-			const had = op.path === place.path ? this.had(first.file_id, device, op.unanswered) : undefined;
-			const joined = had ? null : joinPdfNotes(live.textOf(first.file_id), text, this.deleted(first.file_id));
-			if (!had && (!joined || joined.hides)) return { atOnce };
+			// (Not when the first is elsewhere: this one goes from where its device has it, so what is new in it has to go in now.)
+			const had = op.unanswered && op.path === place.path ? this.had(first.file_id, device) : undefined;
+			if (had) return { joins: { first, join: () => undefined, had }, atOnce };
+			const joined = joinPdfNotes(live.textOf(first.file_id), text, this.deleted(first.file_id));
+			if (!joined || joined.hides) return { atOnce };
 			const join = () => {
 				if (this.sharing.opensSoon(reader.person, first)) this.sharing.openNow(first);
-				if (!joined) return;
 				live.join(first, joined, text);
 				this.sent(first.file_id, device, text);
 			};
-			return { joins: { first, join, had }, atOnce };
+			return { joins: { first, join }, atOnce };
 		}
 		// The PDF moved while its first note was on its way: that goes beside it.
 		const follows = place.path !== op.path && !parseConflictName(op.path) && !this.files.seenAt(reader, place.path) && mayStandIn([sent], there);
@@ -132,11 +133,9 @@ export class PdfNotes {
 		if (device) this.sql.run('INSERT OR REPLACE INTO pdf_sent (file_id, device, hash) VALUES (?, ?, ?)', fileId, device, textHash(text));
 	}
 
-	/** Which of the texts a device sent before with no answer the note got from it: the device knows best what it changed since. */
-	private had(fileId: string, device: string | null, unanswered: readonly string[] = []): string | undefined {
-		if (!device || !unanswered.length) return undefined;
-		const [row] = this.sql.all<{ hash: string }>('SELECT hash FROM pdf_sent WHERE file_id = ? AND device = ?', fileId, device);
-		return row && unanswered.includes(row.hash) ? row.hash : undefined;
+	/** The text the note got from a device last, if any: the device knows best what it changed since. */
+	private had(fileId: string, device: string | null): string | undefined {
+		return this.sql.all<{ hash: string }>('SELECT hash FROM pdf_sent WHERE file_id = ? AND device = ?', fileId, device)[0]?.hash;
 	}
 
 	/**

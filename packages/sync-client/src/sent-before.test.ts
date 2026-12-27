@@ -1,5 +1,4 @@
 import { beforeEach, expect, test } from 'bun:test';
-import { LIMITS } from '@oxidian/protocol';
 import { textHash, type Ctx } from './context';
 import { isHere, sending, sentText, unanswered } from './sent-before';
 
@@ -9,24 +8,35 @@ let kept: Map<string, unknown>;
 const deviceOf = (forAgent = false) => ({ api: { forAgent }, store: { get: async (key: string) => kept.get(key), set: async (key: string, value: unknown) => void kept.set(key, value), delete: async (key: string) => void kept.delete(key) } }) as unknown as Ctx;
 beforeEach(() => void (kept = new Map()));
 
-test('what an annotations note was sent with is named by its hash, until an answer comes', async () => {
+const known = async (text: string) => (await sentText(deviceOf(), note, await textHash(text))) === text;
+
+test('what an annotations note was sent with is known by its hash, until the note is here', async () => {
 	const ctx = deviceOf();
 	expect(await unanswered(ctx, note)).toEqual({});
-	for (const text of ['one', 'two', 'one']) await sending(ctx, note, text);
-	expect(await unanswered(ctx, note)).toEqual({ unanswered: [await textHash('two'), await textHash('one')] });
-	expect(await sentText(ctx, note, await textHash('two'))).toBe('two');
-	expect(await sentText(ctx, note, await textHash('three'))).toBeNull();
+	expect(await known('one')).toBe(false);
+	const texts = ['one', 'two, longer', 'two 🖊️, longer', 'two 🖋️, longer', '', 'one', 'one'];
+	for (const text of texts) await sending(ctx, note, text);
+	expect(await unanswered(ctx, note)).toEqual({ unanswered: true });
+	for (const text of texts) expect(await known(text)).toBe(true);
+	expect(await known('three')).toBe(false);
 	await isHere(ctx, note);
 	expect(await unanswered(ctx, note)).toEqual({});
 	expect(kept.size).toBe(0);
 });
 
-test('the latest ones, no more than an op may name', async () => {
+test('every one of them, however often it was sent, in little more than the last one takes', async () => {
 	const ctx = deviceOf();
-	for (let n = 0; n < LIMITS.unanswered + 3; n++) await sending(ctx, note, `text ${n}`);
-	const named = (await unanswered(ctx, note)).unanswered!;
-	expect(named).toHaveLength(LIMITS.unanswered);
-	expect(named.at(-1)).toBe(await textHash(`text ${LIMITS.unanswered + 2}`));
+	const noteOf = (marks: number) => `begins\n${'a mark as long as they are\n'.repeat(marks)}ends`;
+	for (let marks = 0; marks < 500; marks++) await sending(ctx, note, noteOf(marks));
+	for (const marks of [0, 1, 250, 498, 499]) expect(await known(noteOf(marks))).toBe(true);
+	expect(JSON.stringify([...kept.values()]).length).toBeLessThan(3 * noteOf(499).length);
+});
+
+test('of texts that are too much to keep, the oldest go', async () => {
+	const ctx = deviceOf();
+	const large = ['a', 'b', 'c', 'd'].map((letter) => letter.repeat(2_500_000));
+	for (const text of large) await sending(ctx, note, text);
+	expect(await Promise.all(large.map(known))).toEqual([false, true, true, true]);
 });
 
 test('nothing is kept of any other note, nor on an agent’s machine', async () => {

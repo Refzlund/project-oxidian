@@ -188,6 +188,9 @@ test('another PDF put where one was moved away, and marked, with no connection: 
 describe('the answer to her first save got lost', () => {
 	const typed = (id: string, text: string) => JSON.stringify({ id, type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text })
 
+	/** Commits that found no connection. */
+	let tried = 0
+
 	/**
 	 * Her first save arrives, its answer doesn't, and nothing goes through until `meanwhile` is over.
 	 * @param meanwhile - what she does by then: her note as it is after that, or more than one save
@@ -199,7 +202,10 @@ describe('the answer to her first save got lost', () => {
 		let down = false
 		await start({
 			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-				if (down) throw new TypeError('network')
+				if (down) {
+					if (String(input).endsWith('/commit')) tried++
+					throw new TypeError('network')
+				}
 				const response = await fetch(input as string, init)
 				if (!lose || !String(input).endsWith('/commit')) return response
 				// (Read whole first: the connection goes only then.)
@@ -257,6 +263,31 @@ describe('the answer to her first save got lost', () => {
 		const text = await lostAnswer(noteWith(typed('b1', 'H'), stroke('b2')), noteWith(typed('b1', 'Hello, this is what I meant')), null)
 		expect(oneAndQuiet()).toEqual({ [note]: ['b1'] })
 		expect(text).toContain(typed('b1', 'Hello, this is what I meant'))
+	})
+
+	test('however often she saves until the connection is back', async () => {
+		await lostAnswer(noteWith(stroke('b1'), stroke('b2')), async () => {
+			for (let n = 1; n <= 20; n++) {
+				basia.fs.put(note, noteWith(stroke('b1'), ...Array.from({ length: n }, (_, i) => stroke(`c${i}`))))
+				const before = tried
+				basia.engine.fileChanged(note)
+				await until(() => tried > before)
+			}
+		})
+		expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1', ...Array.from({ length: 20 }, (_, i) => `c${i}`)].sort() })
+		expect(await basia.store.keys('sent:')).toEqual([])
+	})
+
+	test('with that save forgotten here, nothing is lost, and she is told of the two', async () => {
+		await lostAnswer(noteWith(typed('b1', 'H'), stroke('b2')), async () => {
+			const now = noteWith(typed('b1', 'Hello, this is what I meant'), stroke('b3'))
+			await basia.store.set(`sent:${note}`, { text: now, before: [] })
+			basia.fs.put(note, now)
+		})
+		expect(basia.events.filter(({ type }) => type === 'conflict')).toHaveLength(1)
+		const notes = [...arthur.fs.files.keys()].filter((path) => path.includes('.annotations'))
+		expect(new Set(notes.flatMap((path) => [...idsIn(arthur.fs.text(path)!)]))).toEqual(new Set(['a1', 'b1', 'b2', 'b3']))
+		expect(notes.some((path) => arthur.fs.text(path)!.includes(typed('b1', 'Hello, this is what I meant')))).toBe(true)
 	})
 
 	test('she deletes her whole note and begins anew', async () => {

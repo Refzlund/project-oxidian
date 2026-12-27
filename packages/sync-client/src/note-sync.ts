@@ -368,6 +368,8 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 		// Another device made a note at this path first. Same text: it's the same note. Otherwise ours is a copy.
 		await ctx.notes.sync(result.current.fileId);
 		if (result.joined && had !== null) return joinedWith(ctx, path, had, result.current);
+		// (`had` null: the vault has a text of this note that isn't known here any more. What was deleted since can't be told then, so it's a
+		// copy like any other: nothing is lost, and it's said.)
 		const theirText = await ctx.notes.text(result.current.fileId);
 		if (theirText !== text) {
 			const copy = await conflictPath(ctx, path);

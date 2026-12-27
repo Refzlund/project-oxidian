@@ -41,11 +41,13 @@ const noteWith = (...lines: string[]) =>
 const notesOf = (d: TestDevice) =>
 	Object.fromEntries([...d.fs.files.keys()].filter((path) => path.includes('.annotations')).map((path) => [path, [...idsIn(d.fs.text(path)!)].sort()]));
 
-/** What a device answers to a new note it sends, without an engine in between. */
-async function sent(d: TestDevice, path: string, text: string, ...unanswered: string[]): Promise<CommitResult> {
-	const [result] = await d.engine.api.commit([{ op: 'note', path, update: toBase64(freshDocument(text)), mtime: 1, ...(unanswered.length ? { unanswered: unanswered.map(textHash) } : {}) }]);
+/** What a device is answered to a new note it sends, without an engine in between. */
+async function sent(d: TestDevice, path: string, text: string, more: { unanswered?: boolean } = {}): Promise<CommitResult> {
+	const [result] = await d.engine.api.commit([{ op: 'note', path, update: toBase64(freshDocument(text)), mtime: 1, ...more }]);
 	return result;
 }
+/** Of a note that was sent before with no answer. */
+const again = { unanswered: true };
 
 /** The first note, made and with everybody. */
 async function withNote(...ids: string[]): Promise<void> {
@@ -152,25 +154,25 @@ describe('the answer to a second note', () => {
 		expect(world.server.core(world.vault)['sql'].all("SELECT id FROM pdf_deleted WHERE id != ''")).toEqual([]);
 	});
 
-	test('says which of the texts sent before with no answer it had, and nothing more is done', async () => {
+	test('after one that got lost says which text it had, and nothing more is done', async () => {
 		await withNote('a1');
 		const first = noteWith(stroke('b1'), stroke('b2'));
 		await sent(basia, note, first);
 		await world.settle();
 		const text = arthur.fs.text(note);
 		const now = noteWith(stroke('b1', { x: 9 }), stroke('b3'));
-		expect(await sent(basia, note, now, noteWith(stroke('b0')), first)).toMatchObject({ code: 'path-taken', joined: true, had: textHash(first) });
+		for (let n = 0; n < 2; n++) expect(await sent(basia, note, now, again)).toMatchObject({ code: 'path-taken', joined: true, had: textHash(first) });
 		await world.settle();
 		expect(arthur.fs.text(note)).toBe(text);
 	});
 
-	test('of one it made, too; and not of a text that another device sent, or that never came', async () => {
+	test('of one it made, too; and not of a text that another device sent, nor to who got an answer', async () => {
 		const first = noteWith(stroke('a1'), stroke('a2'));
 		await sent(arthur, note, first);
 		await world.settle();
 		const now = noteWith(stroke('a1'), stroke('a3'));
-		expect(await sent(arthur, note, now, first)).toMatchObject({ joined: true, had: textHash(first) });
-		for (const result of [await sent(basia, note, now, first), await sent(arthur, note, now, noteWith(stroke('a0')))]) {
+		expect(await sent(arthur, note, now, again)).toMatchObject({ joined: true, had: textHash(first) });
+		for (const result of [await sent(basia, note, now, again), await sent(arthur, note, now)]) {
 			expect(result).toMatchObject({ joined: true });
 			expect('had' in result).toBe(false);
 		}
@@ -231,6 +233,20 @@ describe('a PDF that moved or went', () => {
 		await online(carl);
 		await world.settle();
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['a1', 'b1'] });
+	});
+
+	test('while a second one’s answer got lost: what was drawn since goes in there too', async () => {
+		await withNote('a1');
+		expect(await sent(basia, note, madeFor(5, stroke('b1')))).toMatchObject({ joined: true });
+		for (const path of [pdf, note]) {
+			const to = path.replace('Papers/', 'Read/');
+			await arthur.fs.rename(path, to);
+			arthur.engine.fileRenamed(path, to);
+		}
+		await arthur.engine.syncNow();
+		await sent(basia, note, madeFor(5, stroke('b1'), stroke('b2')), again);
+		await world.settle();
+		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['a1', 'b1', 'b2'] });
 	});
 
 	test('without its first note, whose place is taken: the second one goes in once, and for good', async () => {

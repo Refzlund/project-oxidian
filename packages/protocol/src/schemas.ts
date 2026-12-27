@@ -148,7 +148,7 @@ export const CommitOpSchema = v.variant('op', [
 		mtime: count,
 		segments: v.optional(v.pipe(v.array(b64), v.minLength(2), v.maxLength(200))),
 		madeEmpty: v.optional(v.boolean()),
-		unanswered: v.optional(v.pipe(v.array(hash), v.maxLength(LIMITS.unanswered))),
+		unanswered: v.optional(v.boolean()),
 		...word
 	}),
 	v.object({ op: v.literal('delete'), fileId: id, base: count }),
