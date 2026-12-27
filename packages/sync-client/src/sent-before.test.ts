@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
 import { textHash, type Ctx } from './context';
-import { answered, sending, sentText, unanswered } from './sent-before';
+import { isHere, sending, sentText, unanswered } from './sent-before';
 
 const note = 'Papers/Paper.pdf.annotations.md';
 
@@ -16,7 +16,7 @@ test('what an annotations note was sent with is named by its hash, until an answ
 	expect(await unanswered(ctx, note)).toEqual({ unanswered: [await textHash('two'), await textHash('one')] });
 	expect(await sentText(ctx, note, await textHash('two'))).toBe('two');
 	expect(await sentText(ctx, note, await textHash('three'))).toBeNull();
-	await answered(ctx, note);
+	await isHere(ctx, note);
 	expect(await unanswered(ctx, note)).toEqual({});
 	expect(kept.size).toBe(0);
 });

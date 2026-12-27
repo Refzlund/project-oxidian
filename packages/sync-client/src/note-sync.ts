@@ -7,7 +7,7 @@ import { mayComeBack, noteDeletedThere } from './deleted-there';
 import type { Older } from './just-written';
 import type { Stat } from './ports';
 import { putOver } from './put-over';
-import { answered, sending, sentText, unanswered } from './sent-before';
+import { isHere, sending, sentText, unanswered } from './sent-before';
 import { replaceNote } from './swap';
 import { GIVES_WAY, unchanged, type TreeRecord } from './tree';
 
@@ -37,8 +37,9 @@ async function agree(ctx: Ctx, path: string, fileId: string, version: number, te
 	await ctx.notes.saved(fileId);
 	await ctx.store.set(`text:${fileId}`, text);
 	ctx.savedOpen.delete(fileId);
-	if (!ctx.tree.get(path)) await answered(ctx, path);
+	const isNew = !ctx.tree.get(path);
 	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? (onDisk ? 0 : -1) });
+	if (isNew) await isHere(ctx, path);
 	if (ctx.gone) await ctx.gone.came(path);
 }
 
@@ -101,7 +102,6 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	const stat = await ctx.fs.stat(path);
 	if (stat) return readIn(ctx, path, stat, byContent);
 	ctx.asPut.forget(path);
-	await answered(ctx, path);
 	const rec = ctx.tree.get(path);
 	// Moved in the vault, with the move still queued behind this: a delete now would make the move a new note,
 	// without the note's id and history, nor any edit from elsewhere since. The move decides.
@@ -333,7 +333,6 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result: CommitResult): Promise<void> {
 	const { docs, text } = made;
 	const had = !result.ok && result.had ? await sentText(ctx, path, result.had) : text;
-	await answered(ctx, path);
 	if (result.ok) {
 		ctx.asPut.forget(path);
 		ctx.madeEmpty.forget(path);
@@ -410,7 +409,6 @@ async function sendSecond(ctx: Ctx, path: string, stat: Stat, text: string): Pro
 	await sending(ctx, path, made.text);
 	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
 	if (!result.ok && !result.joined) {
-		await answered(ctx, path);
 		made.docs.forEach((d) => d.destroy());
 		return false;
 	}

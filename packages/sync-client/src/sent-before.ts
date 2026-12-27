@@ -8,7 +8,7 @@ import { textHash, type Ctx } from './context';
 	──────────────────────────────
 	A new annotations note may have reached the vault though its answer got lost, and somebody goes on marking the PDF meanwhile. Sent
 	again as it is by then, it would be a second note for the server, with other versions of the first one's marks, and without
-	those deleted since. So its texts are kept until an answer comes. The next commit names them, and where the server says which one it has
+	those deleted since. So its texts are kept until the note is here. The next commit names them, and where the server says which one it has
 	(`CommitResult.had`), what came since goes in as an edit of that.
 
 	→ KEY: named by their hash alone, never sent once more: what goes up is always the note as it is now.
@@ -46,7 +46,11 @@ export async function sentText(ctx: Ctx, path: string, hash: string): Promise<st
 	return null;
 }
 
-/** The server answered a new note's commit, or it's here as the vault's, or its file is gone: there is nothing to wait for. */
-export async function answered(ctx: Ctx, path: string): Promise<void> {
+/**
+ * The note is here, and has a record: what was sent of it isn't needed any more.
+ * → KEY: not before. An answer alone isn't enough: the connection may go before the note itself comes, and the next try starts from here again.
+ *   Nor is a refusal, which says nothing of what was sent earlier, nor that its file is gone: a new one is what is left of it.
+ */
+export async function isHere(ctx: Ctx, path: string): Promise<void> {
 	if (isKept(ctx, path)) await ctx.store.delete(keyOf(path));
 }

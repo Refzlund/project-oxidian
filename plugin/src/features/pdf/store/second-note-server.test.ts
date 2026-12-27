@@ -189,10 +189,12 @@ describe('the answer to her first save got lost', () => {
 	const typed = (id: string, text: string) => JSON.stringify({ id, type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text })
 
 	/**
-	 * Her first save arrives, its answer doesn't, and nothing goes through until the note is `then`.
+	 * Her first save arrives, its answer doesn't, and nothing goes through until `meanwhile` is over.
+	 * @param meanwhile - what she does by then: her note as it is after that, or more than one save
 	 * @param arthurs - what he drew before that; null when he has no note
+	 * @param answered - the answer does arrive, and the connection goes right after it
 	 */
-	async function lostAnswer(first: string, then: string, arthurs: string | null = noteWith(stroke('a1'))) {
+	async function lostAnswer(first: string, meanwhile: string | (() => Promise<unknown>), arthurs: string | null = noteWith(stroke('a1')), answered = false) {
 		let lose = false
 		let down = false
 		await start({
@@ -200,7 +202,10 @@ describe('the answer to her first save got lost', () => {
 				if (down) throw new TypeError('network')
 				const response = await fetch(input as string, init)
 				if (!lose || !String(input).endsWith('/commit')) return response
+				// (Read whole first: the connection goes only then.)
+				const answer = new Response(await response.text(), response)
 				down = true
+				if (answered) return answer
 				throw new TypeError('network')
 			}) as typeof fetch
 		})
@@ -212,7 +217,8 @@ describe('the answer to her first save got lost', () => {
 		void online(basia)
 		await until(() => down)
 		await world.settle()
-		basia.fs.put(note, then)
+		if (typeof meanwhile === 'string') basia.fs.put(note, meanwhile)
+		else await meanwhile()
 		lose = down = false
 		await world.settle(8)
 		return arthur.fs.text(note)!
@@ -251,5 +257,23 @@ describe('the answer to her first save got lost', () => {
 		const text = await lostAnswer(noteWith(typed('b1', 'H'), stroke('b2')), noteWith(typed('b1', 'Hello, this is what I meant')), null)
 		expect(oneAndQuiet()).toEqual({ [note]: ['b1'] })
 		expect(text).toContain(typed('b1', 'Hello, this is what I meant'))
+	})
+
+	test('she deletes her whole note and begins anew', async () => {
+		await lostAnswer(noteWith(stroke('b1')), async () => {
+			await basia.fs.remove(note, true)
+			basia.engine.fileDeleted(note)
+			await basia.engine.syncNow().catch(() => {})
+			basia.fs.put(note, noteWith(stroke('b2')))
+		})
+		expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b2'] })
+	})
+
+	test('it got there, and the connection went before the note itself came: the same', async () => {
+		const text = await lostAnswer(noteWith(typed('b1', 'H'), stroke('b2')), noteWith(typed('b1', 'Hello, this is what I meant')), undefined, true)
+		expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1'] })
+		expect(text).toContain(typed('b1', 'Hello, this is what I meant'))
+		expect(text).not.toContain(typed('b1', 'H'))
+		expect(await basia.store.keys('sent:')).toEqual([])
 	})
 })
