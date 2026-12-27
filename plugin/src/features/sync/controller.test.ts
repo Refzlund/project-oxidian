@@ -1,10 +1,23 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, mock, test } from 'bun:test'
 import { FOLDER_ID_FILE, folderIdIn, JOINED_CODE_HASH, localStoreName, MARKS_ITS_UPDATES, MemoryStore, STORE_FOLDER, SyncEngine, wasGiven, type DeviceInfo, type LocalStore, type SyncProgress } from '@oxidian/sync-client'
 import { JOIN_FILE, PAIRED_FILE, seedCodeHash } from '@oxidian/protocol'
 import { loadDevice, type DeviceState } from './device-store'
 import { inviteLink } from './invite'
 import { MarkdownView } from 'obsidian'
 import { EditorState } from '@codemirror/state'
+import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
+
+/** What was said to the person, and for how long (0: until it's clicked away; undefined: Obsidian's own few seconds). */
+const notices: [text: string, ms: number | undefined][] = []
+mock.module('obsidian', () => ({
+	...obsidianStandIns,
+	Notice: class {
+		constructor(text: string, ms?: number) {
+			notices.push([text, ms])
+		}
+		hide() {}
+	}
+}))
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
 // would get the real Sharing modal (see testing/no-sharing-view.ts).
@@ -83,6 +96,19 @@ function withEnv(env: ReturnType<typeof obsidian>, stores: (name: string) => Loc
 		remove: async (name) => void removed.push(name)
 	})
 	return { sync, env, opened, removed }
+}
+
+/** Runs something with a `window`, whose timers the notices of what wasn't taken wait by. */
+async function withWindow(run: () => Promise<void>): Promise<void> {
+	const world = globalThis as { window?: unknown }
+	const had = world.window
+	world.window = globalThis
+	try {
+		await run()
+	} finally {
+		if (had === undefined) delete world.window
+		else world.window = had
+	}
 }
 
 const quietly = async (run: () => Promise<unknown>) => {
@@ -438,6 +464,52 @@ describe('the first start of a pairing the setup program made', () => {
 		expect(refreshed).toBe(2)
 		await sync.stop()
 	})
+
+	test('a change that wasn’t taken: the notice stays, names what this device knows, and the ones for a file that goes are as they were', () =>
+		withWindow(async () => {
+			const { sync } = await started()
+			const engine = sync.engine!
+			engine.mayOnlyRead = (path) => path === 'read.md'
+			notices.length = 0
+			engine.events.emit('unsaved', { path: 'read.md', copy: '.oxidian/unsaved/read.md' })
+			engine.events.emit('refused', { path: 'gone.md', code: 'forbidden' })
+			engine.events.emit('unsaved', { path: 'closed.md', copy: '.oxidian/unsaved/closed.md' })
+			engine.events.emit('file-removed', { path: 'closed.md', reason: 'hidden' })
+			engine.events.emit('file-removed', { path: 'b.md', reason: 'hidden' })
+			engine.events.emit('file-removed', { path: 'c.md', reason: 'deleted' })
+			expect(notices.splice(0)).toEqual([
+				['b.md is no longer shared with you.', undefined],
+				['c.md was deleted.', undefined]
+			])
+			;(Reflect.get(sync, 'notTaken') as { end(): void }).end()
+			expect(notices).toEqual([
+				['Sync: you may only read read.md, so it stays as it is for everyone else. If you need to change it, ask its owner. Your version is kept in .oxidian/unsaved/read.md.', 0],
+				['Sync: you may only read gone.md, so it stays as it is for everyone else. If you need to change it, ask its owner.', undefined],
+				['Sync: you no longer have access to closed.md. You had made changes there that weren’t sent yet. Your version is kept in .oxidian/unsaved/closed.md.', 0]
+			])
+			await sync.stop()
+		}))
+
+	test('what is refused while sync stops is told too, for a minute, as Oxidian may be gone by then', () =>
+		withWindow(async () => {
+			const { sync } = await started()
+			const engine = sync.engine!
+			const stop = engine.stop.bind(engine)
+			engine.stop = async () => {
+				await stop()
+				engine.events.emit('refused', { path: 'late.md', code: 'forbidden', copy: '.oxidian/unsaved/late.md' })
+			}
+			notices.length = 0
+			engine.events.emit('refused', { path: 'before.md', code: 'forbidden', copy: '.oxidian/unsaved/before.md' })
+			const stopped = sync.stop()
+			// (At once, as a window that closes waits for nothing.)
+			expect(notices.map(([text, ms]) => [text.includes('before.md'), ms])).toEqual([[true, 60_000]])
+			await stopped
+			expect(notices.map(([text, ms]) => [text.includes('late.md'), ms]).slice(1)).toEqual([[true, 60_000]])
+			engine.events.emit('file-removed', { path: 'after.md', reason: 'hidden' })
+			expect(notices).toHaveLength(2)
+		}))
+
 })
 
 describe('the status bar during a long sync', () => {

@@ -244,9 +244,9 @@ test('the folder of the repository renamed on its device, told of file by file o
 
 /**
  * Ada's files, her folder a repository at Basia's, who changed two of them there, and Carl beside them. `net`: Basia's network;
- * `again` starts her device anew, on its own disk.
+ * `again` starts her device anew, on its own disk. `reasons`: why her files were kept aside, as she is told.
  */
-async function shared(): Promise<{ ada: TestDevice; basia: TestDevice; carl: TestDevice; net: { down: boolean }; again: () => Promise<TestDevice> }> {
+async function shared(): Promise<{ ada: TestDevice; basia: TestDevice; carl: TestDevice; net: { down: boolean }; again: () => Promise<TestDevice>; reasons: object[] }> {
 	world = new World();
 	const ada = await world.setup('Ada');
 	await online(ada);
@@ -260,19 +260,25 @@ async function shared(): Promise<{ ada: TestDevice; basia: TestDevice; carl: Tes
 	const keys = keysFrom(await generateKeys());
 	const info = await claimInvite(fetch, world.server.url, world.vault, { code: await ada.engine.api.invite('person'), personName: 'Basia', deviceName: 'b' }, keys);
 	const hers = { fs: new MemoryFs(), store: new MemoryStore(), fetch: request };
+	const reasons: object[] = [];
+	const join = async () => {
+		const device = await world.joined('Basia', info, keys, hers);
+		device.engine.on('unsaved', ({ path: _, copy: _copy, ...reason }) => reasons.push(reason));
+		return device;
+	};
 	const again = async () => {
-		const started = await world.joined('Basia', info, keys, hers);
+		const started = await join();
 		await online(started);
 		return started;
 	};
-	const basia = await world.joined('Basia', info, keys, hers);
+	const basia = await join();
 	const carl = await world.join(await ada.engine.api.invite('person'), 'Carl', 'c', 'Carl');
 	for (const d of [basia, carl]) await online(d);
 	await world.settle(3);
 	expect(filesOf(carl)).toEqual(APP);
 	for (const [path, text] of Object.entries({ 'App/.git': POINTER, 'App/2.txt': 'her own work\n', 'App/note.md': 'a note, and hers\n' })) basia.fs.put(path, text);
 	await world.settle(2);
-	return { ada, basia, carl, net, again };
+	return { ada, basia, carl, net, again, reasons };
 }
 const HERS = { 'App/2.txt': 'her own work\n', 'App/note.md': 'a note, and hers\n' };
 /** What was kept aside on a device, in no order. */
@@ -429,7 +435,7 @@ for (const none of [true, false])
 
 for (const how of ['Obsidian tells of it', 'Obsidian tells nothing', 'before she could know that it is closed'] as const)
 	test(`what is closed to a person, and changed in her repository, goes to nobody from where she takes it: ${how}`, async () => {
-		const { ada, basia, carl, net } = await shared();
+		const { ada, basia, carl, net, reasons } = await shared();
 		const files: [string, string][] = [['App/2.txt', 'Mine/2.txt'], ['App/note.md', 'Mine/note.md']];
 		if (how === 'before she could know that it is closed') {
 			await move(ada, files.map(([from]) => [from, from.replace('App', 'Pay')]));
@@ -453,6 +459,7 @@ for (const how of ['Obsidian tells of it', 'Obsidian tells nothing', 'before she
 		for (const device of [ada, carl]) expect(Object.keys(filesOf(device)).filter((path) => path.startsWith('Mine/'))).toEqual([]);
 		expect(Object.keys(filesOf(basia)).filter((path) => /(2.txt|note.md)$/.test(path))).toEqual([]);
 		expect(asideOf(basia)).toEqual(Object.values(HERS).sort());
+		expect(reasons).toEqual([{ closed: true }, { closed: true }]);
 	});
 
 test('one that a person took out went up as a new file of theirs: it stays that, whatever becomes of the other', async () => {
@@ -544,7 +551,7 @@ test('moved out and then closed, a copy in the repository that nobody changed go
 });
 
 test('another file comes to where one was left, before anything has looked at the disk: no copy of the old one is made for others', async () => {
-	const { ada, basia, carl, again } = await shared();
+	const { ada, basia, carl, again, reasons } = await shared();
 	// Two that Basia changed are closed to her, and two that she didn't are deleted.
 	await move(ada, [['App/2.txt', 'Pay/2.txt'], ['App/note.md', 'Pay/note.md']]);
 	for (const path of ['App/1.txt', 'App/plan.md']) {
@@ -567,6 +574,7 @@ test('another file comes to where one was left, before anything has looked at th
 	const all = { ...fresh, 'App/3.txt': 'three\n', 'App/src/deep.ts': 'deep\n', 'Plan.md': 'plan\n' };
 	for (const device of [started, carl]) expect(filesOf(device)).toEqual(all);
 	expect(asideOf(started)).toEqual(Object.values(HERS).sort());
+	expect(reasons).toEqual([{ closed: true }, { closed: true }]);
 });
 
 const DELETED = ['App/1.txt', 'App/note.md', 'App/plan.md'];

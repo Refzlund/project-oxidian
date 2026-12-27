@@ -8,7 +8,7 @@ import { sha256 } from '@oxidian/content';
 import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
 import { LIMITS, utf8, type Claim, type CommitResult, type FileId, type FileMeta } from '@oxidian/protocol';
 import type { Api } from './api';
-import type { Emitter } from './events';
+import type { Emitter, EngineEvents } from './events';
 import type { JustWritten, Older } from './just-written';
 import type { LatelyGone } from './lately-gone';
 import type { NoteDocs } from './live-notes';
@@ -329,10 +329,13 @@ export async function moveToUnsaved(ctx: Pick<Ctx, 'fs' | 'transfers'>, path: st
 
 /**
  * `moveToUnsaved` for a file that is gone from the vault, or from what this device may see, and says so.
- * @param deleted - it was deleted elsewhere, and could come back, but for a server that doesn't know how (`mayComeBack`)
+ * @param why - what is known of that, as the event says it
+ * @returns where it is kept
  */
-export async function putAside(ctx: Pick<Ctx, 'fs' | 'transfers' | 'events'>, path: string, hash: string, seen: Stat, deleted = false): Promise<void> {
-	ctx.events.emit('unsaved', { path, copy: await moveToUnsaved(ctx, path, hash, seen), ...(deleted ? { deleted } : {}) });
+export async function putAside(ctx: Pick<Ctx, 'fs' | 'transfers' | 'events'>, path: string, hash: string, seen: Stat, why: Pick<EngineEvents['unsaved'], 'deleted' | 'closed'> = {}): Promise<string> {
+	const copy = await moveToUnsaved(ctx, path, hash, seen);
+	ctx.events.emit('unsaved', { path, copy, ...why });
+	return copy;
 }
 
 /**

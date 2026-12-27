@@ -63,9 +63,9 @@ export interface EngineEvents {
 	'move-held': HeldFolderMove;
 	/**
 	 * Edits the server never took, kept on this device only. `deleted`: the file was deleted elsewhere, and only a newer server would have it
-	 * come back (`mayComeBack`).
+	 * come back (`mayComeBack`). `closed`: it was closed to this person.
 	 */
-	unsaved: { path: string; copy: string; deleted?: boolean };
+	unsaved: { path: string; copy: string; deleted?: boolean; closed?: boolean };
 	/** The server's change was written to (or removed from) this device's disk: for apps to pick it up. */
 	'remote-file': { path: string; deleted: boolean };
 	/** A note made on this device is now on the server and can be edited live. */

@@ -3,6 +3,7 @@ import { expect, spyOn, test } from 'bun:test'
 import { Platform, TFile } from 'obsidian'
 import { personColor } from '../../shared/person-color'
 import { PRIORITY_EVERY_MS } from './own-priority'
+import { syncRenames } from './vault-fs'
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
 // would get the real Sharing modal (see testing/no-sharing-view.ts).
@@ -156,6 +157,26 @@ test('as a delete is told of, it’s known whether Obsidian does it or another p
 	expect(adapter.remove).not.toBe(deletes)
 	unload.forEach((fn) => fn())
 	expect([adapter.remove, vault.delete]).toEqual([deletes, deletes])
+})
+
+test('a delete or a move, of a folder too, makes what the server says to it news to the person; one of sync’s own doesn’t', async () => {
+	const { plugin, fire } = obsidianPlugin()
+	const changed: string[] = []
+	const engine = (sync: InstanceType<typeof SyncController>) => {
+		Reflect.set(sync, 'notTaken', { changed: (path: string) => void changed.push(path), end: () => {} })
+		return { fileCreated: () => {}, fileChanged: () => {}, fileDeleted: () => {} }
+	}
+	await listening(plugin, engine, async () => {
+		fire('create', fileOf('new.md', 1))
+		fire('modify', fileOf('new.md', 2))
+		fire('delete', fileOf('a.md', 1))
+		fire('delete', { path: 'Folder' })
+		fire('rename', { path: 'To' }, 'From')
+		syncRenames.add('There')
+		fire('rename', { path: 'There' }, 'Here')
+		syncRenames.delete('There')
+	})
+	expect(changed).toEqual(['a.md', 'Folder', 'From', 'To'])
 })
 
 test('on Windows alone, and only with sync on, a hidden Obsidian gets its ordinary priority back; the look ends with the plugin', async () => {

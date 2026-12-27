@@ -136,7 +136,7 @@ export async function mayComeBack(ctx: Ctx, path: string): Promise<boolean> {
 	const isClosed = ctx.madeEmpty.isClosed(path);
 	if (!ctx.madeEmpty.isBack(path) || (!isClosed && (await ctx.api.takesBack()))) return true;
 	const seen = await ctx.fs.stat(path);
-	if (seen) await putAside(ctx, path, (await ctx.transfers.hashFile(path)).hash, seen, !isClosed);
+	if (seen) await putAside(ctx, path, (await ctx.transfers.hashFile(path)).hash, seen, isClosed ? { closed: true } : { deleted: true });
 	ctx.madeEmpty.forget(path);
 	return false;
 }

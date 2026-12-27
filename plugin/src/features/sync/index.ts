@@ -50,7 +50,7 @@ import { JoinKeys, type JoinPlace } from './join-keys'
 import { askAboutClashes, AskedOnce, type Clashing } from './clash-notice'
 import { askAboutMissing } from './missing-notice'
 import { StandingQuestion } from './question-notice'
-import { personNoticeText, startedOverText, type Missing } from './notice-text'
+import { NotTaken, personNoticeText, startedOverText, type Missing } from './notice-text'
 import { OwnDeletes } from './own-deletes'
 import { OwnMakes } from './own-makes'
 import { OwnSaves } from './own-saves'
@@ -124,6 +124,10 @@ export class SyncController {
 	readonly files: ViewFiles
 	private readonly status: SyncStatusBar
 	private offEngine: (() => void)[] = []
+	/** The same, of what is still listened to while the engine stops: it sends what waits then. */
+	private offStopped: (() => void)[] = []
+	/** Says what the server didn't take of what is changed here, while sync runs. */
+	private notTaken: NotTaken | null = null
 	private pluginSync: PluginSync | null = null
 	private localPluginTimer: number | null = null
 	/** The keys this device asks to join with. */
@@ -179,11 +183,17 @@ export class SyncController {
 		plugin.register(() => this.ownMakes?.stop())
 		this.ownSaves = OwnSaves.watch(app)
 		plugin.register(() => this.ownSaves?.stop())
-		plugin.registerEvent(app.vault.on('delete', (file) => file instanceof TFile && this.engine?.fileDeleted(file.path, file.stat)))
+		plugin.registerEvent(
+			app.vault.on('delete', (file) => {
+				this.notTaken?.changed(file.path)
+				if (file instanceof TFile) this.engine?.fileDeleted(file.path, file.stat)
+			})
+		)
 		plugin.registerEvent(
 			app.vault.on('rename', (file, old) => {
 				// Not sync's own renames reported back (each would be taken for the person's, and some undo and redo
 				// a move: see SyncEngine.bringDownInPlace).
+				if (!syncRenames.has(file.path)) for (const path of [old, file.path]) this.notTaken?.changed(path)
 				if (file instanceof TFile) {
 					if (!syncRenames.has(file.path)) this.engine?.fileRenamed(old, file.path)
 				}
@@ -621,6 +631,26 @@ export class SyncController {
 				if (admin === false) new Notice("This vault's plugins are managed by its admins: your change goes back to the shared setup when sync runs.")
 			})()
 		})
+		const notTaken: NotTaken = (this.notTaken = new NotTaken({
+			configDir: app.vault.configDir,
+			mayOnlyRead: (path) => engine.mayOnlyRead(path),
+			// (Until it's clicked away. Said as sync stops, Oxidian may be gone from this window: a minute, then.)
+			notice: (text, stays) => new Notice(text, stays ? (this.notTaken === notTaken ? 0 : 60_000) : undefined),
+			now: () => Date.now(),
+			after: (ms, run) => {
+				const timer = window.setTimeout(run, ms)
+				return () => window.clearTimeout(timer)
+			}
+		}))
+		this.offStopped = [
+			engine.on('file-removed', ({ path, reason }) => {
+				if (reason === 'deleted') new Notice(`${path} was deleted.`)
+				else if (!notTaken.closed(path)) new Notice(`${path} is no longer shared with you.`)
+			}),
+			engine.on('refused', (refused) => notTaken.refused(refused)),
+			engine.on('unsaved', (kept) => notTaken.unsaved(kept)),
+			() => notTaken.end()
+		]
 		this.offEngine = [
 			offerSelfUpdates(engine, this.plugin),
 			engine.on('remote-file', ({ path }) => pluginSync.remoteFile(path)),
@@ -636,7 +666,6 @@ export class SyncController {
 				wasConnected = connected
 			}),
 			engine.on('conflict', ({ path, copy }) => new Notice(`Sync kept both versions of ${path}; the other is ${copy}.`)),
-			engine.on('file-removed', ({ path, reason }) => new Notice(reason === 'deleted' ? `${path} was deleted.` : `${path} is no longer shared with you.`)),
 			engine.on('stays', ({ path }) => new Notice(`Sync: ${path} was deleted elsewhere. Changes made to it on this device hadn’t been sent yet, so it stays, with them in it.`)),
 			engine.on('paused', ({ deletes, known }) => {
 				this.setState('paused')
@@ -679,7 +708,6 @@ export class SyncController {
 				const { conflictCap } = engine.progress
 				if (conflictCap && this.clashesAsked.mayAsk(path, Date.now())) this.clashes.ask(conflictCap, true, (now) => askAboutClashes(now, () => this.allowConflicts()))
 			}),
-			engine.on('refused', ({ path, code }) => code === 'forbidden' && new Notice(`Only an admin can change ${path}.`)),
 			// A reader's editor that isn't bound is kept read-only from what the engine knows (see EditorBindings).
 			engine.on('read-only', () => void this.bindings.refresh()),
 			engine.on('error', ({ message, path }) => console.warn('Oxidian sync:', path ?? '', message)),
@@ -691,8 +719,7 @@ export class SyncController {
 				console.warn('Oxidian: sync started over for this folder', reset)
 				// (It stays: Obsidian may still be starting, and a notice of a few seconds is gone before anybody reads it.)
 				new Notice(startedOverText(reset), 0)
-			}),
-			engine.on('unsaved', ({ path, copy, deleted }) => new Notice(deleted ? `Sync: ${path} was deleted elsewhere. Changes made to it on this device may not have been sent yet, so what it held here is kept in ${copy}.` : `You lost access to ${path}; your unsent edits are kept in ${copy}.`, 0))
+			})
 		]
 		try {
 			await engine.start()
@@ -899,6 +926,10 @@ export class SyncController {
 		if (this.localPluginTimer !== null) window.clearTimeout(this.localPluginTimer)
 		this.localPluginTimer = null
 		this.tellHeld.end()
+		const { notTaken, offStopped } = this
+		this.notTaken = null
+		this.offStopped = []
+		notTaken?.end()
 		this.bindings.unbindAll()
 		this.views.unbindAll()
 		for (const off of this.offEngine) off()
@@ -908,6 +939,7 @@ export class SyncController {
 		await this.store?.close()
 		this.store = null
 		this.setState('off')
+		for (const off of offStopped) off()
 	}
 
 	/** The deployer's first device: creates the vault on the server and makes this person its first admin. */

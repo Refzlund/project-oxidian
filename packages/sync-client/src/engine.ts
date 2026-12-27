@@ -2081,7 +2081,7 @@ export class SyncEngine {
 		const same = !!stat && (await this.asLeft(path, left, now!));
 		if (stat && left.why !== 'closed' && (left.goes || !same)) return;
 		if (same) await this.ports.fs.remove(path, true);
-		else if (stat) await putAside(this.ctx, path, now!, stat);
+		else if (stat) await putAside(this.ctx, path, now!, stat, { closed: true });
 		await this.notLeftWithGit(path);
 	}
 
@@ -2138,7 +2138,7 @@ export class SyncEngine {
 				return true;
 			}
 			if (same) await this.ports.fs.remove(path, true);
-			else if (stat) await putAside(this.ctx, path, now!, stat);
+			else if (stat) await putAside(this.ctx, path, now!, stat, { closed: true });
 			await this.notLeftWithGit(path);
 			this.clearFailure(path);
 			return true;
@@ -5869,11 +5869,12 @@ export class SyncEngine {
 					this.ctx.again(rec.path);
 					continue;
 				}
-				if (!(await this.mayBeGone(rec.path)) && (await this.isGone(m.from)) && !this.tree.get(m.from)) {
+				const isPutBack = !(await this.mayBeGone(rec.path)) && (await this.isGone(m.from)) && !this.tree.get(m.from);
+				if (isPutBack) {
 					await this.ports.fs.rename(rec.path, m.from);
 					await this.tree.set({ ...rec, path: m.from });
 				}
-				this.events.emit('refused', { path: rec.path, code });
+				this.events.emit('refused', { path: isPutBack ? m.from : rec.path, code });
 			}
 			// Nothing went this round, so the rest wait on each other (a swap): one goes to a free name on the server.
 			if (waiting.length && waiting.length === left.length) {
@@ -6025,7 +6026,7 @@ export class SyncEngine {
 			const refused = await this.sendRename(rec, to, !this.api.forAgent);
 			if (!refused) continue;
 			sorted.restored.set(rec, to);
-			this.events.emit('refused', { path: to, code: refused });
+			this.events.emit('refused', { path: rec.path, code: refused });
 		}
 		for (const rec of sorted.rewritten) {
 			const head = rec.kind === 'note' ? ((await this.ports.store.get<string>(`text:${rec.fileId}`)) ?? '') : '';

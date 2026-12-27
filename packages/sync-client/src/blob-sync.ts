@@ -364,13 +364,14 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 				// (Oxidian's own in silence: nobody here changed it by hand. See `tellReplaced`.)
 				if (isOwnCode(ctx, path)) return;
 				if (copy) ctx.events.emit('unsaved', { path, copy });
-				ctx.events.emit('refused', { path, code: result.code });
+				ctx.events.emit('refused', { path, code: result.code, ...(copy ? { copy } : {}) });
 				return;
 			}
-			await putAside(ctx, path, up.hash, after);
+			const copy = await putAside(ctx, path, up.hash, after);
+			// (Before the shared version comes: that can take long, or fail, and nothing would say then why the file went.)
+			ctx.events.emit('refused', { path, code: result.code, copy });
 			await ctx.tree.delete(path);
 			await download(ctx, path, remote, { exists: false });
-			ctx.events.emit('refused', { path, code: result.code });
 			return;
 		}
 	}
