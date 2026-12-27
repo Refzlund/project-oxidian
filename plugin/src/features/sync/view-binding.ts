@@ -88,10 +88,13 @@ export class ViewBindings {
 	 *   each act on what they saw before the wait: one let go of a view the other had just bound, or a view
 	 *   that moved to another note mid-bind stayed unbound. So refreshes run one at a time, and one asked for
 	 *   meanwhile runs again after, against what's open then.
+	 * → KEY: letting go waits for nothing. A view that moved on is let go of at once, though a refresh is under way (another
+	 *   note's opening can take as long as its download): its link is to the note it left.
 	 */
 	refresh(): Promise<void> {
 		if (this.running) {
 			this.again = true
+			this.letGoOfLeft()
 			return this.running
 		}
 		const run = async () => {
@@ -120,6 +123,8 @@ export class ViewBindings {
 
 	/** One look at what's open: binds, then (after the waits, from what's open then) lets go. */
 	private async pass(): Promise<void> {
+		// (First: binding one waits, and the ones after it in the list would wait with it.)
+		this.letGoOfLeft()
 		const engine = this.engine()
 		for (const host of this.hosts()) {
 			const path = host.liveFile()
@@ -128,6 +133,11 @@ export class ViewBindings {
 			if (!path || current?.path === path || !engine) continue
 			await this.bind(engine, host, path)
 		}
+		this.letGoOfLeft()
+	}
+
+	/** Lets go of every view that shows another note than it is bound to, or is closed. */
+	private letGoOfLeft(): void {
 		const open = new Set(this.hosts())
 		for (const [host, bound] of [...this.bound]) if (!open.has(host) || host.liveFile() !== bound.path) this.unbind(host, true)
 	}
@@ -163,7 +173,9 @@ export class ViewBindings {
 			awareness: note.awareness,
 			readOnly: note.level === 'read',
 			fileId: note.fileId,
-			mayTakeIn: async (text, had) => (await this.engine()?.mayTakeIn(note.fileId, text, had)) ?? true
+			mayTakeIn: async (text, had) => (await this.engine()?.mayTakeIn(note.fileId, text, had)) ?? true,
+			mark: () => live?.mark() ?? null,
+			covers: (mark) => live?.covers(mark) ?? null
 		})
 		// Bound first, so the view merges what the document has as a live change, not a disk one.
 		host.liveAttach(link())
@@ -186,6 +198,7 @@ export class ViewBindings {
 			failing: (failing) => asked(() => host.liveFailing?.(failing)),
 			// (The path as it is now: a rename moves it, `fileRenamed`. The one bound with went dead at a rename.)
 			valid: () => host.liveFile() === bound.path,
+			withholds: () => host.liveWithholds?.() === true,
 			...ops,
 			...held,
 			...momentary

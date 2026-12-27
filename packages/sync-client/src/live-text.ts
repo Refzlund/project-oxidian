@@ -108,6 +108,12 @@ export interface LiveTextView {
 	momentary?(op: LiveOp): boolean;
 	/** The view threw, so nothing of it is written now (true); or it is read and written again (false). */
 	failing?(failing: boolean): void;
+	/**
+	 * Whether the view keeps changes it made out of `text` for now (a spreadsheet that answered another device's
+	 * change of rows, until that change arrives), so what it shows isn't all in the document: `mark` promises nothing
+	 * meanwhile. A view without it never does.
+	 */
+	withholds?(): boolean;
 }
 
 /** One entry of the array. */
@@ -173,6 +179,9 @@ const momentaryName = (author: string): string => `${author}~`;
 /** An entry's identity: its author and count. */
 const entryKey = (entry: OpEntry): string => `${entry.author}:${entry.seq}`;
 
+/** This device's clock in the document a segment is in. */
+const ownClock = (segment: Y.Text): number => Y.getState(segment.doc!.store, segment.doc!.clientID);
+
 /**
  * One view bound to one open note. Call `changed()` on every local change; `close()` when the view leaves the
  * note, or `release()` when it lets the note go but stays on it (each also ends the `LiveNote` the same way).
@@ -198,6 +207,8 @@ export class LiveText {
 	private outbox: OpEntry[] = [];
 	/** The first segment document's state vector when `base` was last its text; null while not known. */
 	private baseState: Uint8Array | null = null;
+	/** The last send that changed the text only took text out of a segment, which moves no clock there (`mark`). */
+	private tookOut = false;
 	/** This binding's latest sends: the first segment's client id, and its clock before and after each. */
 	private sends: { client: number; start: number; end: number }[] = [];
 	/** Entries already handed over (or there when bound), by `entryKey`. */
@@ -251,7 +262,10 @@ export class LiveText {
 			if (this.view.valid?.() === false) return;
 			this.take();
 			this.push();
-			if (this.failing) this.view.failing?.((this.failing = false));
+			if (!this.failing) return;
+			// (Apart from telling the view: one that isn't told of it works again all the same.)
+			this.failing = false;
+			this.view.failing?.(false);
 		});
 	}
 
@@ -343,6 +357,7 @@ export class LiveText {
 		const first = segments[0].doc!;
 		const client = first.clientID;
 		const start = Y.getState(first.store, client);
+		const before = segments.map((segment) => ({ segment, clock: ownClock(segment), length: segment.length }));
 		// One transaction: the text the changes rewrote and the changes themselves reach everyone in one update.
 		first.transact(() => {
 			setSegmentsText(segments, text, this.origin, true);
@@ -354,10 +369,53 @@ export class LiveText {
 		this.baseState = this.stateNow();
 		this.active.add(client);
 		// (A structural change alone moved the clock: a send of its own, see the section note.)
+		if (textChanged) this.tookOut = before.some(({ segment, clock, length }) => segment.length !== length && ownClock(segment) === clock);
 		if (!textChanged && end === start) return;
 		this.sends.push({ client, start, end });
 		if (this.sends.length > KEPT_SENDS) this.sends.shift();
 		this.view.sent(this.base);
+	}
+
+	/**
+	 * @description Where this device's document is once everything the view holds has been sent: per segment, this
+	 *   device's Yjs client id and its clock there. Another device whose document `covers` it has every change made
+	 *   here up to now, so a preview of a gesture just committed can give way to the change itself, whichever
+	 *   arrives first. Sends what's waiting first (`sync`), at once.
+	 * @returns null when the view's changes can't all be in the document yet (it threw, or it's holding what arrived, or its
+	 *   own sends, or may only read), so nothing can be promised. A mark naming nothing when they are in it but the last only
+	 *   took text out: that moves no clock, so a mark would read as covered by a device that doesn't have it yet
+	 */
+	mark(): Record<string, [number, number]> | null {
+		if (this.closed || this.readOnly || this.note.ready?.() === false) return null;
+		this.sync();
+		if (this.failing || this.view.held?.() || this.view.withholds?.() || this.view.text() !== this.base) return null;
+		if (this.tookOut) return {};
+		const keys = this.note.keys();
+		const out: Record<string, [number, number]> = {};
+		this.note.segments().forEach((text, i) => {
+			const doc = text.doc!;
+			const clock = Y.getState(doc.store, doc.clientID);
+			if (clock > 0) out[keys[i]] = [doc.clientID, clock];
+		});
+		return out;
+	}
+
+	/**
+	 * @description Whether this device's document has everything another device's `mark` names, and the view has been
+	 *   shown it: not while it holds what arrived (`LiveTextView.held`), nor once it threw. Null when that can't be told: a segment it
+	 *   names isn't one of this note's now (split or joined since).
+	 */
+	covers(mark: Readonly<Record<string, readonly [number, number]>>): boolean | null {
+		if (this.closed || this.note.ready?.() === false) return null;
+		const keys = this.note.keys();
+		const segments = this.note.segments();
+		for (const [key, [client, clock]] of Object.entries(mark)) {
+			const i = keys.indexOf(key);
+			if (i < 0) return null;
+			if (Y.getState(segments[i].doc!.store, client) < clock) return false;
+		}
+		// (In the document is not yet in the view: it's handed over after the current task.)
+		return !this.queued && !this.failing && !this.view.held?.();
 	}
 
 	/** Runs `sync` once after the current task, however many changes arrive meanwhile. */

@@ -36,7 +36,18 @@ export interface LiveLink {
 	 * @param had - what it held before, as this view last read or wrote it
 	 */
 	mayTakeIn?(text: string, had: string): Promise<boolean>
+	/**
+	 * Where this device's document is once everything the view has changed is in it (sent at once): what a dropped
+	 * draft carries (`Draft.mark`). Null when that can't be promised (the view is holding its sends); one naming nothing when
+	 * the changes are in it but can't be told by a clock (they only took text out). Optional.
+	 */
+	mark?(): DraftMark | null
+	/** Whether this device's view has everything another's `mark` names; null when that can't be told. Optional. */
+	covers?(mark: DraftMark): boolean | null
 }
+
+/** Per segment of a note's document: a device's Yjs client id and its clock there (`LiveText.mark`). */
+export type DraftMark = Record<string, [client: number, clock: number]>
 
 /**
  * Another device's structural change, as the binding hands it over (`ArrivedOp` in sync-client): the change as its
@@ -96,6 +107,12 @@ export interface LiveHost {
 	 * `onRename` (it unloads before it closes), so one still letting its note go learns it only here. Optional.
 	 */
 	liveRenamed?(path: string): void
+	/**
+	 * Whether the view keeps changes it made out of `liveText` for now (a spreadsheet waiting on a change of rows
+	 * another device asked for: `barrier.ts`), so what it shows isn't all in the document yet
+	 * (`LiveTextView.withholds`). Read for `LiveLink.mark`. Optional: a view without it never does.
+	 */
+	liveWithholds?(): boolean
 }
 
 /** Whether a view can be bound live. */
@@ -183,6 +200,86 @@ export interface Draft {
 	state: 'held' | 'dropped'
 	/** The view's own description of what's in hand, checked by that view before it's drawn. */
 	body: unknown
+	/**
+	 * Dropped: where the sender's document was once its commit was in (`LiveLink.mark`). A receiver whose view
+	 * `covers` it has the change, whichever arrived first, so the preview can give way to it. Absent when the sender
+	 * couldn't promise one (then the view compares content).
+	 */
+	mark?: DraftMark
+	/**
+	 * How the draft before this one ended, when this one followed at once (a cell committed with Enter, the next one
+	 * typed in): only the latest state goes out, so its drop may never have been sent on its own. Its number, and its
+	 * `mark` if it had one; or that it was given up. Optional: without it, receivers take it as dropped.
+	 */
+	last?: { seq: number; mark?: DraftMark; givenUp?: true }
+	/**
+	 * The states `body` went through since the last send, oldest first, each to be shown at its own `t` (a keystroke in
+	 * a packet of several: `PresencePublisher.stepped`). Each is written against the state after it (the next step, the
+	 * last against `body`) as a `DraftStep`, so a keystroke costs about its own size. Read with `draftSteps`.
+	 */
+	steps?: DraftStep[]
+}
+
+/**
+ * One earlier state of a draft's body, as its JSON written against the JSON of the state after it: `[t, head, tail,
+ * middle]` is that newer text's first `head` characters, then `middle`, then its last `tail` characters.
+ */
+export type DraftStep = [t: number, head: number, tail: number, middle: string]
+
+/**
+ * @description The steps of the draft states `states` (oldest first, as JSON), written against the state after each and
+ *   the last against `newest` (the body's JSON): see `DraftStep`.
+ */
+export function encodeSteps(states: readonly { t: number; json: string }[], newest: string): DraftStep[] {
+	const out: DraftStep[] = []
+	let newer = newest
+	for (let i = states.length - 1; i >= 0; i--) {
+		const { t, json } = states[i]
+		let head = 0
+		const most = Math.min(json.length, newer.length)
+		while (head < most && json[head] === newer[head]) head++
+		let tail = 0
+		while (tail < most - head && json[json.length - 1 - tail] === newer[newer.length - 1 - tail]) tail++
+		out.unshift([t, head, tail, json.slice(head, json.length - tail)])
+		newer = json
+	}
+	return out
+}
+
+/**
+ * @description A received draft's steps as the bodies they were, oldest first, each at its time. None when there are
+ *   none, or when they don't rebuild into JSON (a broken or hostile sender: the draft still shows, step by packet).
+ *   → GOTCHA: rebuilt against `JSON.stringify(draft.body)`, which is the sender's own JSON of it: the awareness carries
+ *     the body as that JSON, and a parse keeps its keys' order.
+ */
+export function draftSteps(draft: Draft): { t: number; body: unknown }[] {
+	const steps = draft.steps
+	if (!steps?.length) return []
+	const out: { t: number; body: unknown }[] = []
+	let chars = 0
+	let newer: string
+	try {
+		newer = JSON.stringify(draft.body) ?? 'null'
+	} catch {
+		// RECOVER: a body nested deeper than can be written as JSON (parsing goes deeper) has no steps to rebuild.
+		return []
+	}
+	for (let i = steps.length - 1; i >= 0; i--) {
+		const [t, head, tail, middle] = steps[i]
+		if (head + tail > newer.length) return []
+		const json = newer.slice(0, head) + middle + newer.slice(newer.length - tail)
+		chars += json.length
+		if (json.length > maxStepChars || chars > maxStepsChars) return []
+		try {
+			out.unshift({ t, body: JSON.parse(json) })
+		} catch {
+			// RECOVER: another device's steps that aren't JSON, or are nested too deep to read, are left out; its draft shows
+			// as it is now.
+			return []
+		}
+		newer = json
+	}
+	return out
 }
 
 /**
@@ -206,6 +303,10 @@ export interface Motion {
 export const maxSamples = 32
 /** Most values a sample may carry after its time. */
 export const maxSampleValues = 8
+/** Longest one draft state rebuilt from its step may be (as JSON): a view's draft is far smaller. */
+const maxStepChars = 120_000
+/** Longest all of one packet's steps together may be, rebuilt: as many states of the longest text a cell sends fit. */
+const maxStepsChars = 250_000
 /** Longest a draft's kind may be. */
 const maxKindLength = 32
 
@@ -222,7 +323,58 @@ export function draftOf(value: unknown): Draft | null {
 	if (!finite(d.seq) || !finite(d.t) || !finite(d.at)) return null
 	if (d.state !== 'held' && d.state !== 'dropped') return null
 	if (d.body === undefined) return null
-	return { kind: d.kind, seq: d.seq, t: d.t, at: d.at, state: d.state, body: d.body }
+	const draft: Draft = { kind: d.kind, seq: d.seq, t: d.t, at: d.at, state: d.state, body: d.body }
+	const mark = markOf(d.mark)
+	if (mark) draft.mark = mark
+	const steps = stepsOf(d.steps, d.t)
+	if (steps) draft.steps = steps
+	const last = lastOf(d.last)
+	if (last) draft.last = last
+	return draft
+}
+
+/** How the draft before ended (`Draft.last`), as received, checked; null for anything else (ignored). */
+function lastOf(value: unknown): Draft['last'] | null {
+	if (!value || typeof value !== 'object') return null
+	const { seq, mark, givenUp } = value as Record<string, unknown>
+	if (!finite(seq)) return null
+	if (givenUp === true) return { seq, givenUp }
+	const checked = markOf(mark)
+	return checked ? { seq, mark: checked } : { seq }
+}
+
+/**
+ * A draft's steps as received, checked: at most `maxSamples`, each a time before the draft's own and after the step
+ * before it, two whole numbers and a string within `maxStepChars`; null for anything else (ignored, the draft kept).
+ */
+function stepsOf(value: unknown, before: number): DraftStep[] | null {
+	if (!Array.isArray(value) || !value.length || value.length > maxSamples) return null
+	const whole = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+	let last = -Infinity
+	for (const step of value) {
+		if (!Array.isArray(step) || step.length !== 4) return null
+		const [t, head, tail, middle] = step
+		if (!finite(t) || t <= last || t >= before || !whole(head) || !whole(tail) || typeof middle !== 'string' || middle.length > maxStepChars) return null
+		last = t
+	}
+	return value.map((step) => [step[0], step[1], step[2], step[3]] as DraftStep)
+}
+
+/** Most segments a mark may name. */
+const maxMarkSegments = 64
+
+/** A mark as received, checked: segment keys, and pairs of whole numbers; null for anything else (ignored). */
+function markOf(value: unknown): DraftMark | null {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+	const entries = Object.entries(value)
+	if (!entries.length || entries.length > maxMarkSegments) return null
+	const whole = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+	const out: DraftMark = {}
+	for (const [key, pair] of entries) {
+		if (key.length > 200 || !Array.isArray(pair) || pair.length !== 2 || !whole(pair[0]) || !whole(pair[1])) return null
+		out[key] = [pair[0], pair[1]]
+	}
+	return out
 }
 
 /**

@@ -528,3 +528,139 @@ test('released, the note is let go without its document written over the file; n
 	again.release('saved\n');
 	expect(calls).toEqual(['release (agreed)', 'release saved\n']);
 });
+
+/** A note of one segment over `doc`, for two devices exchanging updates by hand. */
+function noteOver(doc: Y.Doc, key = 'f') {
+	const note = {
+		fileId: key,
+		doc,
+		text: doc.getText('content'),
+		segments: () => [doc.getText('content')],
+		keys: () => [key],
+		ready: () => true,
+		onLayout() {},
+		awareness: null as never,
+		level: 'edit' as const,
+		onClosed() {},
+		close() {}
+	};
+	return note as unknown as LiveNote;
+}
+
+test('a mark is where the document is once the view’s change is in; another device covers it once that change arrived', async () => {
+	const a = new Y.Doc();
+	const b = new Y.Doc();
+	const va = recordingView('one\n');
+	const vb = recordingView('');
+	const la = new LiveText(noteOver(a), va);
+	const lb = new LiveText(noteOver(b), vb);
+	Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+	await Promise.resolve();
+	va.text_ = 'one\ntwo\n';
+	la.changed();
+	// (Sent at once by the mark itself, not a task later.)
+	const mark = la.mark()!;
+	expect(a.getText('content').toString()).toBe('one\ntwo\n');
+	expect(lb.covers(mark)).toBe(false);
+	Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+	// (What arrives is handed to the view as it arrives: covered means the view has it.)
+	expect(vb.text()).toBe('one\ntwo\n');
+	expect(lb.covers(mark)).toBe(true);
+	la.close();
+	lb.close();
+});
+
+test('no mark while the view holds its sends (a sort being agreed), and none can be covered through a segment that isn’t there', () => {
+	const doc = new Y.Doc();
+	let withheld = true;
+	const view = { ...recordingView('x\n'), withholds: () => withheld };
+	const live = new LiveText(noteOver(doc), view);
+	expect(live.mark()).toBeNull();
+	withheld = false;
+	expect(live.mark()).not.toBeNull();
+	const other = new LiveText(noteOver(new Y.Doc(), 'g'), recordingView(''));
+	expect(other.covers({ f: [1, 1] })).toBeNull();
+	live.close();
+	other.close();
+});
+
+test('a change that only takes text out moves no clock: it is said to be in the document, by a mark that names nothing', async () => {
+	const a = new Y.Doc();
+	const va = recordingView();
+	const la = new LiveText(noteOver(a), va);
+	va.text_ = 'one\ntwo\n';
+	la.changed();
+	expect(Object.keys(la.mark()!)).toEqual(['f']);
+	va.text_ = 'one\n';
+	la.changed();
+	expect(la.mark()).toEqual({});
+	expect(a.getText('content').toString()).toBe('one\n');
+	// (And once more is written, the clock says it all again: updates of one device arrive in order.)
+	va.text_ = 'one\nthree\n';
+	la.changed();
+	expect(Object.keys(la.mark()!)).toEqual(['f']);
+	la.close();
+});
+
+test('nothing is covered while the view holds back what arrived: it shows none of it yet', () => {
+	const doc = new Y.Doc();
+	let held = false;
+	const live = new LiveText(noteOver(doc), { ...recordingView('x\n'), held: () => held });
+	const mark = live.mark()!;
+	expect(live.covers(mark)).toBe(true);
+	held = true;
+	expect(live.covers(mark)).toBe(false);
+	live.close();
+});
+
+test('a view that threw at what arrived covers nothing and marks nothing, until it is written again', async () => {
+	const a = new Y.Doc();
+	const b = new Y.Doc();
+	a.getText('content').insert(0, 'one\n');
+	const va = recordingView();
+	const vb = recordingView();
+	const la = new LiveText(noteOver(a), va);
+	let broken = false;
+	let unreadable = false;
+	const incoming = vb.incoming.bind(vb);
+	const lb = new LiveText(noteOver(b), {
+		...vb,
+		text() {
+			if (unreadable) throw new Error('not to be read');
+			return vb.text();
+		},
+		sent: () => {},
+		incoming(text) {
+			if (broken) throw new Error('drawn wrong');
+			return incoming(text);
+		}
+	});
+	Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+	expect(lb.mark()).not.toBeNull();
+
+	const said = console.error;
+	console.error = () => {};
+	try {
+		broken = true;
+		va.text_ = 'one\ntwo\n';
+		la.changed();
+		const mark = la.mark()!;
+		Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+		await Promise.resolve();
+		// (Its document has the change; what it shows doesn't.)
+		expect(b.getText('content').toString()).toBe('one\ntwo\n');
+		expect([vb.text(), lb.covers(mark), lb.mark()]).toEqual(['one\n', false, null]);
+
+		broken = false;
+		lb.sync();
+		expect([vb.text(), lb.covers(mark)]).toEqual(['one\ntwo\n', true]);
+
+		// (One that can't even be read: asked, it answers, and throws at nobody.)
+		unreadable = true;
+		expect(lb.mark()).toBeNull();
+	} finally {
+		console.error = said;
+	}
+	la.close();
+	lb.close();
+});

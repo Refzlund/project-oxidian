@@ -240,6 +240,58 @@ test('a pane that moved to another note while the first was being opened ends up
 	expect(host.link?.awareness).toBe(notes.get('Two.md')!.awareness)
 })
 
+test('a pane that moves to another note is let go of at once, though another pane’s note is still being opened (a download can take that long)', async () => {
+	const slow = new TextHost('Slow.md', '')
+	const host = new TextHost('One.md', 'one\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'One.md': 'one\n', 'Two.md': 'two\n', 'Slow.md': '' }, { 'Slow.md': 60 })
+	await bindings.refresh()
+	expect(host.link).not.toBeNull()
+	hosts.unshift(slow)
+	const opening = bindings.refresh()
+	host.path = 'Two.md'
+	host.text = 'two\n'
+	void bindings.refresh()
+	// (Before anything is waited for.)
+	expect([host.link, notes.get('One.md')!.closed, notes.has('Slow.md')]).toEqual([null, true, false])
+	await opening
+	expect(host.link!.awareness).toBe(notes.get('Two.md')!.awareness)
+	expect(slow.link).not.toBeNull()
+})
+
+test('a pane that moved to another note is let go of before another pane’s note, first in the list, is opened', async () => {
+	const slow = new TextHost('Slow.md', '')
+	const host = new TextHost('One.md', 'one\n')
+	const hosts = [host]
+	const { bindings, notes } = setup(hosts, { 'One.md': 'one\n', 'Two.md': 'two\n', 'Slow.md': '' }, { 'Slow.md': 60 })
+	await bindings.refresh()
+	hosts.unshift(slow)
+	host.path = 'Two.md'
+	host.text = 'two\n'
+	const opening = bindings.refresh()
+	await Bun.sleep(5)
+	expect([host.link, notes.get('One.md')!.closed, notes.has('Slow.md')]).toEqual([null, true, false])
+	await opening
+	expect(host.link!.awareness).toBe(notes.get('Two.md')!.awareness)
+})
+
+test('the link marks where the document is and says whether a mark is reached; no mark while the view withholds its text', async () => {
+	const host = new TextHost('Budget.md', 'a\n')
+	let withheld = false
+	Object.assign(host, { liveWithholds: () => withheld })
+	const { bindings, notes } = setup([host], { 'Budget.md': 'a\n' })
+	await bindings.refresh()
+	host.type('a\nb\n')
+	const mark = host.link!.mark!()!
+	const { doc } = notes.get('Budget.md')!
+	expect(mark).toEqual({ 'a\n': [doc.clientID, Y.getState(doc.store, doc.clientID)] })
+	expect(host.link!.covers!(mark)).toBe(true)
+	expect(host.link!.covers!({ 'a\n': [doc.clientID, mark['a\n'][1] + 1] })).toBe(false)
+	withheld = true
+	expect(host.link!.mark!()).toBeNull()
+	bindings.unbindAll()
+})
+
 test('two refreshes at once never let go of a view the other just bound', async () => {
 	const one = new TextHost('One.md', 'one\n')
 	const two = new TextHost(null, '')
