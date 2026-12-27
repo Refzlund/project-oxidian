@@ -68,6 +68,8 @@ interface Disk {
 /** One device's Obsidian, with the note's panes. */
 export interface SlowObsidian {
 	disk: Disk
+	/** Sync has something else to do until what this returns is called. */
+	syncBusy(): () => void
 	/**
 	 * Opens the note in a pane.
 	 * @param live - sync binds it at once; else the first moments last until `bind`
@@ -237,7 +239,13 @@ function obsidianOver(device: TestDevice, kind: SlowKind): SlowObsidian {
 			if (live) await bindings.refresh()
 			return pane
 		},
-		bind: () => bindings.refresh()
+		bind: () => bindings.refresh(),
+		syncBusy() {
+			let done = () => {}
+			const other = new Promise<void>((resolve) => (done = resolve))
+			void (engine as unknown as { enqueue(work: () => Promise<void>): Promise<void> }).enqueue(() => other)
+			return () => done()
+		}
 	}
 }
 
@@ -249,6 +257,8 @@ export interface Three {
 	settle(): Promise<void>
 	/** What each device's file has of `kind.names`, the third's included, whose person has the note open nowhere. */
 	have(): Record<string, string[]>
+	/** The conflict copies on any device. */
+	copies(): string[]
 }
 
 /** One thing done while a save takes its time. */
@@ -424,7 +434,8 @@ export async function slowly(kind: SlowKind, act: (three: Three) => Promise<void
 				his,
 				hers,
 				settle: () => world.settle(),
-				have: () => Object.fromEntries(devices.map(({ name, fs }) => [name, [...kind.names(fs.text(kind.path)!), ...(fs.text(kind.path)!.includes(byProgram) ? [byProgram] : [])].sort()]))
+				have: () => Object.fromEntries(devices.map(({ name, fs }) => [name, [...kind.names(fs.text(kind.path)!), ...(fs.text(kind.path)!.includes(byProgram) ? [byProgram] : [])].sort()])),
+				copies: () => devices.flatMap(({ name, fs }) => [...fs.files.keys()].filter((path) => path.includes('(conflict ')).map((path) => `${name}: ${path}`))
 			})
 		} finally {
 			// (Sync stops only once what it waits for is done.)

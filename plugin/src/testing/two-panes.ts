@@ -1,6 +1,6 @@
 import { until } from '../../../server/tests/harness'
 import { quitObsidian } from './quit'
-import { byProgram, savesOfTwoPanes, slowly, twoPanes, type SlowKind, type SlowSave, type Three } from './slow-disk'
+import { byProgram, savesOfTwoPanes, slowly, twoPanes, type SlowKind, type SlowPane, type SlowSave, type Three } from './slow-disk'
 import { olderObsidian, saveWaits } from './text-file-view'
 
 /*
@@ -277,7 +277,26 @@ export const readsOfTwoPanes: readonly SlowSave[] = [
 			if (ms) disk.program(() => `${had}\n${byProgram}\n`)
 		},
 		kept: ['hers1', byProgram]
-	}))
+	})),
+	{
+		when: 'a program writes with an older text just before she closes it, and that is in the file before sync gets to it',
+		async act({ his, hers }) {
+			const [hisPane, pane] = [await his.open(), await hers.open()]
+			await Bun.sleep(saveWaits * 1.5)
+			const older = hers.disk.text()
+			pane.add('hers1')
+			await pane.view.save()
+			await Bun.sleep(30)
+			pane.add('hers2')
+			await until(() => hisPane.has('hers2'))
+			const done = hers.syncBusy()
+			hers.disk.program(() => `${older}\n${byProgram}\n`)
+			await hers.close(pane)
+			await until(() => hers.disk.text().includes('hers1') && hers.disk.text().includes(byProgram))
+			done()
+		},
+		kept: ['hers1', 'hers2', byProgram]
+	}
 ]
 
 /** The note open as Markdown beside its own view: the two know of each other's saves. */
@@ -354,6 +373,55 @@ export const besideMarkdown: readonly SlowSave[] = [
 		kept: ['his1']
 	}
 ]
+
+/** Every order of so many panes. */
+const orders = (panes: number[]): number[][] => (panes.length < 2 ? [panes] : panes.flatMap((first) => orders(panes.filter((one) => one !== first)).map((rest) => [first, ...rest])))
+
+/**
+ * She closes all her panes of the note at once, one to three in every order, with a change not saved yet, something typed into
+ * the last just as it closes, and one of his things taken out just before that; or with nothing typed, and that change taken out again. Their saves land one by one as they are made, all
+ * at the end, or the first ones only once the last pane is closing.
+ * @returns what came of each that isn't as they left it, and where a conflict copy was made: nobody else changed anything
+ */
+export async function allClosedAtOnce(kind: SlowKind): Promise<string[]> {
+	const wrong: string[] = []
+	const games = [[0], [0, 1], [0, 1, 2]].flatMap(orders).flatMap((order) => (['as they come', 'at the end', 'as the last one closes'] as const).flatMap((landing) => (['types', 'takes hers out'] as const).map((does) => ({ order, landing, does }))))
+	const play = ({ order, landing, does }: (typeof games)[number]) =>
+		slowly(kind, async ({ his, hers, settle, have, copies }) => {
+			const hisPane = await his.open()
+			const panes: SlowPane[] = []
+			for (const _ of order) panes.push(await hers.open())
+			hisPane.add('his1')
+			await until(() => panes.every((pane) => pane.has('his1')))
+			await Promise.all(panes.map((pane) => pane.view.save()))
+			await Bun.sleep(saveWaits * 1.5)
+			panes[0].add('hers1')
+			await until(() => panes.every((pane) => pane.has('hers1')))
+			if (landing !== 'as they come') hers.disk.hold()
+			const last = panes[order.at(-1)!]
+			const closed: Promise<void>[] = []
+			for (const one of order) {
+				if (panes[one] === last) {
+					last.remove(does === 'types' ? 'his1' : 'hers1')
+					if (does === 'types') last.add('hers2')
+				}
+				closed.push(hers.close(panes[one]))
+				if (panes[one] === last && landing === 'as the last one closes') hers.disk.letGo()
+			}
+			if (landing === 'at the end') {
+				await Bun.sleep(50)
+				hers.disk.letGo()
+			}
+			await Promise.all(closed)
+			await Bun.sleep(saveWaits * 3)
+			await settle()
+			const game = `closed ${order.join()}, saves ${landing}, ${does}`
+			for (const [who, names] of Object.entries(have())) if (names.join() !== (does === 'types' ? 'first,hers1,hers2' : 'first,his1')) wrong.push(`${game}: ${who} has ${names.join()}`)
+			wrong.push(...copies().map((copy) => `${game}: ${copy}`))
+		})
+	while (games.length) await Promise.all(games.splice(0, 9).map(play))
+	return wrong
+}
 
 /** Where the note is closed with something of hers in it, not live, as another program holds its file. */
 async function closedHeld(kind: SlowKind, then: (hers: Three['hers'], closed: Promise<void>) => Promise<void>): Promise<string[]> {

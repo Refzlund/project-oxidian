@@ -1,7 +1,7 @@
 import { afterAll, expect, mock, spyOn, test } from 'bun:test'
 import { closedAlone, closedThenQuit, closedWhile, closings, pluginStandIn, type NoteKind } from '../../testing/closing-panes'
 import { playedSlowly, savesBeforeLive, savesOfNewPanes, savesOfTwoPanes, type SlowKind } from '../../testing/slow-disk'
-import { closedThenReplaced, quitWhileClosing, quitWhileSaving, quitWhileTyping, readsOfTwoPanes } from '../../testing/two-panes'
+import { allClosedAtOnce, closedThenReplaced, quitWhileClosing, quitWhileSaving, quitWhileTyping, readsOfTwoPanes } from '../../testing/two-panes'
 import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
 import { TextFileViewStandIn } from '../../testing/text-file-view'
 import { parseCell } from './address'
@@ -142,3 +142,8 @@ test('closed while another program holds the file, and that puts another file in
 test.each([['', true], [', without sync', false]] as const)('Obsidian quits while she is still typing in it%s: that is saved too', async (_, live) => {
 	expect(await quitWhileTyping(sheetNote, live)).toEqual(['first', 'hers1'])
 }, 30_000)
+
+// Mutant killed: a save under way taken for what the file holds, against which another pane's save took out what was typed last.
+test('she closes one, two or three panes of it at once, in any order, their saves landing early or late: all of hers is in it, and what she took out isn’t', async () => {
+	expect(await allClosedAtOnce(sheetNote)).toEqual([])
+}, 60_000)

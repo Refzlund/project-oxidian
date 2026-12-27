@@ -90,6 +90,9 @@ export function hasHere(awareness: object, text: string): boolean {
 	return !!seen && (seen.inNote === text || [...seen.saving.values()].includes(text))
 }
 
+/** The file's last text that is in the note, whichever pane saved it or took it in. None where no view of the note asks here. */
+export const lastHere = (awareness: object): string | undefined => diskSeen.get(awareness)?.inNote
+
 /** Another number than before: a pane of the note has saved, or taken something in. */
 export const turnsOf = (awareness: object): number => diskSeen.get(awareness)?.turns ?? 0
 

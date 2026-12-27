@@ -1,6 +1,7 @@
 import type { App, View } from 'obsidian'
 import { LiveText, PUT_OVER, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
 import { isLiveHost, type LiveHost, type LiveLink } from '../../shared/live-view'
+import { hasHere, lastHere } from '../../shared/disk-seen'
 import { reported } from '../../shared/reported'
 import { OwnProperties } from './own-properties'
 
@@ -61,7 +62,8 @@ function lastSaved(host: LiveHost, path: string): string | undefined {
  *   a view that can't say is known by the texts it had, `Bound.texts`). A view still on it releases it, and so does an
  *   opening the view never fed: the file is merged as any save, so a save the view makes is never overwritten by a queued
  *   write.
- *   Merged against what Obsidian last saved from the view (`lastSavedData`), so an older save isn't taken for an edit
+ *   Merged against the file's last text that is in the note, whichever pane saved it (`disk-seen.ts`), or for a view that says
+ *   nothing there, against what Obsidian last saved from it (`lastSavedData`), so an older save isn't taken for an edit
  *   (undoing a later change, or clashing with an edit taken in since).
  * → KEY: a renamed note keeps its view bound and syncing (`fileRenamed`): it never left the note. The view is told
  *   (`liveRenamed`), as one Obsidian is closing gets no `onRename` of its own.
@@ -264,7 +266,8 @@ export class ViewBindings {
 		try {
 			if (left) {
 				this.leaving.set(host, bound)
-				bound.live.close(() => bound.saved, (text) => bound.texts.has(printOf(text)))
+				// (Of all its panes here: another one's save may land after this one's, and is no more a program's than this one's is.)
+				bound.live.close(() => lastHere(bound.awareness) ?? bound.saved, (text) => hasHere(bound.awareness, text) || bound.texts.has(printOf(text)))
 			} else bound.live.release(base)
 		} finally {
 			asked(() => host.liveAttach(null))
