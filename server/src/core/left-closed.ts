@@ -1,5 +1,5 @@
 import { backedUp, foldPath, isBackupOf, isCompanion, stemOf } from '@oxidian/paths';
-import { EMPTY_FACTS, LIMITS, type CommitOp, type Level, type MarkedFolder } from '@oxidian/protocol';
+import { EMPTY_FACTS, LIMITS, type CommitOp, type Level, type MarkedFolder, type PathSetting } from '@oxidian/protocol';
 import { AGENT_EDITOR } from './access';
 import { WAITS } from './agent-made';
 import { getFile, pathKey, type FileRow } from './rows';
@@ -909,10 +909,26 @@ export class LeftClosed {
 		}
 		this.set(person, folder, 'hidden');
 		for (const inner of this.markedIn(person, folder)) {
+			// (It had a mark of its own there: see below.)
+			if (this.hasMark(person, inner.was)) continue;
 			this.set(person, inner.folder, null);
 			this.sql.run('DELETE FROM marked_closed WHERE person = ? AND folder_key = ?', person, foldPath(inner.folder));
 		}
+		// What had a mark of its own in the old one has it in the new one, too: its files may come after the others.
+		for (const { target } of this.folderMarks(person)) {
+			const is = folder + target.slice(was.length);
+			if (inside(target, was) && !this.hasMark(person, is)) this.set(person, is, 'hidden');
+		}
 		this.tellOf(person, was, folder);
+	}
+
+	/** A person's own marks that make a folder Private. */
+	private folderMarks(person: string): PathSetting[] {
+		return this.sharing.pathSettings(person).filter((mark) => mark.kind === 'folder' && mark.level === 'hidden');
+	}
+
+	private hasMark(person: string, folder: string): boolean {
+		return this.folderMarks(person).some((mark) => foldPath(mark.target) === foldPath(folder));
 	}
 
 	private set(person: string, folder: string, level: 'hidden' | null): void {
@@ -941,18 +957,13 @@ export class LeftClosed {
 		return this.sql.all<MarkedFolder & { folder_key: string }>('SELECT folder, was, folder_key FROM marked_closed WHERE person = ? AND off_at IS NULL ORDER BY folder', person).flatMap(({ folder, was, folder_key }) => (marks.has(folder_key) ? [{ folder, was }] : []));
 	}
 
-	/** A person sets a folder's mark, or takes it off. From then on it's their own word. */
+	/** A person sets a folder's mark, or takes it off. From then on it's their own word, for that folder alone: one inside it has its own. */
 	marks(person: string, folder: string, level: 'hidden' | null): void {
 		if (this.marking) return;
 		const key = foldPath(folder);
 		if (level) {
 			this.sql.run('DELETE FROM marked_closed WHERE person = ? AND folder_key = ?', person, key);
 			return;
-		}
-		// (Those that were set here inside it, too.)
-		for (const inner of this.markedIn(person, folder)) {
-			this.sql.run('UPDATE marked_closed SET off_at = ? WHERE person = ? AND folder_key = ?', this.now(), person, foldPath(inner.folder));
-			this.set(person, inner.folder, null);
 		}
 		this.sql.run('UPDATE marked_closed SET off_at = ? WHERE person = ? AND folder_key = ?', this.now(), person, key);
 	}

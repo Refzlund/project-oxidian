@@ -173,7 +173,7 @@ test('folders that are Private under a new name: with nothing else in the list t
 	expect(released).toEqual(['Journal hidden'])
 	yes = false
 	await press('Share all 2')
-	expect(asked).toEqual(['Take the Private mark off “Trip” and “Work/Me”? Others get what is in them after about 30 seconds.'])
+	expect(asked).toEqual(['Take the Private mark off “Trip” and “Work/Me”? Others get what is in them after about 30 seconds, except what has a Private mark of its own.'])
 	expect(released).toHaveLength(1)
 	yes = true
 	await press('Share all 2')

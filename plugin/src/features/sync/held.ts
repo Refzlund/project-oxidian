@@ -36,7 +36,7 @@ export function unreadNotesText(n: number, why: Unreadable): string {
 }
 
 /** What is asked before folders' marks are taken off. */
-export const unmarkQuestion = (folders: readonly string[]): string => `Take the Private mark off ${listed(folders.map((folder) => `“${cut(folder, 120)}”`), 10)}? Others get what is in ${folders.length === 1 ? 'it' : 'them'} after about 30 seconds.`
+export const unmarkQuestion = (folders: readonly string[]): string => `Take the Private mark off ${listed(folders.map((folder) => `“${cut(folder, 120)}”`), 10)}? Others get what is in ${folders.length === 1 ? 'it' : 'them'} after about 30 seconds, except what has a Private mark of its own.`
 
 /** Why one of your files isn't shared yet, in a sentence. */
 export function describeHeld(f: HeldFile): string {
