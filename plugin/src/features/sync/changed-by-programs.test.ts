@@ -1072,6 +1072,20 @@ describe('another program saves a note that is open in a tab, while somebody typ
 					expect(pc.events.filter(({ type }) => type === 'conflict')).toEqual([])
 				})
 
+	test('it had read the text before the tab last saved, and she typed two words in a row that are in all of its lines: all of hers stay', async () => {
+		const before = `first by the program\n${PLAN}`
+		put({ [PATH]: before })
+		await world.settle()
+		readSince(pc)
+		const view = await tab()
+		view.type('a walk by the sea\nand home again\n')
+		await view.save()
+		put({ [PATH]: `second by the program\n${before}` })
+		vault.changed(PATH)
+		await until(() => view.getViewData().startsWith('second'))
+		await allThere(view, `second by the program\n${before}a walk by the sea\nand home again\n`)
+	})
+
 	test('the same word: the note has what was typed, and what the program wrote lies beside it', async () => {
 		const view = await tab()
 		view.set(PLAN.replace('for all', 'for hers'))

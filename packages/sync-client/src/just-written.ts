@@ -13,7 +13,7 @@ import { textDiff } from '@oxidian/notes';
 
 	→ KEY: an older text counts only with proof: what came since isn't in what was saved, wherever, and what was taken out since is in it. Else it's a
 	  change of the last text, as if there were none of this. (Not one word alone: two people write "the" on the same day. Two in a row, or half of
-	  all that came, say that it was read.)
+	  all that came, say that it was read. But not two that the older text has somewhere: a program's lines are often alike.)
 	→ KEY: proof isn't enough where it can be read either way: the program changed nothing but what came since, or put something else in its place.
 	  Then the older text counts only for a moment (`HARDLY_MS`, `PLUGIN_MS`), since a program that saves an old text does so right after reading it.
 	→ KEY: a program that saves an older text as it was, to the letter, takes out what came since. One that had only read it has no reason to save it.
@@ -253,10 +253,13 @@ export class JustWritten {
 		return (back && older(held!, both(came, back.words), both(more, back.words))) ?? older(text, came, more);
 	}
 
-	/** Whether what was saved has two words in a row that came since the older text. */
+	/** Whether what was saved has two words in a row that came since the older text, and that this has nowhere. */
 	private hasPairs(older: string, last: string, now: string): boolean {
 		const its = changeOf(older, now, pairsOf)?.words;
-		return !!its && [...(changeOf(older, last, pairsOf)?.words ?? [])].some(([pair, n]) => n > 0 && (its.get(pair) ?? 0) > 0);
+		const shared = [...(changeOf(older, last, pairsOf)?.words ?? [])].filter(([pair, n]) => n > 0 && (its?.get(pair) ?? 0) > 0);
+		if (!shared.length) return false;
+		const had = new Set(older.split('\n').flatMap(pairsOf));
+		return shared.some(([pair]) => !had.has(pair));
 	}
 
 	/**

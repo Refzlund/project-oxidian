@@ -50,6 +50,15 @@ describe('a program read the file before what was just written into it', () => {
 		expect(wrote(rows.join(''), rows.filter((row) => row !== apple).join(''), last).saved(withLine(rows.join('')))).toBe(withLine(rows.join('')));
 	});
 
+	test('and adds a line like those that it had added before, with two words in it that were typed as well', () => {
+		const before = `- one by the program\n${PLAN}`;
+		const last = `${before}a walk by the sea and home again\n`;
+		expect(wrote(before, last).saved(`- two by the program\n${before}`)).toBe(`- two by the program\n${last}`);
+		// (One of its own lines came in once more, with what was typed.)
+		const twice = `- one by the program\n${last}`;
+		expect(wrote(before, twice).saved(`- two by the program\n${before}`)).toBe(`- two by the program\n${twice}`);
+	});
+
 	test('and both wrote at the end: both are there, if that was hardly a moment ago', () => {
 		expect(wrote(PLAN, `${PLAN}his line\n`).saved(`${PLAN}a row\n`)).toBe(`${PLAN}his line\na row\n`);
 	});
