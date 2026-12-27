@@ -2098,8 +2098,9 @@ export class VaultCore {
 			ops,
 			{
 				create: (fileId, updates, path) => {
-					this.pdfNotes.made(fileId, path, p.device, updates);
-					return this.segments.create(fileId, updates, path);
+					const facts = this.segments.create(fileId, updates, path);
+					this.pdfNotes.made(fileId, path, p.device, () => this.segments.text(fileId));
+					return facts;
 				},
 				annotations: (reader, op, updates, isUnsure) =>
 					this.pdfNotes.arrives(reader, p.device, op, updates, isUnsure, {
@@ -2130,7 +2131,9 @@ export class VaultCore {
 		if (ops.some((op) => op.op === 'folder' || op.op === 'rename')) this.enforceOpen();
 		for (const [i, op] of ops.entries()) if (op.op === 'folder' && results[i].ok) this.folderState.folderMoved(op.from, op.to, reader.person);
 		for (const person of this.people.agents.logBrakes()) this.nudge('agents', person);
-		if (results.some((r) => r.ok || r.joined)) this.announceHead();
+		// → GOTCHA: not for an answer that only says what is there already (`had`): its device, told of a change, would look, find its note
+		//   unanswered still, and send it again at once, for as long as the answers get lost.
+		if (results.some((r) => r.ok || (r.joined && !r.had))) this.announceHead();
 		return results;
 	}
 
@@ -2626,7 +2629,8 @@ export class VaultCore {
 		let splitKey = '';
 		// What was drawn on a PDF with no connection comes in one piece, in a catch-up, and may be as much as a first save. Refused, all of it
 		// would go from the PDF, and a mark that was deleted with it would be back.
-		const max = !from && pdfOfNote(row.path) !== null ? LIMITS.noteLiveMax : LIMITS.segmentHardCap;
+		// → KEY: only of one part: the split below stops after the first that is too large, and one left as it is takes no stroke any more.
+		const max = !from && parts.length === 1 && pdfOfNote(row.path) !== null ? LIMITS.noteLiveMax : LIMITS.segmentHardCap;
 		let result: true | null;
 		try {
 			result = this.sql.tx(() => {

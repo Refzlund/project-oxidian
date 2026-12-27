@@ -89,7 +89,7 @@ function objectIn(raw: string): Json | null {
 const canonical = (value: unknown): string =>
 	JSON.stringify(value, (_key, inner: unknown) => (isObject(inner) ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1))) : inner));
 
-/** Reads a closed block of `text`. */
+/** Reads a block of `text`; of one that isn't closed, all but its last line. */
 function readBlock(text: string, block: FencedBlock): Block {
 	const closeFrom = text.lastIndexOf('\n', block.to - 1) + 1;
 	const read: Block = { closeFrom, header: null, lines: [], shown: new Map(), markEnd: block.contentFrom };
@@ -132,10 +132,13 @@ export function idsIn(text: string): Set<string> {
 	return new Set([...(block?.closed ? readBlock(text, block).shown.keys() : []), ...readLines(text).map(({ id }) => id)]);
 }
 
-/** How large the PDF is that an annotations note was made for (bytes), as its header says; null when it doesn't. */
+/**
+ * How large the PDF is that an annotations note was made for (bytes), as its header says; null when it doesn't.
+ * @param text - the note, or only its beginning: the header is the first line of its marks
+ */
 export function pdfSizeIn(text: string): number | null {
 	const block = findFencedBlocks(text, pdfNoteLanguage)[0];
-	const size = block?.closed ? readBlock(text, block).header?.value?.size : undefined;
+	const size = block ? readBlock(text, block).header?.value?.size : undefined;
 	return typeof size === 'number' ? size : null;
 }
 

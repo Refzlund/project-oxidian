@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { LIMITS, toBase64, type CommitResult } from '@oxidian/protocol';
-import { freshDocument, joinTexts } from '@oxidian/notes';
+import { applyChange, freshDocument, joinTexts, layoutText } from '@oxidian/notes';
 import { idsIn } from '@oxidian/notes/pdf-notes';
 import { textHash } from '../src/core/text-hash';
 import { offline, online, until, World, type TestDevice } from './harness';
@@ -166,6 +166,19 @@ describe('the answer to a second note', () => {
 		expect(arthur.fs.text(note)).toBe(text);
 	});
 
+	test('the others are told of what was joined, and of nothing when it had only got lost', async () => {
+		await withNote('a1');
+		const core = world.server.core(world.vault) as unknown as { announceHead(): void };
+		const announce = core.announceHead.bind(core);
+		let told = 0;
+		core.announceHead = () => (told++, announce());
+		await sent(basia, note, noteWith(stroke('b1')));
+		expect(told).toBeGreaterThan(0);
+		told = 0;
+		await sent(basia, note, noteWith(stroke('b1'), stroke('b2')), again);
+		expect(told).toBe(0);
+	});
+
 	test('of one it made, too; and not of a text that another device sent, nor to who got an answer', async () => {
 		const first = noteWith(stroke('a1'), stroke('a2'));
 		await sent(arthur, note, first);
@@ -218,6 +231,19 @@ describe('a PDF that moved or went', () => {
 		expect(await sent(carl, note, madeFor(5, stroke('c1')))).toMatchObject({ ok: true });
 		await world.settle();
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['c1'] });
+	});
+
+	test('one of many marks, sent in several parts, too', async () => {
+		await arthur.fs.rename(pdf, 'Read/Paper.pdf');
+		arthur.engine.fileRenamed(pdf, 'Read/Paper.pdf');
+		await arthur.engine.syncNow();
+		const marks = Array.from({ length: 700 }, (_, n) => stroke(`c${n}`, { points: Array.from({ length: 100 }, () => [123, 456]) }));
+		const parts = layoutText(madeFor(5, ...marks), { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap })!;
+		expect(parts.length).toBeGreaterThan(1);
+		const [result] = await carl.engine.api.commit([{ op: 'note', path: note, update: '', segments: parts.map((part) => toBase64(freshDocument(part))), mtime: 1 }]);
+		expect(result.ok).toBe(true);
+		await world.settle();
+		for (const d of [arthur, basia, carl]) expect(Object.entries(notesOf(d)).map(([path, ids]) => [path, ids.length])).toEqual([['Read/Paper.pdf.annotations.md', 700]]);
 	});
 
 	test('a second one joins the first there, and leaves the old place', async () => {
@@ -450,6 +476,30 @@ describe('large notes', () => {
 		expect(idsIn(carl.fs.text(note)!).size).toBe(1050);
 		expect(carl.fs.text(note)).toBe(arthur.fs.text(note));
 	});
+
+	test('an earlier version that puts marks into several parts at once leaves none of them too large', async () => {
+		const drawn = (who: string, count: number) => Array.from({ length: count }, (_, n) => stroke(`${who}${n}`, { points: Array.from({ length: 300 }, (_, at) => [at, n, 0.5]) }));
+		const [first, between, last] = [drawn('a', 400), drawn('m', 60), drawn('b', 400)];
+		arthur.fs.put(note, noteWith(...first, ...between, ...last));
+		await world.settle();
+		const { fileId } = (await arthur.engine.api.snapshot()).files.find((file) => file.path === note)!;
+		const open = (await arthur.engine.openNote(note))!;
+		for (const lines of [last, first]) {
+			const at = joinTexts(open.segments()).indexOf(lines[0]);
+			applyChange(open.segments(), at, at + lines.join('\n').length + 1, '', 'editor');
+			await world.settle();
+		}
+		open.close();
+		await world.settle();
+		const { versions } = await arthur.engine.api.noteVersions(fileId);
+		const ids = await Promise.all(versions.map(async ({ n }) => idsIn((await arthur.engine.api.noteVersion(fileId, n)).text).size));
+		await arthur.engine.api.restoreNote(fileId, versions[ids.indexOf(860)].n);
+		await world.settle();
+		expect(idsIn(basia.fs.text(note)!).size).toBe(860);
+		const core = world.server.core(world.vault);
+		const sizes = core['segments'].layout(fileId).keys.map((key) => core['notes'].text(key).length);
+		expect(sizes.filter((size) => size > LIMITS.segmentHardCap)).toEqual([]);
+	}, 30_000);
 
 	test('one that takes more at once than a segment holds has it in several, also for who has it open', async () => {
 		await withNote('a1', 'gone');

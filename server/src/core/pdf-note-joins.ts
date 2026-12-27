@@ -60,12 +60,14 @@ export class PdfNotes {
 		if (reader.agent) return null;
 		const plain = parseConflictName(op.path)?.original ?? op.path;
 		if (pdfOfNote(plain) === null) return null;
-		const text = textIn(updates);
-		const place = this.placeOf(reader, plain, pdfSizeIn(text));
+		// → KEY: a first note is all of a PDF's marks, megabytes of them, and decoding them takes several times that: whole only where they're needed.
+		const place = this.placeOf(reader, plain, pdfSizeIn(textIn(updates.slice(0, 1))));
 		if (!place) return null;
 		const atOnce = !this.sharing.newFileHeld(place.pdf);
-		const sent = asMade(reader, op, op.path, text, this.now());
-		const there = asMade(reader, op, place.path, text, this.now());
+		let whole: string | undefined;
+		const textOf = () => (whole ??= textIn(updates));
+		const sent = () => asMade(reader, op, op.path, textOf(), this.now());
+		const there = () => asMade(reader, op, place.path, textOf(), this.now());
 		const mayStandIn = (from: FileRow[], into: FileRow) => {
 			if (isUnsure() || from.some((row) => this.sharing.agentMade.isCopyOfClosed(row))) return false;
 			return this.sharing.mayStandIn(from, into, from.flatMap((row) => this.sharing.leftClosed.wouldWait(row, { person: reader.person, device }, wordOf(op))));
@@ -73,10 +75,11 @@ export class PdfNotes {
 
 		const first = this.firstOf(reader, place);
 		if (first) {
-			if (!mayStandIn([sent, there], first)) return { atOnce };
+			if (!mayStandIn(op.path === place.path ? [sent()] : [sent(), there()], first)) return { atOnce };
 			// (Not when the first is elsewhere: this one goes from where its device has it, so what is new in it has to go in now.)
 			const had = op.unanswered && op.path === place.path ? this.had(first.file_id, device) : undefined;
 			if (had) return { joins: { first, join: () => undefined, had }, atOnce };
+			const text = textOf();
 			const joined = joinPdfNotes(live.textOf(first.file_id), text, this.deleted(first.file_id));
 			if (!joined || joined.hides || !this.sharing.staysWithAll(first, factsOf(first.path, joined.text, true).facts)) return { atOnce };
 			const join = () => {
@@ -87,7 +90,7 @@ export class PdfNotes {
 			return { joins: { first, join }, atOnce };
 		}
 		// The PDF moved while its first note was on its way: that goes beside it.
-		const follows = place.path !== op.path && !parseConflictName(op.path) && !this.files.seenAt(reader, place.path) && mayStandIn([sent], there);
+		const follows = place.path !== op.path && !parseConflictName(op.path) && !this.files.seenAt(reader, place.path) && mayStandIn([sent()], there());
 		return follows ? { path: place.path, atOnce } : { atOnce };
 	}
 
@@ -126,12 +129,15 @@ export class PdfNotes {
 			.find((row) => people.includes(row.owner) && (this.sharing.opensSoon(reader.person, row) || (this.sharing.level(reader, row) === 'edit' && this.files.shownPath(reader, row).toLowerCase() === path.toLowerCase())));
 	}
 
-	/** An annotations note was made: from now on every deletion in it is known. Any other note is passed over. */
-	made(fileId: string, path: string, device: string | null, updates: readonly Uint8Array[]): void {
+	/**
+	 * An annotations note was made: from now on every deletion in it is known. Any other note is passed over.
+	 * @param textOf - its text
+	 */
+	made(fileId: string, path: string, device: string | null, textOf: () => string): void {
 		if (pdfOfNote(path) === null) return;
 		// (An empty id stands for "since it was made".)
 		this.remember(fileId, ['']);
-		this.sent(fileId, device, textIn(updates));
+		this.sent(fileId, device, textOf());
 	}
 
 	/** A note holds what a device sent of it. Its answer may not get there: see `had`. */
