@@ -765,6 +765,20 @@ describe('saving while a change arrives from elsewhere', () => {
 		expect(session.spreadsheet.cells.find((c) => c.cell === 'A1')?.input).toBe('ours')
 	})
 
+	test.each([
+		['bold here, a new text in the file', '**b**', 'new'],
+		['a new text here, bold in the file', 'new', '**b**']
+	])('%s, before it is saved: both are kept, here and in the file', async (_, here, there) => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1', B2: 'b' }) }, 'Budget')
+		session.type('B2', here)
+		vault.outside('Budget', noteText({ A1: '1', B2: there }))
+		await settle()
+		await view.save()
+		await settle()
+		expect(inputIn(vault.disk('Budget'), 'B2')).toBe('**new**')
+		expect(session.spreadsheet.cells.find((c) => c.cell === 'B2')?.input).toBe('**new**')
+	})
+
 	test('our own save’s write isn’t taken for an outside change', async () => {
 		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
 		session.type('A1', '2')

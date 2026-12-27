@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import { columnName, parseRange } from './address'
 import { parseSheet, serializeSheet } from './format'
 import { mergeSheets } from './merge'
 import { chartDefinitionOf, emptySpreadsheet, type CellData, type SheetChartData, type Spreadsheet } from './model'
+import { sortRange } from './sort'
+import { deleteLines, insertLines, moveLines } from './structure'
 
 /** A base spreadsheet: one sheet, a few cells, a named range and a chart. */
 function base(): Spreadsheet {
@@ -359,5 +362,338 @@ describe('merging cell comments per thread', () => {
 		const { spreadsheet, conflicts } = mergeSheets(b, ours, theirs)
 		expect(cellOf(spreadsheet, 'A1')?.comments).toEqual([{ thread: 't1', x: ['left', 1], y: ['top', 1] }])
 		expect(conflicts).toEqual(['cell s1!A1'])
+	})
+})
+
+describe('a look on one side and a text on the other, made at the same moment: both kept', () => {
+	/** A sheet: a header row, records a (qty 5) and b (qty 7), c (qty 9) below, and D1 doubling b's qty. */
+	const start = (): Spreadsheet => ({
+		...emptySpreadsheet(),
+		cells: [
+			['A1', 'tag'],
+			['B1', 'qty'],
+			['D1', '=B3*2'],
+			['A2', 'a'],
+			['B2', '5'],
+			['A3', 'b'],
+			['B3', '7'],
+			['A4', 'c'],
+			['B4', '9']
+		].map(([cell, input]) => ({ sheet: 's1', cell, input }))
+	})
+	/** `from` with D1's input made `input` (and, when given, its number format `format`). */
+	const d1 = (from: Spreadsheet, input: string, format?: CellData['format']) =>
+		edited(from, (s) => {
+			cellOf(s, 'D1')!.input = input
+			if (format) cellOf(s, 'D1')!.format = format
+		})
+	/** Every cell of a spreadsheet as its block writes it: the same text whichever side was ours. */
+	const text = (merged: Spreadsheet) => serializeSheet(merged)
+
+	/**
+	 * @description Merges `x` and `y` both ways, each device merging with itself as ours, and checks the two agree.
+	 * @returns the merge at the device that made `x`
+	 */
+	function bothWays(b: Spreadsheet, x: Spreadsheet, y: Spreadsheet) {
+		const atX = mergeSheets(b, x, y)
+		const atY = mergeSheets(b, y, x)
+		expect(text(atX.spreadsheet)).toBe(text(atY.spreadsheet))
+		expect(atY.conflicts).toEqual(atX.conflicts)
+		return atX
+	}
+
+	describe('combined, in both directions, nobody told', () => {
+		const cases: [string, string, string, string, string][] = [
+			['bold against a retype', '=B3*2', '**=B3*2**', '=B2*2', '**=B2*2**'],
+			['italic against a retype', '=B3*2', '*=B3*2*', '=B2*2', '*=B2*2*'],
+			['strikethrough against a retype', '=B3*2', '~~=B3*2~~', '=B2*2', '~~=B2*2~~'],
+			['highlight against a retype of a text', 'b', '==b==', 'c', '==c=='],
+			['7 typed over the formula against bold', '=B3*2', '**=B3*2**', '7', '**7**'],
+			['bold taken off against a retype inside it', '**=B3*2**', '=B3*2', '**=B2*2**', '=B2*2']
+		]
+		for (const [name, was, look, typed, combined] of cases) {
+			test(name, () => {
+				const b = d1(start(), was)
+				const merged = bothWays(b, d1(b, look), d1(b, typed))
+				expect(cellOf(merged.spreadsheet, 'D1')).toEqual({ sheet: 's1', cell: 'D1', input: combined })
+				expect(merged.conflicts).toEqual([])
+			})
+		}
+
+		test('with a row inserted below it on the look’s side, the records that moved move and D1 is combined', () => {
+			const b = start()
+			const look = edited(insertLines(b, 's1', 'row', 3, 1), (s) => (cellOf(s, 'D1')!.input = '**=B3*2**'))
+			// (Premise: c moved down a row on the look’s side, and D1 reads nothing that moved, so it was only made bold there.)
+			expect([cellOf(look, 'A5')?.input, cellOf(look, 'A4'), cellOf(look, 'D1')?.input]).toEqual(['c', undefined, '**=B3*2**'])
+			const merged = bothWays(b, look, d1(b, '=B2*2'))
+			expect(cellOf(merged.spreadsheet, 'D1')!.input).toBe('**=B2*2**')
+			expect([cellOf(merged.spreadsheet, 'A4'), cellOf(merged.spreadsheet, 'A5')?.input, cellOf(merged.spreadsheet, 'B5')?.input]).toEqual([undefined, 'c', '9'])
+			expect(merged.conflicts).toEqual([])
+		})
+
+		test('with a row inserted below it on the text’s side, the same', () => {
+			const b = start()
+			const typed = edited(insertLines(b, 's1', 'row', 3, 1), (s) => (cellOf(s, 'D1')!.input = '=B2*2'))
+			const merged = bothWays(b, d1(b, '**=B3*2**'), typed)
+			expect(cellOf(merged.spreadsheet, 'D1')!.input).toBe('**=B2*2**')
+			expect([cellOf(merged.spreadsheet, 'A4'), cellOf(merged.spreadsheet, 'A5')?.input]).toEqual([undefined, 'c'])
+			expect(merged.conflicts).toEqual([])
+		})
+
+		test('three devices: A’s bold and B’s retype, then C’s change elsewhere, in every order: one text', () => {
+			const b = start()
+			const [a, bee, c] = [d1(b, '**=B3*2**'), d1(b, '=B2*2'), edited(b, (s) => s.cells.push({ sheet: 's1', cell: 'A6', input: 'note' }))]
+			const orders = [
+				mergeSheets(b, mergeSheets(b, a, bee).spreadsheet, c),
+				mergeSheets(b, c, mergeSheets(b, bee, a).spreadsheet),
+				mergeSheets(b, mergeSheets(b, a, c).spreadsheet, bee),
+				mergeSheets(b, bee, mergeSheets(b, c, a).spreadsheet),
+				mergeSheets(b, mergeSheets(b, c, bee).spreadsheet, a)
+			]
+			for (const merged of orders) {
+				expect(text(merged.spreadsheet)).toBe(text(orders[0].spreadsheet))
+				expect(merged.conflicts).toEqual([])
+			}
+			expect([cellOf(orders[0].spreadsheet, 'D1')!.input, cellOf(orders[0].spreadsheet, 'A6')!.input]).toEqual(['**=B2*2**', 'note'])
+		})
+
+		test('bold and a percent format against a retype: the text in the look, the format whole', () => {
+			const b = start()
+			const merged = bothWays(b, d1(b, '**=B3*2**', { kind: 'percent', decimals: 1 }), d1(b, '=B2*2'))
+			expect(cellOf(merged.spreadsheet, 'D1')).toEqual({ sheet: 's1', cell: 'D1', input: '**=B2*2**', format: { kind: 'percent', decimals: 1 } })
+			expect(merged.conflicts).toEqual([])
+			expect(merged.spreadsheet.cells.filter((cell) => cell.format && !cell.format.kind)).toEqual([])
+		})
+
+		test('bold and a fill against a retype: the text in the look, the fill kept', () => {
+			const b = start()
+			const look = edited(d1(b, '**=B3*2**'), (s) => (cellOf(s, 'D1')!.style = { fill: 'red' }))
+			const merged = bothWays(b, look, d1(b, '=B2*2'))
+			expect(cellOf(merged.spreadsheet, 'D1')).toEqual({ sheet: 's1', cell: 'D1', input: '**=B2*2**', style: { fill: 'red' } })
+			expect(merged.conflicts).toEqual([])
+		})
+
+		test('beside a format left without its kind elsewhere in the same merge, that format is still made whole', () => {
+			const b = edited(start(), (s) => (cellOf(s, 'B2')!.format = { kind: 'percent' }))
+			const ours = edited(d1(b, '**=B3*2**'), (s) => delete cellOf(s, 'B2')!.format)
+			const theirs = edited(d1(b, '=B2*2'), (s) => (cellOf(s, 'B2')!.format = { kind: 'percent', decimals: 3 }))
+			const merged = bothWays(b, ours, theirs)
+			expect([cellOf(merged.spreadsheet, 'D1')!.input, cellOf(merged.spreadsheet, 'B2')!.format]).toEqual(['**=B2*2**', { kind: 'percent', decimals: 3 }])
+			expect(merged.conflicts).toEqual([])
+		})
+	})
+
+	describe('still a conflict: ours kept and the cell reported, as before', () => {
+		const cases: [string, string, string, CellData['format']?][] = [
+			['two retypes', '=B2*2', '=B2*3'],
+			['italic against bold', '*=B3*2*', '**=B3*2**'],
+			['a retype made bold against a bold', '**=B2*2**', '**=B3*2**'],
+			['a retype made italic against a bold', '*=B2*2*', '**=B3*2**'],
+			['a retype made bold against a retype', '**=B2*2**', '=B2*3'],
+			['a retype with a percent format against a bold', '=B2*2', '**=B3*2**', { kind: 'percent' }]
+		]
+		for (const [name, ours, theirs, format] of cases) {
+			test(name, () => {
+				const b = start()
+				for (const [mine, other] of [
+					[d1(b, ours, format), d1(b, theirs)],
+					[d1(b, theirs), d1(b, ours, format)]
+				]) {
+					const { spreadsheet, conflicts } = mergeSheets(b, mine, other)
+					expect(cellOf(spreadsheet, 'D1')!.input).toBe(cellOf(mine, 'D1')!.input)
+					expect(conflicts).toEqual(['cell s1!D1'])
+				}
+			})
+		}
+
+		test('a row inserted above, a record in every row of the column: the one shifted into D2 is D1’s, so nothing is combined', () => {
+			const b = edited(start(), (s) => s.cells.push({ sheet: 's1', cell: 'D2', input: '=B2*9' }))
+			// D1's record moves to D2 there, its reference following (B3 to B4); D2's to D3.
+			const inserted = insertLines(b, 's1', 'row', 0, 1)
+			const bold = edited(b, (s) => (cellOf(s, 'D2')!.input = '**=B2*9**'))
+			// (Premise: at D2 the inserter's side reads as a retype of D2 in D2's look, which alone would combine.)
+			expect([cellOf(inserted, 'D2')?.input, cellOf(inserted, 'D3')?.input]).toEqual(['=B4*2', '=B3*9'])
+			for (const [ours, theirs] of [
+				[bold, inserted],
+				[inserted, bold]
+			]) {
+				const { spreadsheet, conflicts } = mergeSheets(b, ours, theirs)
+				expect(cellOf(spreadsheet, 'D2')!.input).toBe(cellOf(ours, 'D2')!.input)
+				expect(spreadsheet.cells.filter((cell) => cell.input === '**=B4*2**')).toEqual([])
+				expect(conflicts).toEqual(['cell s1!D2'])
+			}
+		})
+	})
+})
+
+describe('a change to the lines on one side puts another record at the address: nothing combined, ours kept and reported, as before', () => {
+	/** A sheet of the given inputs on Sheet 1, by address. */
+	const sheetOf = (inputs: Record<string, string>): Spreadsheet => ({
+		...emptySpreadsheet(),
+		cells: Object.entries(inputs).map(([cell, input]) => ({ sheet: 's1', cell, input }))
+	})
+	/** `from` with the cell at `address` given `change`. */
+	const changed = (from: Spreadsheet, address: string, change: Partial<CellData>) => edited(from, (s) => Object.assign(cellOf(s, address)!, change))
+
+	/**
+	 * @description Merges `x` and `y` at both devices, each with itself as ours.
+	 * @returns both merges, `x`'s first
+	 */
+	const atBoth = (b: Spreadsheet, x: Spreadsheet, y: Spreadsheet) => [mergeSheets(b, x, y), mergeSheets(b, y, x)] as const
+	/** The inputs a merged spreadsheet holds, by address. */
+	const inputs = (merged: Spreadsheet) => Object.fromEntries(merged.cells.map((cell) => [cell.cell, cell.input]))
+
+	/** Column A: a tag, then x, y and z. */
+	const xyz = () => sheetOf({ A1: 'tag', A2: 'x', A3: 'y', A4: 'z' })
+
+	test('a row inserted above x on one side, y made bold on the other: x is not made bold', () => {
+		const b = xyz()
+		const [atBold, atInserter] = atBoth(b, changed(b, 'A3', { input: '**y**' }), insertLines(b, 's1', 'row', 1, 1))
+		expect(inputs(atBold.spreadsheet)).toEqual({ A1: 'tag', A3: '**y**', A4: 'y', A5: 'z' })
+		expect(inputs(atInserter.spreadsheet)).toEqual({ A1: 'tag', A3: 'x', A4: 'y', A5: 'z' })
+		expect([atBold.conflicts, atInserter.conflicts]).toEqual([['cell s1!A3'], ['cell s1!A3']])
+	})
+
+	test('a column inserted left of x on one side, y made bold on the other: x is not made bold', () => {
+		const b = sheetOf({ A1: 'tag', B1: 'x', C1: 'y', D1: 'z' })
+		for (const merged of atBoth(b, changed(b, 'C1', { input: '**y**' }), insertLines(b, 's1', 'col', 1, 1))) {
+			expect(merged.spreadsheet.cells.filter((cell) => cell.input === '**x**')).toEqual([])
+			expect(merged.conflicts).toEqual(['cell s1!C1'])
+		}
+	})
+
+	test('the same with y’s bold and a percent format: x is not made bold', () => {
+		const b = xyz()
+		for (const merged of atBoth(b, changed(b, 'A3', { input: '**y**', format: { kind: 'percent' } }), insertLines(b, 's1', 'row', 1, 1))) {
+			expect(merged.spreadsheet.cells.filter((cell) => cell.input === '**x**')).toEqual([])
+			expect(merged.conflicts).toEqual(['cell s1!A3'])
+		}
+	})
+
+	test('x’s row deleted on one side, x made bold on the other: y is not made bold', () => {
+		const b = xyz()
+		for (const merged of atBoth(b, changed(b, 'A2', { input: '**x**' }), deleteLines(b, 's1', 'row', 1, 1))) {
+			expect(merged.spreadsheet.cells.filter((cell) => cell.input === '**y**')).toEqual([])
+			expect(merged.conflicts).toEqual(['cell s1!A2'])
+		}
+	})
+
+	test('sorted by qty on one side, a’s tag made bold on the other: c’s tag is not made bold', () => {
+		const b = sheetOf({ A1: 'tag', B1: 'qty', A2: 'a', B2: '7', A3: 'b', B3: '5', A4: 'c', B4: '2' })
+		const valueAt = (row: number, col: number) => {
+			const input = cellOf(b, `${columnName(col)}${row + 1}`)?.input ?? ''
+			return input === '' || Number.isNaN(Number(input)) ? input : Number(input)
+		}
+		const sorted = sortRange(b, 's1', parseRange('A2:B4')!, [{ col: 1, descending: false }], false, valueAt)
+		// (Premise: c's record is at row 2 there.)
+		expect([cellOf(sorted, 'A2')?.input, cellOf(sorted, 'B2')?.input]).toEqual(['c', '2'])
+		for (const merged of atBoth(b, changed(b, 'A2', { input: '**a**' }), sorted)) {
+			expect(merged.spreadsheet.cells.filter((cell) => cell.input === '**c**')).toEqual([])
+			expect(merged.conflicts).toEqual(['cell s1!A2'])
+		}
+	})
+
+	test('a row inserted above r2 on one side, r3 retyped in its bold on the other: r2’s done is not lost, and it is reported', () => {
+		const b = sheetOf({ A1: 'status', A2: 'done', A3: '**done**', A4: 'open' })
+		const [atRetyper, atInserter] = atBoth(b, changed(b, 'A3', { input: '**late**' }), insertLines(b, 's1', 'row', 1, 1))
+		expect(inputs(atInserter.spreadsheet)).toEqual({ A1: 'status', A3: 'done', A4: '**done**', A5: 'open' })
+		expect(inputs(atRetyper.spreadsheet)).toEqual({ A1: 'status', A3: '**late**', A4: '**done**', A5: 'open' })
+		expect([atRetyper.conflicts, atInserter.conflicts]).toEqual([['cell s1!A3'], ['cell s1!A3']])
+	})
+
+	test('rows moved past each other, the same typed text in other looks: row 2 moved to row 4, B3 retyped late: r3’s record is not given it', () => {
+		const b = sheetOf({ B2: '**y**', B3: 'y', B4: '*y*' })
+		const moved = moveLines(b, 's1', 'row', 1, 1, 3)
+		// (Premise: r3’s `*y*` is at B3 there, and every cell of column B is still typed y: only its looks moved.)
+		expect(inputs(moved)).toEqual({ B2: 'y', B3: '*y*', B4: '**y**' })
+		const [atRetyper, atMover] = atBoth(b, changed(b, 'B3', { input: 'late' }), moved)
+		expect(inputs(atMover.spreadsheet)).toEqual({ B2: 'y', B3: '*y*', B4: '**y**' })
+		expect(inputs(atRetyper.spreadsheet)).toEqual({ B2: 'y', B3: 'late', B4: '**y**' })
+		expect([atRetyper.conflicts, atMover.conflicts]).toEqual([['cell s1!B3'], ['cell s1!B3']])
+	})
+
+	test('the same, with open in three looks in column A: r3’s record is not given it', () => {
+		const b = sheetOf({ A2: 'open', A3: '**open**', A4: '*open*', B2: '**y**', B3: 'y', B4: '*y*' })
+		for (const merged of atBoth(b, changed(b, 'B3', { input: 'late' }), moveLines(b, 's1', 'row', 1, 1, 3))) {
+			expect(merged.spreadsheet.cells.filter((cell) => cell.input === '*late*')).toEqual([])
+			expect(merged.conflicts).toEqual(['cell s1!B3'])
+		}
+	})
+
+	test('the accepted cost: a whole column or row made bold on one side, one cell of it retyped on the other: a conflict, as before', () => {
+		const b = sheetOf({ B2: 'a', B3: 'b', B4: 'c', C3: 'd', D3: 'e' })
+		const column = edited(b, (s) => s.cells.filter((cell) => cell.cell.startsWith('B')).forEach((cell) => (cell.input = `**${cell.input}**`)))
+		const row = edited(b, (s) => s.cells.filter((cell) => cell.cell.endsWith('3')).forEach((cell) => (cell.input = `**${cell.input}**`)))
+		for (const bold of [column, row])
+			for (const [ours, theirs] of [
+				[bold, changed(b, 'B3', { input: 'x' })],
+				[changed(b, 'B3', { input: 'x' }), bold]
+			]) {
+				const merged = mergeSheets(b, ours, theirs)
+				expect(cellOf(merged.spreadsheet, 'B3')!.input).toBe(cellOf(ours, 'B3')!.input)
+				expect(merged.conflicts).toEqual(['cell s1!B3'])
+			}
+	})
+
+	/** `from` with a row inserted above row 2 and a column before column B: every record from B2 on moves one cell down and right. */
+	const diagonal = (from: Spreadsheet) => insertLines(insertLines(from, 's1', 'row', 1, 1), 's1', 'col', 1, 1)
+
+	test('a row and a column inserted on one side, C3 (alone in its row and column) made bold on the other: x is not made bold', () => {
+		const b = sheetOf({ B2: 'x', C3: 'y' })
+		const moved = diagonal(b)
+		// (Premise: B2's x is at C3 there, and C3 has no other cell in its row or column on any side.)
+		expect(inputs(moved)).toEqual({ C3: 'x', D4: 'y' })
+		const [atBold, atMover] = atBoth(b, changed(b, 'C3', { input: '**y**' }), moved)
+		expect(inputs(atMover.spreadsheet)).toEqual({ C3: 'x', D4: 'y' })
+		expect(inputs(atBold.spreadsheet)).toEqual({ C3: '**y**', D4: 'y' })
+		expect([atBold.conflicts, atMover.conflicts]).toEqual([['cell s1!C3'], ['cell s1!C3']])
+	})
+
+	test('the same with done and **done**, r3 retyped **late** on the other: r2’s done is not lost unsaid', () => {
+		const b = sheetOf({ B2: 'done', C3: '**done**' })
+		const [atMover, atRetyper] = atBoth(b, diagonal(b), changed(b, 'C3', { input: '**late**' }))
+		expect(inputs(atMover.spreadsheet)).toEqual({ C3: 'done', D4: '**done**' })
+		expect(inputs(atRetyper.spreadsheet)).toEqual({ C3: '**late**', D4: '**done**' })
+		expect([atMover.conflicts, atRetyper.conflicts]).toEqual([['cell s1!C3'], ['cell s1!C3']])
+	})
+
+	test('the same with a formula, whose reference the change rewrote: it is known by the rest of it', () => {
+		const b = sheetOf({ B2: '=A9*2', C3: 'y' })
+		const moved = diagonal(b)
+		expect(inputs(moved)).toEqual({ C3: '=A10*2', D4: 'y' })
+		for (const merged of atBoth(b, changed(b, 'C3', { input: '**y**' }), moved)) {
+			expect(merged.spreadsheet.cells.filter((cell) => cell.input === '**=A10*2**')).toEqual([])
+			expect(merged.conflicts).toEqual(['cell s1!C3'])
+		}
+	})
+
+	test.each([
+		['a row inserted above it', 'row', { B2: 'x', B3: 'y' }],
+		['a column inserted beside it', 'col', { A3: 'x', B3: 'y' }]
+	] as const)('%s, and the record that came to B3 typed over there: B3’s bold isn’t put on it', (_, axis, cells) => {
+		const b = sheetOf(cells)
+		const late = changed(insertLines(b, 's1', axis, axis === 'row' ? 1 : 0, 1), 'B3', { input: 'late' })
+		for (const merged of atBoth(b, changed(b, 'B3', { input: '**y**' }), late)) {
+			expect(merged.spreadsheet.cells.filter((cell) => cell.input === '**late**')).toEqual([])
+			expect(merged.conflicts).toEqual(['cell s1!B3'])
+		}
+	})
+
+	test('the same shift where C3 has other cells in its row and column: they show it, reported', () => {
+		const b = sheetOf({ A1: 'h', B2: 'x', C3: 'y', D3: 'n', C5: 'm' })
+		for (const merged of atBoth(b, changed(b, 'C3', { input: '**y**' }), diagonal(b))) {
+			expect(merged.spreadsheet.cells.filter((cell) => cell.input === '**x**')).toEqual([])
+			expect(merged.conflicts).toEqual(['cell s1!C3'])
+		}
+	})
+
+	test('a row inserted that only rewrote C1’s reference, C1 made bold on the other side: combined, as one record', () => {
+		const b = sheetOf({ A1: 'tag', B1: 'qty', C1: '=B3*2', A2: 'a', B2: '5', A3: 'b', B3: '7' })
+		const [atBold, atInserter] = atBoth(b, changed(b, 'C1', { input: '**=B3*2**' }), insertLines(b, 's1', 'row', 2, 1))
+		for (const merged of [atBold, atInserter]) {
+			expect(cellOf(merged.spreadsheet, 'C1')!.input).toBe('**=B4*2**')
+			expect(merged.conflicts).toEqual([])
+		}
+		expect(serializeSheet(atBold.spreadsheet)).toBe(serializeSheet(atInserter.spreadsheet))
 	})
 })

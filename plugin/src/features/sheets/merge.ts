@@ -1,3 +1,4 @@
+import { withLookAndText } from './look-and-text'
 import type { CellData, NamedRangeData, SheetChartData, SheetData, SheetHeader, Spreadsheet } from './model'
 
 /**
@@ -19,6 +20,8 @@ import type { CellData, NamedRangeData, SheetChartData, SheetData, SheetHeader, 
  * - Changed on one side only: that side's version.
  * - Changed on both: each field takes the side that changed it. A field both sides changed differently
  *   takes `ours` and the record is reported in `conflicts`, so nothing changes without anyone being told.
+ *   Except a cell's `input` where one side only made the cell bold (or another emphasis) and the other only typed
+ *   something else in it: both are kept, and nothing is reported (`look-and-text.ts`).
  * - Deleted on one side and unchanged on the other: deleted.
  * - Deleted on one side and changed on the other: kept, as changed (the change wins), and reported.
  * - Added on either side: kept; added on both, merged field by field.
@@ -182,7 +185,8 @@ const noNested = new Set<string>()
 export function mergeSheets(base: Spreadsheet, ours: Spreadsheet, theirs: Spreadsheet): SheetMergeResult {
 	const conflicts: string[] = []
 
-	const cells = withWholeFormats(mergeKeyed<CellData>(base.cells, ours.cells, theirs.cells, (c) => `${c.sheet}!${c.cell}`, (c) => `cell ${c.sheet}!${c.cell}`, cellNested, conflicts, cellKeyed), ours.cells, theirs.cells)
+	const sides = withLookAndText(base.cells, ours.cells, theirs.cells)
+	const cells = withWholeFormats(mergeKeyed<CellData>(base.cells, sides.ours, sides.theirs, (c) => `${c.sheet}!${c.cell}`, (c) => `cell ${c.sheet}!${c.cell}`, cellNested, conflicts, cellKeyed), ours.cells, theirs.cells)
 	const charts = mergeKeyed<SheetChartData>(base.charts, ours.charts, theirs.charts, (c) => c.chart, (c) => `chart ${c.chart}`, chartNested, conflicts)
 	const names = mergeKeyed<NamedRangeData>(base.names, ours.names, theirs.names, (n) => n.name.toLowerCase(), (n) => `name ${n.name}`, noNested, conflicts)
 	let sheets = mergeKeyed<SheetData>(base.sheets, ours.sheets, theirs.sheets, (s) => s.sheet, (s) => `sheet ${s.sheet}`, sheetNested, conflicts)

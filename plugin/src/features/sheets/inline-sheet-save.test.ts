@@ -247,6 +247,19 @@ describe('saving an embed while things change elsewhere', () => {
 		expect(disk.cells.map((c) => c.input)).toEqual(['ours', 'theirs'])
 	})
 
+	test('a cell typed over in the embed and made bold in the note meanwhile: the save keeps both', async () => {
+		const vault = fakeVault({ Budget: { text: plainSheet({ A1: '1', B1: 'b' }), frontmatter: { 'oxidian-sheet': true } }, Other: { text: '' } })
+		const shown = new SheetEmbed(vault.plugin as never, vault.cells as never, { containerEl: new ElementStandIn() as never }, vault.file('Budget'), '')
+		await shown.loadFile()
+		const session = sessions.at(-1)! as SessionStandIn & { onChange: () => void }
+		vault.write('Budget', plainSheet({ A1: '1', B1: '**b**' }))
+		session.spreadsheet = setInput(session.spreadsheet, 's1', { row: 0, col: 1 }, 'new')
+		session.onChange()
+		flush()
+		await settle()
+		expect(b1(readSheetNote(vault.text('Budget')).spreadsheet)).toBe('**new**')
+	})
+
 	test('a save that throws keeps the change unsaved: the save as the embed goes away writes it', async () => {
 		const vault = fakeVault({ Budget: { text: plainSheet({ A1: '1' }), frontmatter: { 'oxidian-sheet': true } }, Other: { text: '' } })
 		// The first write fails (a full disk, a file locked by sync); later ones work.
