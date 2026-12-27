@@ -304,6 +304,17 @@ describe('a PDF that moved or went', () => {
 		expect(await sent(carl, note, madeFor(5, stroke('c1')))).toMatchObject({ ok: false });
 	});
 
+	test('with another PDF in its place by then: a note goes to the one it was made for', async () => {
+		await arthur.fs.rename(pdf, 'Read/Paper.pdf');
+		arthur.engine.fileRenamed(pdf, 'Read/Paper.pdf');
+		arthur.fs.put(pdf, 'another');
+		await world.settle();
+		await sent(basia, note, madeFor(5, stroke('b1')));
+		await sent(carl, note, madeFor(7, stroke('c1')));
+		await world.settle();
+		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['b1'], [note]: ['c1'] });
+	});
+
 	test('one for a PDF that was deleted is kept', async () => {
 		await arthur.fs.remove(pdf, true);
 		arthur.engine.fileDeleted(pdf);
