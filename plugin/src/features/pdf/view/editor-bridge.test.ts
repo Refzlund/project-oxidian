@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
 import { History, relocateHeld } from '../../drawings/edit'
+import { takeRemote } from '../../drawings/remote-rebase'
 import type { DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
-import { emptyCompanion } from '../core/companion'
+import { emptyCompanion, parseCompanion, serializeCompanion } from '../core/companion'
 import type { Companion, InkAnnotation, PageGeometry } from '../core/types'
 import { arrange, movedWith, pageMoves } from './canvas-elements'
 import { EditorBridge } from './editor-bridge'
@@ -317,4 +318,27 @@ test('ink brought to the front elsewhere: the editor takes the new order, so its
 	editor.elements = [...editor.elements, bridge.created(opened, { id: 'n', type: 'stroke', x: 5, y: 5, w: 1, h: 1, points: [[0, 0, 0.5]] } as DrawingElement)]
 	bridge.changed(opened, { version: 1, elements: editor.elements })
 	expect(opened.store.companion.annotations.map((a) => a.id)).toEqual(['s2', 's1', 'n'])
+})
+
+test('undo takes back a stroke drawn here though ink of somebody else arrived since', () => {
+	const editor = fakeEditor()
+	// (Given a drawing changed elsewhere, the editor plays the change onto what it holds, as `Drawing.svelte` does.)
+	const given: DrawingElement[][] = []
+	const session = { file: 'Paper.pdf', set drawing(drawing: { elements: DrawingElement[] }) { given.push(drawing.elements) } } as unknown as DrawingSession
+	const bridge = new EditorBridge({ session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), refused() {} })
+	const opened = openedWith(1, [stroke('s1', 1, 100, 700)])
+	bridge.layout(opened)
+	const [s1] = given.at(-1)!
+	const page = opened.arrangement.slots[0].page
+	const mine = bridge.created(opened, { id: 'mine', type: 'stroke', x: page.x + 50.1234, y: page.y + 60.4567, w: 20.7071, h: 7.0321, points: [[0, 0, 0.537], [20.7071, 7.0321, 0.612]] } as DrawingElement)
+	editor.history.push([s1])
+	bridge.changed(opened, { version: 1, elements: [s1, mine] })
+
+	// The note as it is read again, with a stroke of theirs.
+	const note = parseCompanion(serializeCompanion(opened.store.companion))
+	opened.store.change((companion) => ({ ...companion, annotations: [...note.annotations, stroke('theirs', 1, 200, 300)] }), opened)
+	bridge.storeChanged(opened)
+	const held = takeRemote({ elements: [s1, mine], gestureBefore: null, editBefore: null }, editor.history, [s1, mine], given.at(-1)!, { pinned: new Set(), editing: null })
+	expect(held.elements.map((el) => el.id)).toEqual(['s1', 'mine', 'theirs'])
+	expect(editor.history.undo(held.elements)!.map((el) => el.id)).toEqual(['s1', 'theirs'])
 })

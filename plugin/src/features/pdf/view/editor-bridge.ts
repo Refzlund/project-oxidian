@@ -2,6 +2,7 @@ import type { PdfLayout } from '../../../settings/settings'
 import type { ParsedDrawing } from '../../drawings/format'
 import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
+import { annotationLine, asWritten } from '../core/companion'
 import { rectToDisplay } from '../core/coords'
 import { placedPieces } from '../core/pieces'
 import { withCurrentSource } from '../core/remap'
@@ -69,10 +70,16 @@ export class EditorBridge {
 	 * Gives the editor the companion's ink, and the page layer its own kinds. The editor takes it as a change made
 	 * elsewhere: for the same PDF (a reload in this pane included) its undo history is KEPT, its steps rebased onto
 	 * it; only another PDF's starts it afresh (`Drawing.svelte` `takeElsewhere` / `showOtherNote`).
+	 * @param inPlace - no page moved since the editor was last given its elements: it keeps those of unchanged ink. (Worked out
+	 *   again from the rounded note, a stroke of this person's would be a hair off, so changed elsewhere: undo no longer took it back.)
 	 */
-	show(opened: OpenedPdf): void {
+	show(opened: OpenedPdf, inPlace = false): void {
 		const { companion } = opened.store
-		const { elements, shown } = inkOnCanvas(companion.annotations, opened.arrangement)
+		const held = this.#shown
+		const { elements, shown } = inkOnCanvas(companion.annotations, opened.arrangement, (stored) => {
+			const entry = inPlace ? held.get(stored.id) : undefined
+			return entry && sameStored(entry.stored, stored) ? entry.canvas : undefined
+		})
 		this.#shown = shown
 		this.host.session.drawing = { version: 1, elements }
 		this.#showPageMarks(opened, companion)
@@ -100,7 +107,7 @@ export class EditorBridge {
 		const order = [...this.#shown.keys()]
 		const sameInk = ink.length === order.length && ink.every((a, i) => a.id === order[i] && sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
-			this.show(opened)
+			this.show(opened, !placed)
 			return
 		}
 		// (The note read again from disk has new objects for the same ink: they stand for it from now on.)
@@ -122,7 +129,10 @@ export class EditorBridge {
 		// (What this device kept while the PDF had no note goes into the first one the store makes: `deviceChoices`.)
 		const accepted = store.change((companion) => {
 			const { pageMap, remaps } = companion.header
-			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, pageMap, this.#gone, (stored) => withCurrentSource(stored, remaps, pageMap))
+			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, pageMap, this.#gone, (made) => {
+				const stored = withCurrentSource(made, remaps, pageMap)
+				return stored && (asWritten(stored) as typeof stored)
+			})
 			return { ...companion, annotations }
 		}, opened)
 		if (!accepted) {
@@ -245,7 +255,7 @@ export class EditorBridge {
 	}
 }
 
-/** Whether two stored annotations are the same: the same object, or the same JSON (the note read again). */
-function sameStored(a: unknown, b: Annotation): boolean {
-	return a === b || (a !== undefined && JSON.stringify(a) === JSON.stringify(b))
+/** Whether two stored annotations are the same: the same object, or the same line in the note (read again, its fields come in another order). */
+function sameStored(a: Annotation | undefined, b: Annotation): boolean {
+	return a === b || (a !== undefined && annotationLine(a) === annotationLine(b))
 }

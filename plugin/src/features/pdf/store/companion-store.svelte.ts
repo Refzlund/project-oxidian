@@ -4,7 +4,7 @@ import { newId } from '@oxidian/drawing/model'
 import { kindAndPlace } from '@oxidian/protocol'
 import { frontmatterBlock } from '@oxidian/metadata'
 import { applyEdits, type Edit } from '@oxidian/comments/section'
-import { annotationLine, companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
+import { annotationLine, asWritten, companionPathFor, emptyCompanion, linelessNewPins, findFencedBlocks, holdsOwnText, pdfPathForCompanion, readCompanionNote, serializeCompanion, writeCompanionNote } from '../core/companion'
 import { isEmptyCompanion, joinCompanion, joinedCopies, keepEditsOverMoves, keepsSplit, layoutInPlace, settleReturnedPart, withWritten, movesOutOfMain, notesBytes, layoutCompanion, mainPart, noteWrites, partOfPath, partPath, sameNote, withNoteChange, type JoinedCopy, type PartKey } from '../core/companion-parts'
 import { companionNoteMerge } from '../core/note-merge'
 import { pdfVersionState } from '../core/remap'
@@ -195,6 +195,15 @@ interface KnownNote {
 	 * other devices may have seen, and so may move back in a join (`keepEditsOverMoves`). Kept in memory only.
 	 */
 	wrote?: Record<string, readonly Annotation[]>
+}
+
+/** `asWritten`; one that can't be written is held as it is: its save fails, says so, and is tried again. */
+function heldAsWritten(annotation: Annotation): Annotation {
+	try {
+		return asWritten(annotation)
+	} catch {
+		return annotation
+	}
 }
 
 /** Whether two companions write the same block (each annotation written only where it's another object). */
@@ -1583,8 +1592,9 @@ export class CompanionStore {
 		}
 	}
 
-	/** Replaces the companion and tells every listener. */
-	#set(companion: Companion, origin: unknown): void {
+	/** Replaces the companion, each annotation as the note holds it (`asWritten`), to compare with what is read from it; and tells every listener. */
+	#set(changed: Companion, origin: unknown): void {
+		const companion = { ...changed, annotations: changed.annotations.map(heldAsWritten), unplaced: changed.unplaced?.map(heldAsWritten) }
 		this.companion = companion
 		for (const listener of this.#listeners) told(() => listener(companion, origin))
 	}

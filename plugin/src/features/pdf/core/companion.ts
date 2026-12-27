@@ -150,8 +150,7 @@ const isHeaderLine = (value: unknown): value is Record<string, unknown> => isRec
 
 /**
  * The annotations read from a note, each with its line as `annotationLine` writes it once that was asked for (null
- * before): what `parseCompanion` knows an unchanged one by. One made here is never in it: its coordinates aren't
- * rounded, as the ones its line holds are, so it isn't what reading that line gives.
+ * before): what `parseCompanion` knows an unchanged one by. One made here is never in it.
  */
 const linesRead = new WeakMap<Annotation, string | null>()
 
@@ -233,8 +232,10 @@ export function parseCompanion(source: string, was?: Companion): Companion {
 		else if (read.is === 'unread') companion.broken.push(read.line)
 		else if (read.is === 'other version') others.set(read.value.id, [...(others.get(read.value.id) ?? []), read.line])
 		else {
-			if (!linesRead.has(read.value)) linesRead.set(read.value, null)
-			;(read.value.unplaced ? companion.unplaced! : companion.annotations).push(read.value)
+			// (A line may hold more digits than are written: one from another program, or by hand.)
+			const annotation = asWritten(read.value)
+			if (!linesRead.has(annotation)) linesRead.set(annotation, null)
+			;(annotation.unplaced ? companion.unplaced! : companion.annotations).push(annotation)
 		}
 	}
 	for (const annotation of [...companion.annotations, ...companion.unplaced!]) {
@@ -271,18 +272,45 @@ export function readCompanionHeader(text: string): CompanionHeader | null {
 
 /** A coordinate, or each of a rectangle's, rounded to 1/100 pt. */
 const round = (n: number) => Math.round(n * 100) / 100
-const roundRect = (rect: number[]) => rect.map(round)
 
-/** Rounds stored coordinates to 1/100 pt so files stay small and stable, as drawings do. */
-function tidy(annotation: Annotation): Record<string, unknown> {
-	const out: Record<string, unknown> = { ...annotation }
+/** Every number in a list, or in the lists in it, rounded to 1/100 pt; the same list when they are already. */
+function roundedList(list: readonly unknown[]): readonly unknown[] {
+	let out: unknown[] | null = null
+	for (const [i, value] of list.entries()) {
+		const rounded = isFiniteNumber(value) ? round(value) : Array.isArray(value) ? roundedList(value) : value
+		if (rounded !== value) (out ??= [...list])[i] = rounded
+	}
+	return out ?? list
+}
+
+/** Rounds stored coordinates to 1/100 pt so files stay small and stable, as drawings do. The same object when they are already. */
+function tidy(annotation: Annotation): Annotation {
+	const given = annotation as unknown as Record<string, unknown>
+	const out: Record<string, unknown> = { ...given }
 	for (const key of ['x', 'y', 'w', 'h', 'angle']) if (isFiniteNumber(out[key])) out[key] = round(out[key] as number)
 	if (out.angle === 0) delete out.angle
-	if (Array.isArray(out.points)) out.points = (out.points as number[][]).map((p) => (Array.isArray(p) ? p.map((n) => (isFiniteNumber(n) ? round(n) : n)) : p))
-	if (isRect(out.rect)) out.rect = roundRect(out.rect)
-	if (isRects(out.quads)) out.quads = (out.quads as number[][]).map(roundRect)
-	if (isRects(out.rects)) out.rects = (out.rects as number[][]).map(roundRect)
-	return out
+	if (Array.isArray(out.points)) out.points = roundedList(out.points)
+	if (isRect(out.rect)) out.rect = roundedList(out.rect)
+	for (const key of ['quads', 'rects']) if (isRects(out[key])) out[key] = roundedList(out[key] as number[][])
+	return Object.keys(given).every((key) => out[key] === given[key] && key in out) ? annotation : (out as unknown as Annotation)
+}
+
+/** What `asWritten` made of each annotation, so one held in several places is one object still. */
+const written = new WeakMap<Annotation, Annotation>()
+
+/**
+ * @description An annotation as the note holds it: its coordinates rounded. The same object when they are already.
+ * → KEY: what is held here is compared with what the note held, to tell who changed what, so both are always this. A stroke's points are
+ *   worked out from its height: held as 2.9300000000000006 where the note says 2.93, it counted as changed here, and one that others had
+ *   deleted came back.
+ */
+export function asWritten(annotation: Annotation): Annotation {
+	const known = written.get(annotation)
+	if (known) return known
+	const result = tidy(annotation)
+	written.set(annotation, result)
+	written.set(result, result)
+	return result
 }
 
 /**

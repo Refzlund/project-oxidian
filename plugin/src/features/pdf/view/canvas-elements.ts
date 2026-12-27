@@ -100,15 +100,16 @@ export function samePages(a: readonly PageSlot[], b: readonly PageSlot[]): boole
  * The ink annotations as the editor shows them, with what each came from (for `storedFrom`).
  * @returns elements in stored order; annotations on pages the PDF doesn't have, on pages not shown (hidden
  *   slots), and unplaced ones, are left out (and so kept as they are, `storedFrom`)
+ * @param held - the editor's element for an annotation, where it has one for it as it is: used as it is
  */
-export function inkOnCanvas(annotations: readonly Annotation[], arrangement: Arrangement): { elements: DrawingElement[]; shown: Map<string, Shown> } {
+export function inkOnCanvas(annotations: readonly Annotation[], arrangement: Arrangement, held?: (stored: InkAnnotation) => DrawingElement | undefined): { elements: DrawingElement[]; shown: Map<string, Shown> } {
 	const elements: DrawingElement[] = []
 	const shown = new Map<string, Shown>()
 	for (const annotation of annotations) {
 		if (!isInk(annotation) || annotation.unplaced || !onPage(annotation.page, arrangement.slots.length)) continue
 		if (arrangement.slots[annotation.page - 1].hidden) continue
 		const i = annotation.page - 1
-		const canvas = elementToCanvas(annotation, arrangement.slots[i].page, arrangement.matrices[i]) as DrawingElement
+		const canvas = held?.(annotation) ?? elementToCanvas(annotation, arrangement.slots[i].page, arrangement.matrices[i]) as DrawingElement
 		elements.push(canvas)
 		shown.set(annotation.id, { canvas, stored: annotation })
 	}
