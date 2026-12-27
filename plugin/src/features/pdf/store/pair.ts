@@ -88,14 +88,39 @@ export function registerCompanionNotes(plugin: OxidianPlugin, viewType: string, 
 /** What following a rename needs of Obsidian. */
 type PairApp = Pick<App, 'vault' | 'fileManager'>
 
+/** A partner couldn't be moved: where it was, its name, and why. */
+type OnFail = (from: string, name: string, error: unknown) => void
+
 /**
  * Moves a renamed file's partner after it (see the file's notes), or says why it stayed.
+ * → GOTCHA: moving a file takes a while (Obsidian updates the links to it, and may ask first). The other half can be renamed again
+ *   meanwhile, and that rename finds no partner at the name in between yet. So once the partner is there, it follows from there.
+ * @param file - Obsidian's own, whose path changes as it is renamed again
  * @param say - tells the person (a notice)
  * @returns what happened: `moved`, `taken` (the partner's new name is another file's), `failed`, or `none`
  *   (no partner, or nothing to move)
  */
 export async function followRename(app: PairApp, file: { path: string; extension: string; name: string }, oldPath: string, say: (message: string) => void): Promise<'moved' | 'taken' | 'failed' | 'none'> {
-	if (file.extension.toLowerCase() === 'pdf') await followParts(app, file, oldPath, say)
+	const there = { path: file.path, extension: file.extension, name: file.name }
+	const hasMovedOn = () => file.path !== there.path
+	let failed = false
+	const onFail = (from: string, name: string, error: unknown) => {
+		failed = true
+		// (Its new folder may be gone again by now: it is tried once more below.)
+		if (hasMovedOn()) return
+		console.error(`[Oxidian] PDFs: ${from} could not follow ${there.path}`, error)
+		say(`“${name}” couldn’t be moved with “${there.name}”.`)
+	}
+	if (there.extension.toLowerCase() === 'pdf') await followParts(app, there, oldPath, say, onFail)
+	const result = await movePartner(app, there, oldPath, say, onFail)
+	if (!hasMovedOn()) return result
+	const left = failed ? await followRename(app, file, oldPath, say) : 'none'
+	const next = await followRename(app, file, there.path, say)
+	return [next, left, result].find((one) => one !== 'none') ?? 'none'
+}
+
+/** Moves the one partner whose name goes with the file's (`partnerMove`). */
+async function movePartner(app: PairApp, file: { path: string; extension: string }, oldPath: string, say: (message: string) => void, onFail: OnFail): Promise<'moved' | 'taken' | 'failed' | 'none'> {
 	const move = partnerMove(file, oldPath)
 	const partner = move ? app.vault.getFileByPath(move.from) : null
 	if (!move || !partner || move.from === move.to) return 'none'
@@ -107,8 +132,7 @@ export async function followRename(app: PairApp, file: { path: string; extension
 		await app.fileManager.renameFile(partner, move.to)
 		return 'moved'
 	} catch (error) {
-		console.error(`[Oxidian] PDFs: ${move.from} could not follow ${file.path}`, error)
-		say(`“${partner.name}” couldn’t be moved with “${file.name}”.`)
+		onFail(move.from, partner.name, error)
 		return 'failed'
 	}
 }
@@ -117,7 +141,7 @@ export async function followRename(app: PairApp, file: { path: string; extension
  * Moves a moved PDF's parts after it (a note split by pages): each to its name for the PDF's new path. A part
  * whose new name is taken stays, and the person is told; the parts' own move events find the PDF moved already.
  */
-async function followParts(app: PairApp, file: { path: string; name: string }, oldPath: string, say: (message: string) => void): Promise<void> {
+async function followParts(app: PairApp, file: { path: string }, oldPath: string, say: (message: string) => void, onFail: OnFail): Promise<void> {
 	for (const [key, part] of companionFiles(app.vault, oldPath)) {
 		if (key === mainPart) continue
 		const to = partPath(file.path, key)
@@ -128,8 +152,7 @@ async function followParts(app: PairApp, file: { path: string; name: string }, o
 		try {
 			await app.fileManager.renameFile(part, to)
 		} catch (error) {
-			console.error(`[Oxidian] PDFs: ${part.path} could not follow ${file.path}`, error)
-			say(`“${part.name}” couldn’t be moved with “${file.name}”.`)
+			onFail(part.path, part.name, error)
 		}
 	}
 }

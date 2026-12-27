@@ -53,6 +53,32 @@ test('a renamed PDF moves its note; a moved note moves its PDF; then it stops', 
 	expect(said).toEqual([])
 })
 
+test.each(['there by then', 'gone by then, with its folder'])('a PDF renamed again while its notes were on their way has them with it in the end (the first new place %s)', async (place) => {
+	const paths = ['A/Paper.pdf.annotations.md', 'A/Paper.pdf.annotations 51-100.md']
+	const { app, renamed, paths: now } = fakeApp(['B/Paper.pdf', ...paths])
+	const said: string[] = []
+	const { vault, fileManager } = app as { vault: { getFileByPath(path: string): { path: string } | null }; fileManager: { renameFile(file: { path: string }, to: string): Promise<void> } }
+	const move = fileManager.renameFile
+	const pdf = { path: 'B/Paper.pdf', extension: 'pdf', name: 'Paper.pdf' }
+	const follow = (from: string) => followRename(app, pdf, from, (m) => said.push(m))
+	const second: Promise<string>[] = []
+	fileManager.renameFile = async (file, to) => {
+		if (!second.length) {
+			pdf.path = 'C/Paper.pdf'
+			await move(vault.getFileByPath('B/Paper.pdf')!, pdf.path)
+			second.push(follow('B/Paper.pdf'))
+			await Bun.sleep(1)
+		}
+		if (place.startsWith('gone') && to.startsWith('B/')) throw new Error('ENOENT')
+		await move(file, to)
+	}
+	expect(await follow('A/Paper.pdf')).toBe('moved')
+	expect(await second[0]).toBe('none')
+	expect(now()).toEqual(['C/Paper.pdf', 'C/Paper.pdf.annotations 51-100.md', 'C/Paper.pdf.annotations.md'])
+	expect(renamed.length).toBe(place.startsWith('gone') ? 3 : 5)
+	expect(said).toEqual([])
+})
+
 test('a partner whose new name is taken stays, and the person is told; a failed move is told too', async () => {
 	const taken = fakeApp(['New.pdf', 'Paper.pdf.annotations.md', 'New.pdf.annotations.md'])
 	const said: string[] = []
