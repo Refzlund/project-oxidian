@@ -850,6 +850,24 @@ describe('closing an opening', () => {
 		expect(after).toContain('awareness');
 	});
 
+	test('the app going: the last edits go out first, then that this person is gone; nothing waits for a timer', async () => {
+		const { notes, sent, awareness: frames, opened, later } = overSocket();
+		const opening = notes.open('n1');
+		await Bun.sleep(0);
+		notes.handle(opened);
+		const note = await opening;
+		later();
+		note.text.insert(0, 'a');
+		await Bun.sleep(0);
+		note.text.insert(1, 'b');
+		const from = sent.length;
+		notes.goingAway();
+		expect(sent.slice(from)).toEqual(['update', 'awareness']);
+		const seen = new Awareness(new Y.Doc());
+		applyAwarenessUpdate(seen, frames.at(-1)!, 'test');
+		expect(seen.getStates().has(note.awareness.clientID)).toBe(false);
+	});
+
 	test("changes of the device's awareness made in one task go out as one frame: a part cleared and said again is never seen gone", async () => {
 		const { notes, awareness: frames, opened, later } = overSocket();
 		const opening = [notes.open('n1'), notes.open('n1')];
