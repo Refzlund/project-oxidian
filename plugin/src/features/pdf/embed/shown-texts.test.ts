@@ -163,9 +163,12 @@ function vault(annotations: Annotation[], settings: { variables?: boolean; math?
 			await settle()
 			return { texts: () => texts(el), remove: () => made.destroy() }
 		},
-		/** The companion note is written with other annotations (or its author's name), as a view or sync writes it. */
-		async write(now: Annotation[], author = 'Ada') {
-			properties[companionPath] = { author }
+		/**
+		 * The companion note is written with other annotations (or its author's name), as a view or sync writes it.
+		 * @param read - whether Obsidian has read its properties by then; without it they stay as they were
+		 */
+		async write(now: Annotation[], author = 'Ada', read = true) {
+			if (read) properties[companionPath] = { author }
 			notes[companionPath] = noteOf(now, author)
 			const file = files.get(companionPath)!
 			file.stat = { mtime: file.stat.mtime + 1, size: notes[companionPath].length }
@@ -281,6 +284,24 @@ describe('values that aren’t ready, or change', () => {
 		await write(boxes, 'Grace')
 		await noteChanged(companionPath)
 		expect(texts()).toEqual(['9', 'Grace'])
+	})
+
+	test('properties that come with the first text reading them are read once Obsidian has them', async () => {
+		for (const before of [undefined, 'Ada']) {
+			const { embed, properties, write, noteChanged } = vault([box('a', 'Plain words')])
+			properties[companionPath] = before ? { author: before } : {}
+			const { texts, marks } = await embed()
+			const now = [box('a', 'By {{author}}')]
+			await write(now, 'Grace', false)
+			expect(texts()).toEqual([before ? `By ${before}` : 'By {{author}}'])
+			properties[companionPath] = { author: 'Grace' }
+			await noteChanged(companionPath)
+			expect(texts()).toEqual(['By Grace'])
+			// (Saved again with the same properties and words: nothing is drawn again.)
+			const drawn = marks()
+			await noteChanged(companionPath)
+			expect(marks()).toBe(drawn)
+		}
 	})
 
 	test('a text changed in the PDF shows its new value at once, with nothing worked out from a wait', async () => {

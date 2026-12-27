@@ -69,6 +69,8 @@ const box = (id: string, y: number, text: string) => ({ id, type: 'text', page: 
  * @param only - the pages an embed edited in place shows, of three; without it the view shows the PDF's one page
  */
 async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\n---\n', only?: number[]) {
+	/** The companion's properties as Obsidian has read them. */
+	let properties: Record<string, unknown> = { author: 'Ada' }
 	/** What hears Obsidian's metadata `changed`. */
 	let metadataChanged: (file: { path: string }) => void = () => {}
 	const app = {
@@ -77,7 +79,7 @@ async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\
 			on: (_name: string, heard: typeof metadataChanged) => ((metadataChanged = heard), {}),
 			offref() {},
 			getFirstLinkpathDest: (name: string) => (name === 'Budget' ? { path: 'Budget.md', extension: 'md' } : null),
-			getFileCache: (file: { path: string }) => ({ frontmatter: file.path === 'Budget.md' ? { variables: { total: 1250 } } : { author: 'Ada' } })
+			getFileCache: (file: { path: string }) => ({ frontmatter: file.path === 'Budget.md' ? { variables: { total: 1250 } } : properties })
 		},
 		workspace: { on: () => ({}), offref() {} }
 	} as unknown as App
@@ -113,6 +115,8 @@ async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\
 			elapse()
 			await Bun.sleep(0)
 		},
+		/** Obsidian reads other properties in the companion: it tells so with `noteChanged`. */
+		propertiesRead: (now: Record<string, unknown>) => void (properties = now),
 		/** Each box's answers as values, by id. */
 		answers: () => new Map([...(session.values?.answers ?? [])].map(([id, list]) => [id, list.map((a) => ('value' in a.result ? a.result.value : a.result))]))
 	}
@@ -185,6 +189,20 @@ describe('a change Variables does not read works nothing out again', () => {
 		expect(view.session.valuesVersion).toBe(version)
 		await view.noteChanged('Paper.pdf.annotations.md', written(resized).replace('Ada', 'Grace'))
 		expect(view.session.valuesVersion).toBeGreaterThan(version)
+		view.stop()
+	})
+
+	test('its properties read by Obsidian only after the view read the note: worked out again, and once', async () => {
+		const boxes = [box('a', 600, 'By {{author}}')]
+		const view = await mounted(boxes, written(boxes).replace('Ada', 'Grace'))
+		expect(view.written()).toEqual([['a', 'By Ada', false]])
+		view.propertiesRead({ author: 'Grace' })
+		await view.noteChanged('Paper.pdf.annotations.md')
+		expect(view.written()).toEqual([['a', 'By Grace', false]])
+		const version = view.session.valuesVersion
+		view.propertiesRead({ author: 'Grace' })
+		await view.noteChanged('Paper.pdf.annotations.md')
+		expect(view.session.valuesVersion).toBe(version)
 		view.stop()
 	})
 

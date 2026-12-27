@@ -41,8 +41,11 @@ export function followTexts(plugin: OxidianPlugin, service: VariablesService, no
 	/** Counts reads of the companion, so a slow one that's been overtaken drops its result. */
 	let runs = 0
 	/**
-	 * What Variables read for the values shown (`textBoxesKey`), so a change it doesn't read (a stroke drawn, a box
-	 * sized to its text, moved or coloured) works nothing out again and leaves every box as drawn.
+	 * What Variables read for the values shown (`textBoxesKey`, and the companion's properties), so a change it doesn't
+	 * read (a stroke drawn, a box sized to its text, moved or coloured) works nothing out again and leaves every box as
+	 * drawn.
+	 * → GOTCHA: the properties as Obsidian has them, not only as the note's text says: values are read from Obsidian's,
+	 *   which come a moment after a note is written, and by then its text may have been read already.
 	 */
 	let lastKey: string | null = null
 	/**
@@ -58,7 +61,9 @@ export function followTexts(plugin: OxidianPlugin, service: VariablesService, no
 		// (Before the companion is read for this PDF, nothing: `reread` works them out once it is.)
 		if (current && read?.pdf !== current.pdf) return
 		const drawing = current ? current.texts() : null
-		const key = drawing ? textBoxesKey(read!.text, drawing) : null
+		const boxes = drawing ? textBoxesKey(read!.text, drawing) : null
+		const companion = boxes !== null && current ? app.vault.getFileByPath(current.path) : null
+		const key = boxes === null ? null : JSON.stringify([boxes, companion && service.frontmatterOf(companion)])
 		if (!force && key === lastKey) return
 		lastKey = key
 		const note = drawing && key !== null ? textBoxesNote(read!.text, drawing) : null
