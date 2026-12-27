@@ -116,7 +116,7 @@ describe('redacted copies, by place', () => {
 		expect(await left([outside], [[570, 290, 612, 330]])).toEqual(['t'])
 	})
 
-	for (const rotate of [0, 90, 180, 270]) {
+	for (const rotate of [0, 90, 180, 270] as const) {
 		test(`text turned by 30° and longer than its box, on a page turned by ${rotate}°`, async () => {
 			const matrix = displayMatrix({ mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate })
 			const origin = { x: 0, y: 0 }

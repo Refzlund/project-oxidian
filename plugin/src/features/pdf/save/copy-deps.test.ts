@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import type { App } from 'obsidian'
 import { doc } from '../../../testing/obsidian-dom'
 import { imageUrl } from '../../drawings/media'
@@ -46,4 +46,54 @@ test('a signature whose folder was moved is in the copy, as it is in the view', 
 	expect(await deps.imageBytes?.(src)).toEqual(png)
 	expect(await deps.imageBytes?.('Oxidian/Snippets/Gone.png')).toBeUndefined()
 	await close()
+})
+
+describe('a picture of text the font lacks', () => {
+	/** What was drawn: the last canvas's size and its lines, each letter being as wide as it is tall. */
+	let drawn: { width: number; height: number; lines: [text: string, y: number][] }
+
+	/** Makes one, on a canvas that only notes what's drawn on it. */
+	async function picture(item: { text: string; width: number; height: number; maxHeight?: number }) {
+		globals.document = doc
+		const { deps, close } = await copyRuntime({ app: vaultWith('a.png'), pdfFile: { path: 'Form.pdf' } } as unknown as SaveContext, false)
+		globals.document = {
+			createElement: () => {
+				const canvas = { width: 0, height: 0, toBlob: (done: (blob: Blob) => void) => done(new Blob([png])), getContext: () => context }
+				const lines: [string, number][] = []
+				const context = {
+					font: '',
+					measureText: (line: string) => ({ width: [...new Intl.Segmenter().segment(line)].length * Number.parseFloat(context.font) }),
+					fillText: (line: string, _x: number, y: number) => {
+						lines.push([line, Math.round(y)])
+						drawn = { width: canvas.width, height: canvas.height, lines }
+					}
+				}
+				return canvas
+			}
+		}
+		const bytes = await deps.textPicture!({ fontSize: 10, color: '#000000', ...item })
+		await close()
+		return bytes
+	}
+
+	test('is as tall as its lines where it may be, its words cut between letters', async () => {
+		expect(await picture({ text: '漢字漢字漢字漢 字e\u0301👩‍👩‍👧漢字\n', width: 40, height: 14, maxHeight: 200 })).toBeDefined()
+		expect(drawn).toEqual({ width: 80, height: 96, lines: [['漢字漢字', 0], ['漢字漢', 24], ['字e\u0301👩‍👩‍👧漢', 48], ['字', 72]] })
+		// (Tall enough already, as it was asked for; and narrower than a letter.)
+		await picture({ text: '漢字', width: 40, height: 14, maxHeight: 200 })
+		expect(drawn).toEqual({ width: 80, height: 28, lines: [['漢字', 0]] })
+		await picture({ text: '漢字', width: 3, height: 14, maxHeight: 200 })
+		expect(drawn).toEqual({ width: 6, height: 48, lines: [['漢', 0], ['字', 24]] })
+	})
+
+	test('has the size asked for when it may not be taller', async () => {
+		expect(await picture({ text: '漢 字 漢\n字', width: 20, height: 14 })).toBeDefined()
+		expect(drawn).toEqual({ width: 40, height: 28, lines: [['漢', 0], ['字', 24], ['漢', 48], ['字', 72]] })
+	})
+
+	test('isn’t made of a text that needs more than it may have, or more than a canvas holds', async () => {
+		expect(await picture({ text: '漢字漢字', width: 10, height: 14, maxHeight: 40 })).toBeUndefined()
+		expect(await picture({ text: '漢'.repeat(100_000), width: 40, height: 14, maxHeight: 1e9 })).toBeUndefined()
+		expect(await picture({ text: '漢'.repeat(1000), width: 10_000, height: 14 })).toBeUndefined()
+	})
 })

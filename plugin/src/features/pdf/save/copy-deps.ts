@@ -5,6 +5,7 @@ import { loadPdfLib, readLiberationSans } from '../render/pdfjs'
 import type { CopyDeps } from '../write/copy'
 import { labelId, type PlacedElement } from '../write/drawing-items'
 import type { CanvasAndContext, PdfjsLike } from '../write/render'
+import { wrapLines } from '../write/wrap'
 import { lightColour, lightFill } from './light-colours'
 import type { SaveContext } from './save-context'
 import { strokeOutline, strokeShades } from './stroke-outline'
@@ -105,30 +106,36 @@ export async function pictureBytes(app: App, src: string, pdfPath: string): Prom
 }
 
 /**
+ * The most pixels a picture of text may have (as many as a page is drawn with, `render/page-layer.ts`), and the most
+ * along a side: a larger canvas can come out blank.
+ */
+const largestPicture = { pixels: 16_777_216, side: 16_384 }
+
+/**
  * A picture of text in a colour, wrapped to a width, at twice its size (for print): the copy's fallback
  * for letters its font doesn't have (`ExportOptions.pictureText`).
+ * @returns undefined for a text that needs more than `maxHeight`, or a larger picture than can be drawn
  */
-async function textPicture(item: { text: string; fontSize: number; color: string; width: number; height: number }): Promise<Uint8Array | undefined> {
+async function textPicture(item: { text: string; fontSize: number; color: string; width: number; height: number; maxHeight?: number }): Promise<Uint8Array | undefined> {
 	const scale = 2
-	const { canvas, context: ctx } = domCanvas(Math.max(1, Math.ceil(item.width * scale)), Math.max(1, Math.ceil(item.height * scale)))
-	ctx.font = `${item.fontSize * scale}px sans-serif`
+	const font = `${item.fontSize * scale}px sans-serif`
+	const lineHeight = item.fontSize * scale * 1.2
+	const width = Math.max(1, Math.ceil(item.width * scale))
+	const asked = Math.max(1, Math.ceil(item.height * scale))
+	const grows = item.maxHeight !== undefined
+
+	const { context: ruler } = domCanvas(1, 1)
+	ruler.font = font
+	const lines = wrapLines(grows ? item.text.trimEnd() : item.text, width, (line) => ruler.measureText(line).width, grows)
+	const height = grows ? Math.max(asked, Math.ceil(lines.length * lineHeight)) : asked
+	const isTooTall = grows && height > Math.max(asked, item.maxHeight! * scale)
+	if (isTooTall || width * height > largestPicture.pixels || Math.max(width, height) > largestPicture.side) return undefined
+
+	const { canvas, context: ctx } = domCanvas(width, height)
+	ctx.font = font
 	ctx.fillStyle = item.color
 	ctx.textBaseline = 'top'
-	const lineHeight = item.fontSize * scale * 1.2
-	let y = 0
-	for (const paragraph of item.text.split('\n')) {
-		let line = ''
-		for (const word of paragraph.split(/(\s+)/)) {
-			const next = line + word
-			if (line && ctx.measureText(next).width > canvas.width) {
-				ctx.fillText(line.trimEnd(), 0, y)
-				y += lineHeight
-				line = word.trimStart()
-			} else line = next
-		}
-		ctx.fillText(line, 0, y)
-		y += lineHeight
-	}
+	lines.forEach((line, i) => ctx.fillText(line, 0, i * lineHeight))
 	return pngOf(canvas)
 }
 
