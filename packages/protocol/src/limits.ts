@@ -130,7 +130,7 @@ export const LIMITS = {
 	 * → GOTCHA: servers up to 0.11.13 take a filter that is one text up to 4000 characters.
 	 */
 	filterChars: 500_000,
-	/** All of a person's sharing rules together, as JSON: each is asked of every file of theirs. */
+	/** The filters of all of a person's sharing rules together: each is asked of every file of theirs. */
 	rulesChars: 1_000_000,
 	/** A person's or a device's name, in UTF-16 code units after trimming (the server refuses longer). */
 	nameMax: 80,

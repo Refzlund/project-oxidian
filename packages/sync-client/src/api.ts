@@ -33,6 +33,7 @@ import {
 	type Person,
 	type PersonNotice,
 	type RuleInput,
+	type StoredRule,
 	type RuleViews,
 	type SharingTree,
 	type SubscriptionItem,
@@ -430,7 +431,7 @@ export class Api {
 		return list;
 	}
 
-	rules = () => this.authed<{ rules: RuleInput[] }>('rules').then((r) => r.rules);
+	rules = () => this.authed<{ rules: StoredRule[] }>('rules').then((r) => r.rules);
 
 	setRules = (rules: RuleInput[]) => this.authed('rules', { method: 'POST', body: JSON.stringify({ rules }) });
 

@@ -39,6 +39,7 @@ import {
 	type OverRequest,
 	type ReplacedRequest,
 	type PathSetting,
+	type StoredRule,
 	type SharingAccess,
 	type SharingEntry,
 	type SharingTree,
@@ -761,7 +762,7 @@ export class VaultCore {
 
 	// ── Sharing rules ──
 
-	rules(p: Principal): Rule[] {
+	rules(p: Principal): StoredRule[] {
 		return this.sharing.listRules(this.people.authorize(p).person);
 	}
 

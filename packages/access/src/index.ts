@@ -22,10 +22,11 @@ export interface CompiledRule extends Rule {
 	ast: FilterAst;
 }
 
-export function compileRule(rule: Rule): { ok: true; rule: CompiledRule } | { ok: false; error: string } {
+/** A rule made ready to be asked of files, or why it can't be, in words; `tooLarge`: its filter is more than is read, whatever is in it. */
+export function compileRule(rule: Rule): { ok: true; rule: CompiledRule } | { ok: false; error: string; tooLarge?: true } {
 	if (!(rule.level in LEVEL_ORDER)) return { ok: false, error: 'unknown level' };
 	const parsed = parseFilter(rule.filter, 'rule');
-	if (!parsed.ok) return { ok: false, error: parsed.error.error };
+	if (!parsed.ok) return { ok: false, ...parsed.error };
 	return { ok: true, rule: { ...rule, ast: parsed.value } };
 }
 

@@ -2,7 +2,7 @@ import { accessFor, agentSees, attachmentAccess, compileRule, loosest, type Acce
 import { fileOf, IN_DOUBT, isInDoubt, SHOWS_ANY, withoutDoubt } from '@oxidian/metadata';
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
-import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type Level, type PathSetting } from '@oxidian/protocol';
+import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type Level, type PathSetting, type StoredRule } from '@oxidian/protocol';
 import { AGENT_EDITOR, agentOf, levelFor, type Reader } from './access';
 import { WAITING, WAITS, type AgentMade } from './agent-made';
 import type { AgentPrivacy } from './agent-privacy';
@@ -77,7 +77,7 @@ interface AccessRow {
  * Every read of vault data asks `level`, so nothing can skip the check.
  */
 export class Sharing implements EmbedAccessHost {
-	private readonly cache = new Map<string, (CompiledRule & { from?: string })[]>();
+	private readonly cache = new Map<string, (CompiledRule & { from?: string; stored: StoredRule })[]>();
 	private readonly settingCache = new Map<string, SettingRow[]>();
 	/** What a person's own files being Private means to their agents (agent-privacy.ts). */
 	agentPrivacy!: AgentPrivacy;
@@ -431,16 +431,20 @@ export class Sharing implements EmbedAccessHost {
 
 	// ── Rules ──
 
-	rules(owner: string): (CompiledRule & { from?: string })[] {
+	/** Somebody's rules, ready to be asked; `stored`: each as they wrote it. */
+	rules(owner: string): (CompiledRule & { from?: string; stored: StoredRule })[] {
 		let hit = this.cache.get(owner);
 		if (!hit) {
 			hit = this.sql
 				.all<{ rule_id: string; filter: string; who: string; level: Level; scope: string | null }>('SELECT * FROM rules WHERE owner = ? ORDER BY ord', owner)
 				.map((r) => {
-					const c = compileRule({ id: r.rule_id, owner, filter: JSON.parse(r.filter), who: JSON.parse(r.who), level: r.level });
-					// A stored rule that no longer compiles hides what it would have matched: it matches everything.
-					const rule = c.ok ? c.rule : { id: r.rule_id, owner, filter: '', who: JSON.parse(r.who), level: 'hidden' as Level, ast: { expr: { k: 'lit', v: true }, source: 'true' } as never };
-					return { ...rule, from: r.scope ?? undefined };
+					const stored: Rule = { id: r.rule_id, owner, filter: JSON.parse(r.filter), who: JSON.parse(r.who), level: r.level };
+					const c = compileRule(stored);
+					if (c.ok) return { ...c.rule, from: r.scope ?? undefined, stored: stored as StoredRule };
+					// A stored rule that no longer compiles hides what it would have matched: it matches everything. Its owner sees which one, and
+					// why, with its filter as text (a group may be nested deeper than an answer can hold).
+					const asText = typeof stored.filter === 'string' ? stored.filter : r.filter;
+					return { ...stored, level: 'hidden' as Level, ast: TRUE_AST, from: r.scope ?? undefined, stored: { ...stored, filter: asText, unread: c.error } };
 				});
 			this.cache.set(owner, hit);
 		}
@@ -448,15 +452,17 @@ export class Sharing implements EmbedAccessHost {
 	}
 
 	/** The owner's own rules (what the rules editor edits). Rules handed over from removed people aren't listed. */
-	listRules(owner: string): Rule[] {
+	listRules(owner: string): StoredRule[] {
 		return this.rules(owner)
 			.filter((r) => !r.from)
-			.map(({ ast: _ast, from: _from, ...rule }) => rule);
+			.map((r) => r.stored);
 	}
 
 	/** Replaces an owner's rules, then works out access to their files again (tighter at once, looser after the wait). */
 	setRules(owner: string, rules: Omit<Rule, 'owner'>[]): void {
 		const compiled = rules.map((r) => compileRule({ ...r, owner, id: r.id || randomId(6) }));
+		// (An Oxidian that doesn't know the limits has a sentence for this one.)
+		if (compiled.some((c) => !c.ok && c.tooLarge) || rules.reduce((all, rule) => all + JSON.stringify(rule.filter).length, 0) > LIMITS.rulesChars) throw new SyncError('too-large');
 		if (compiled.some((c) => !c.ok)) throw new SyncError('bad-request');
 		this.sql.tx(() => {
 			this.sql.run('DELETE FROM rules WHERE owner = ? AND scope IS NULL', owner);
