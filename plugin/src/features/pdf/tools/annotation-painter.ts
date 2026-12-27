@@ -10,9 +10,9 @@
 	  out in the document, off screen, and every colour, width and opacity it gets from the theme's CSS
 	  (named colours are CSS variables) is written onto its elements before it is serialised.
 	→ GOTCHA: an SVG picture holding `<foreignObject>` (the overlay's text boxes) would taint the canvas, and a
-	  tainted canvas can't be saved: text boxes are redrawn as SVG text, their lines wrapped
-	  here. And it loads nothing from outside itself, so placed pictures (a photographed signature) are written
-	  into it as `data:` addresses.
+	  tainted canvas can't be saved: text boxes are redrawn as SVG text, in the lines they are laid
+	  out in (`laid-out-lines.ts`). And it loads nothing from outside itself, so placed pictures (a photographed
+	  signature) are written into it as `data:` addresses.
 	→ KEY: parts of pages moved elsewhere aren't marks: they're drawn from the PDF itself, onto the page
 	  (`render/piece-picture.ts`).
 	→ NOTE: pictures use light paper, whatever the theme: a saved page is white like a printed one.
@@ -33,8 +33,8 @@ import { drawPiecesOnto, PiecePicture } from '../render/piece-picture'
 import type { ShownText } from '../save/save-context'
 import { mayShowValue } from '../text-values/note'
 import type { TextElement } from '../text-values/shown'
-import { wrapLines } from '../write/wrap'
 import { paintedLayers, paintPasses, shownBox, viewportGeometry, type ViewportShape } from './annotation-marks'
+import { laidOutLines } from './laid-out-lines'
 import type { ReadMarks } from './pdfjs-pages'
 
 /** What a page's marks hold, by the element. */
@@ -174,7 +174,7 @@ async function pictureOf(marks: PageMarks, viewport: ViewportShape, doc: Documen
 	try {
 		inlineStyles(svg)
 		for (const fit of fits) fit()
-		replaceTextBoxes(svg, doc)
+		replaceTextBoxes(svg, host)
 	} finally {
 		host.remove()
 	}
@@ -203,39 +203,29 @@ function inlineStyles(svg: SVGSVGElement): void {
 }
 
 /**
- * The lines of an overlay's text, wrapped to a width in its font as the overlay's box wraps them; as written for one laid
- * out a line per line (`is-auto`).
+ * Puts SVG text in place of each text box (`foreignObject`), in the lines the box has it in, aligned as the box was.
+ * @param host - what holds the SVG in the document, off screen
  */
-function linesOf(shown: HTMLElement | null, width: number, font: string): string[] {
-	const text = shown?.textContent ?? ''
-	if (shown?.classList.contains('is-auto')) return text.split('\n')
-	const ruler = createEl('canvas').getContext('2d')
-	if (!ruler) throw new Error('No canvas to measure text on')
-	ruler.font = font
-	return wrapLines(text, width, (line) => ruler.measureText(line).width, true)
-}
-
-/** Puts SVG text in place of each text box (`foreignObject`), its lines wrapped to the box as they are in it, aligned as the box was. */
-function replaceTextBoxes(svg: SVGSVGElement, doc: Document): void {
+function replaceTextBoxes(svg: SVGSVGElement, host: HTMLElement): void {
+	const doc = svg.ownerDocument
 	const view = doc.defaultView
 	for (const box of Array.from(svg.querySelectorAll('foreignObject'))) {
-		const div = box.firstElementChild as HTMLElement | null
-		const computed = div && view ? view.getComputedStyle(div) : null
-		const size = Number.parseFloat(computed?.fontSize ?? '') || 16
-		const align = div?.classList.contains('is-center') ? 'middle' : div?.classList.contains('is-right') ? 'end' : 'start'
+		const div = box.firstElementChild as HTMLElement
+		// (Read now, as the overlay's paper has them: the box is measured outside it.)
+		const { fontSize = '', fontFamily = '', color = '', opacity = '' } = view ? view.getComputedStyle(div) : {}
+		const size = Number.parseFloat(fontSize) || 16
+		const align = div.classList.contains('is-center') ? 'middle' : div.classList.contains('is-right') ? 'end' : 'start'
 		const x = Number(box.getAttribute('x'))
+		const y = Number(box.getAttribute('y'))
 		const w = Number(box.getAttribute('width'))
-		const family = computed?.fontFamily || 'sans-serif'
-		const lines = linesOf(div, w, `${size}px ${family}`)
 		const text = doc.createElementNS('http://www.w3.org/2000/svg', 'text')
-		text.setAttribute('x', String(align === 'middle' ? x + w / 2 : align === 'end' ? x + w : x))
-		text.setAttribute('y', String(Number(box.getAttribute('y')) + size))
 		text.setAttribute('text-anchor', align)
-		text.setAttribute('style', `fill: ${computed?.color ?? '#000'}; opacity: ${computed?.opacity || '1'}; font-size: ${size}px; font-family: ${family}`)
-		for (const [i, line] of lines.entries()) {
+		text.setAttribute('style', `fill: ${color || '#000'}; opacity: ${opacity || '1'}; font-size: ${size}px; font-family: ${fontFamily || 'sans-serif'}`)
+		for (const [i, line] of laidOutLines(div, w, host).entries()) {
 			const span = doc.createElementNS('http://www.w3.org/2000/svg', 'tspan')
-			span.setAttribute('x', text.getAttribute('x') ?? '0')
-			if (i) span.setAttribute('dy', String(size * 1.4))
+			span.setAttribute('x', String(align === 'middle' ? x + w / 2 : align === 'end' ? x + w : x))
+			// (Each line its own place, not one under the last: an empty one, a blank line, moves nothing.)
+			span.setAttribute('y', String(y + size + i * size * 1.4))
 			span.textContent = line
 			text.appendChild(span)
 		}

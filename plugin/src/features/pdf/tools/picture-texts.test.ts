@@ -33,11 +33,11 @@ const { imagesAction } = await import('./actions')
 const { openPreview, registerAnnotationPainter, renderPage } = await import('./pdfjs-pages')
 const { annotationPainter } = await import('./painter')
 
-/** A canvas holding the words drawn on it; a letter is 8 wide. */
+/** A canvas holding the words drawn on it. */
 function wordsCanvas() {
 	const words: string[] = []
 	const canvas = { width: 0, height: 0, ownerDocument: doc, words, toBlob: (done: (blob: Blob) => void) => done(new Blob([words.join('\n')])), getContext: () => context }
-	const context = { canvas, font: '', measureText: (text: string) => ({ width: text.length * 8 }), fillRect() {}, save() {}, restore() {}, drawImage: (picture: { words: string[] }) => void words.push(...picture.words) }
+	const context = { canvas, fillRect() {}, save() {}, restore() {}, drawImage: (picture: { words: string[] }) => void words.push(...picture.words) }
 	return canvas
 }
 /** The markup behind each address made for a picture. */
@@ -48,7 +48,7 @@ class Picture {
 	words: string[] = []
 	async decode() {
 		const svg = await markup.get(this.src)!.text()
-		this.words = [...svg.matchAll(/<tspan[^>]*>([^<]*)<\/tspan>/g)].map((m) => m[1])
+		this.words = [...svg.matchAll(/<tspan[^>]*?(?:\/>|>([^<]*)<\/tspan>)/g)].map((m) => m[1] ?? '')
 	}
 }
 
@@ -156,19 +156,63 @@ describe('text boxes and shape labels in the pictures of pages', () => {
 		expect(notices).toEqual([])
 	})
 
-	test('one longer than what was typed is written in the lines it has in its box, a turned one about their middle', async () => {
-		const long = 'Ada of the many names that are longer than a box'
-		const laidOut = spyOn(doc.defaultView!.HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(56)
+	/** Lays texts out as a browser does while `work` runs: a letter 8 wide, lines 28 apart, broken after spaces and hyphens and in a word too long. */
+	async function laidOut(height: number, work: () => Promise<void>) {
+		const { HTMLElement, Range } = doc.defaultView!
+		const lineAt = (range: Range) => {
+			const box = range.startContainer.parentElement!
+			// (In its overlay it may be turned: its letters' heights say nothing of its lines there.)
+			if (box.closest('svg')) throw new Error('Measured inside the overlay')
+			const fits = box.classList.contains('is-auto') ? Infinity : Number.parseFloat(box.style.width) / 8
+			let line = 0
+			let used = 0
+			let at = 0
+			for (const word of box.textContent!.split(/(?<=[\s-])/)) {
+				if (used + word.trimEnd().length > fits) [line, used] = [line + 1, 0]
+				for (const letter of word) {
+					if (used >= fits && letter !== ' ') [line, used] = [line + 1, 0]
+					if (at++ === range.startOffset) return line
+					used++
+					if (letter === '\n') [line, used] = [line + 1, 0]
+				}
+			}
+			return line
+		}
+		const standIns = [
+			spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(height),
+			spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+				return { top: lineAt(this) * 28, height: 23 } as DOMRect
+			})
+		]
 		try {
+			await work()
+		} finally {
+			for (const standIn of standIns) standIn.mockRestore()
+		}
+	}
+	/** The last picture's first text: each line's place from the top of the page, and what turns it. */
+	const lastWritten = async () => {
+		const svg = await [...markup.values()].at(-1)!.text()
+		return { lines: [...svg.matchAll(/<tspan[^>]* y="([\d.]+)"/g)].map((m) => Number(m[1])), turned: /rotate\([^)]*\)/.exec(svg)?.[0] }
+	}
+
+	test('one longer than what was typed is written in the lines it has in its box, a turned one about their middle', () =>
+		laidOut(56, async () => {
+			const long = 'Ada of the many names that are longer than a box'
 			const { pictures, properties } = vault([box('a', 'By {{author}}', 500, 1, { angle: 90, h: 28 }), box('b', 'By {{author}}', 500, 2, { autoSize: true })])
 			properties[companionPathFor('Paper.pdf')] = { author: long }
-			expect(await pictures(1, 2)).toEqual([['By Ada of the many names', 'that are longer than a', 'box'], [`By ${long}`]])
-			const svg = await [...markup.values()].at(-2)!.text()
-			expect(svg).toContain('rotate(90 172 292)')
-		} finally {
-			laidOut.mockRestore()
-		}
-	})
+			expect(await pictures(1)).toEqual([['By Ada of the many names', 'that are longer than a', 'box']])
+			expect((await lastWritten()).turned).toBe('rotate(90 172 292)')
+			expect(await pictures(2)).toEqual([[`By ${long}`]])
+		}))
+
+	test('its lines break where the box breaks them: after a hyphen, inside a word too long, at a blank line, which keeps its room', () =>
+		laidOut(140, async () => {
+			const { pictures } = vault([box('a', 'A well-considered-and-long-word here\n\nabcdefghijklmnopqrstuvwxyz1234', 500)])
+			expect(await pictures(1)).toEqual([['A well-considered-and-', 'long-word here', '', 'abcdefghijklmnopqrstuvwxy', 'z1234']])
+			// (Its size, 20, under its top at 272, then 1.4 of it from line to line, as in the view.)
+			expect((await lastWritten()).lines).toEqual([292, 320, 348, 376, 404])
+		}))
 
 	test('so does a text on the only page that has one', async () => {
 		expect(await vault([box('a', 'By {{author}}', 500, 3)]).pictures(3)).toEqual([['By Ada']])
