@@ -775,6 +775,21 @@ describe('what somebody else changes while it is in hand here', () => {
 		done()
 	})
 
+	test('two shapes pressed together that they delete one after the other are both gone', async () => {
+		const { session, press, deletes, ids, next, done } = await shared([box('a', 100), box('b', 300)])
+		session.setTool!('select')
+		session.select!(['a', 'b'])
+		await settle()
+		press('pointerdown', 120, 120)
+		await deletes('a')
+		await deletes('b')
+		press('pointerup', 120, 120)
+		await settle()
+		await next()
+		expect(ids()).toEqual(['next'])
+		done()
+	})
+
 	test('a shape pressed as they delete it is selected no more, the one selected with it still is', async () => {
 		const { session, press, deletes, done } = await shared([box('a', 100), box('b', 300)])
 		session.setTool!('select')
