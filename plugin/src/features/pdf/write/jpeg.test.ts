@@ -34,11 +34,11 @@ describe('a JPEG with its picture alone', () => {
 
 	test('one with nothing to leave out, and bytes that aren’t one, are the same bytes', () => {
 		const plain = withSegments(quarters, icc, adobe)
-		for (const bytes of [plain, plain.slice(0, -2), plain.slice(0, -20), new Uint8Array(), new Uint8Array([0x89, 0x50, 0x4e, 0x47]), new Uint8Array([0xff, 0xd8]), new Uint8Array([0xff, 0xd8, 0x12])]) expect(pictureOnly(bytes)).toBe(bytes)
+		for (const bytes of [plain, plain.slice(0, -2), plain.slice(0, -20), new Uint8Array(), new Uint8Array([0x89, 0x50, 0x4e, 0x47]), new Uint8Array([0xff, 0xd8]), new Uint8Array([0xff, 0xd8, 0x12, 0x34])]) expect(pictureOnly(bytes)).toBe(bytes)
 		expect(pictureOnly(new Uint8Array([...plain, 1, 2, 3]))).toEqual(plain)
 	})
 
-	test('of one cut short, or that doesn’t parse to its end, what was read goes too, and the rest is as it was', () => {
+	test('one that is cut short', () => {
 		const more = withSegments(quarters, ...said, icc, comment)
 		const plain = withSegments(quarters, icc)
 		// (Before its end, in its picture, and before its picture.)
@@ -46,10 +46,23 @@ describe('a JPEG with its picture alone', () => {
 		// (In a segment that would go, and in one that stays.)
 		expect(pictureOnly(new Uint8Array([...quarters.slice(0, -2), ...comment.slice(0, -4)]))).toEqual(quarters.slice(0, -2))
 		expect(pictureOnly(new Uint8Array([0xff, 0xd8, ...comment, ...icc.slice(0, -4)]))).toEqual(new Uint8Array([0xff, 0xd8, ...icc.slice(0, -4)]))
-		// (Segments of no length, and bytes that are none.)
-		for (const wrong of [[0xff, 0xe3, 0, 0], [0xff, 0xda, 0, 0], [0x12, 0x34]]) {
-			expect(pictureOnly(withSegments(quarters, comment, icc, wrong, comment))).toEqual(withSegments(quarters, icc, wrong, comment))
-		}
+		// (At a marker's first byte, in its picture's data.)
+		const data = [...quarters.slice(0, -2), 0xff]
+		expect([...pictureOnly(withSegments(new Uint8Array(data), comment))]).toEqual(data)
+	})
+
+	test('bytes between two segments that belong to none go, as a browser passes over them', () => {
+		const plain = withSegments(quarters, icc, adobe)
+		for (const stray of [[0x12, 0x34], [0], [0xff, 0, 65], [0x12, 0xff, 0xff]]) expect(pictureOnly(withSegments(quarters, stray, comment, stray, icc, stray, comment, adobe, stray))).toEqual(plain)
+		// (A length that says less than its own two bytes.)
+		expect(pictureOnly(withSegments(quarters, [0xff, 0xdb, 0, 0], comment))).toEqual(withSegments(quarters, [0xff, 0xdb, 0, 0]))
+		for (const length of [0, 1]) expect(pictureOnly(withSegments(quarters, icc, [0xff, 0xe3, 0, length], comment, adobe))).toEqual(plain)
+		// (After its picture's data, with no end.)
+		expect(pictureOnly(new Uint8Array([...quarters.slice(0, -2), ...comment, 0x12, 0x34]))).toEqual(quarters.slice(0, -2))
+	})
+
+	test('one that has lost its end ends where another picture begins', () => {
+		expect(pictureOnly(new Uint8Array([...quarters.slice(0, -2), ...withSegments(quarters, ...said)]))).toEqual(quarters)
 	})
 
 	test('segments between scans, and what follows the picture', () => {
@@ -86,7 +99,7 @@ describe('how a picture is turned', () => {
 
 	test('is read from before the picture itself, whatever comes after', () => {
 		const turned = withSegments(quarters, exifSegment(6))
-		for (const bytes of [turned.slice(0, -2), turned.slice(0, -20), withSegments(quarters, exifSegment(6), [0x12, 0x34])]) expect(orientationOf(bytes)).toBe(6)
+		for (const bytes of [turned.slice(0, -2), turned.slice(0, -20), withSegments(quarters, exifSegment(6), [0x12, 0x34]), withSegments(quarters, segment(0xfe, 'A comment'), [0x12, 0x34], exifSegment(6))]) expect(orientationOf(bytes)).toBe(6)
 		expect(orientationOf(new Uint8Array([...quarters.slice(0, -2), ...exifSegment(6), 0xff, 0xd9]))).toBe(1)
 		const plain = quartersPng()
 		expect(orientationOf(new Uint8Array([...plain.slice(0, -12), ...chunk('eXIf', exifData([6])), ...plain.slice(-12)]))).toBe(1)

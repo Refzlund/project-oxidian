@@ -708,6 +708,17 @@ describe('photos', () => {
 			expect(pictures.map((bytes) => new Uint8Array(bytes))).toEqual([plain.slice(0, plain.length - cut)])
 		}
 	})
+
+	test('so is one with bytes between its segments that belong to none', async () => {
+		const scan = quarters.findIndex((byte, i) => byte === 0xff && quarters[i + 1] === 0xda)
+		const stray = [0x12, 0x34]
+		const bytes = withSegments(new Uint8Array([...quarters.slice(0, scan), ...stray, ...segment(0xfe, 'A comment'), ...quarters.slice(scan)]), exifSegment(6), stray)
+		for (const mode of ['editable', 'flatten'] as const) {
+			const { seen, pictures } = await inCopy(bytes, mode)
+			expect(seen).toBe('blue red yellow green')
+			expect(pictures.map((picture) => new Uint8Array(picture))).toEqual([quarters])
+		}
+	})
 })
 
 describe('the rest', () => {

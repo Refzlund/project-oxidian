@@ -29,36 +29,35 @@ const beginsWith = (bytes: Uint8Array, word: string) => [...word].every((c, i) =
 /** Whether a marker stands alone, without a length: a restart between a picture's lines, or `TEM`. */
 const standsAlone = (marker: number) => (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01
 
+/** Whether a picture ends at a marker: at its end, or where another picture begins, as in a file whose first has lost its end. */
+const endsPicture = (marker: number) => marker === 0xd9 || marker === 0xd8
+
+/** Where the next marker begins, from a place on: a 0xff before a byte that is neither 0 nor 0xff; the file's end when there is none. */
+function markerFrom(bytes: Uint8Array, at: number): number {
+	while (at < bytes.length && (bytes[at] !== 0xff || !bytes[at + 1] || bytes[at + 1] === 0xff)) at++
+	return at
+}
+
 /**
- * A JPEG's segments, up to the end of its picture; a scan's segment has its picture's data in it, and an extra 0xff before a
- * marker is in none.
- * @returns `isWhole`: whether they follow each other to that end; if not, those before what doesn't parse (none for bytes
- *   that aren't a JPEG's); the last one may go past the file's end
+ * A JPEG's segments, up to the end of its picture or of a file that is cut short; a scan's segment has its picture's data in
+ * it. As a browser reads them: bytes between two that belong to none (an extra 0xff too) are passed over.
+ * @returns none for bytes that aren't a JPEG's; the last one may go past the file's end
  */
-function segmentsOf(bytes: Uint8Array): { segments: Segment[]; isWhole: boolean } {
+function segmentsOf(bytes: Uint8Array): Segment[] {
 	const segments: Segment[] = []
-	const broken = { segments, isWhole: false }
-	if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return broken
+	if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return segments
 	let at = 2
-	while (at + 1 < bytes.length) {
-		if (bytes[at] !== 0xff) return broken
-		// (A marker may have more than one 0xff before it; a PDF's writer takes one.)
-		while (bytes[at + 1] === 0xff) at++
-		const from = at
-		const marker = bytes[at + 1]
-		at += 2
-		if (marker === 0xd9) return { segments: [...segments, { marker, from, to: at }], isWhole: true }
-		if (!standsAlone(marker)) {
-			const length = (bytes[at] << 8) | bytes[at + 1]
-			// (Its own two bytes are in it. One that goes past the file's end finds no end of the picture there.)
-			if (length < 2) return broken
-			at += length
-		}
-		// A scan's data goes on until a marker: 0xff with something else than the 0 that makes it a plain byte, or one more 0xff.
-		if (marker === 0xda) while (at + 1 < bytes.length && (bytes[at] !== 0xff || bytes[at + 1] === 0 || bytes[at + 1] === 0xff || standsAlone(bytes[at + 1]))) at++
+	for (let from = markerFrom(bytes, at); from < bytes.length; from = markerFrom(bytes, at)) {
+		const marker = bytes[from + 1]
+		at = from + 2
+		// (A length's own two bytes are its segment's, also where it says less.)
+		if (!endsPicture(marker) && !standsAlone(marker)) at += Math.max(2, (bytes[at] << 8) | bytes[at + 1])
+		// A scan's data goes on until a marker that doesn't stand alone.
+		if (marker === 0xda) for (at = markerFrom(bytes, at); standsAlone(bytes[at + 1]); ) at = markerFrom(bytes, at + 2)
 		segments.push({ marker, from, to: at })
+		if (endsPicture(marker)) break
 	}
-	return broken
+	return segments
 }
 
 /**
@@ -68,6 +67,7 @@ function segmentsOf(bytes: Uint8Array): { segments: Segment[]; isWhole: boolean 
  */
 function keptOf(marker: number, segment: Uint8Array): Uint8Array[] {
 	if (marker === 0xfe) return []
+	if (endsPicture(marker)) return [Uint8Array.of(0xff, 0xd9)]
 	if (marker < 0xe0 || marker > 0xef) return [segment]
 	const word = keptApplications.get(marker)
 	if (!word || !beginsWith(segment.subarray(4), word)) return []
@@ -82,14 +82,13 @@ function keptOf(marker: number, segment: Uint8Array): Uint8Array[] {
 /**
  * A JPEG with its picture alone: without its comments and what applications wrote in it (EXIF, XMP, IPTC, small pictures),
  * and without what follows its picture in the file (a phone's second picture, or a film). What the colours need (JFIF, ICC,
- * Adobe) and every segment of the picture stay. Of a file cut short, or one that doesn't parse to its end, the rest is as it was.
+ * Adobe) and every segment of the picture stay.
  * @returns the same bytes when there is nothing to leave out, or when they aren't a JPEG's
  */
 export function pictureOnly(bytes: Uint8Array): Uint8Array {
-	const { segments, isWhole } = segmentsOf(bytes)
+	const segments = segmentsOf(bytes)
 	if (!segments.length) return bytes
 	const kept = [bytes.subarray(0, 2), ...segments.flatMap(({ marker, from, to }) => keptOf(marker, bytes.subarray(from, to)))]
-	if (!isWhole) kept.push(bytes.subarray(segments.at(-1)!.to))
 
 	const out = new Uint8Array(kept.reduce((sum, part) => sum + part.length, 0))
 	let at = 0
@@ -114,7 +113,7 @@ export function orientationOf(bytes: Uint8Array): number {
 
 /** The EXIF data (from its TIFF header) before a JPEG's first scan. */
 function exifOfJpeg(bytes: Uint8Array): Uint8Array | undefined {
-	for (const { marker, from, to } of segmentsOf(bytes).segments) {
+	for (const { marker, from, to } of segmentsOf(bytes)) {
 		if (marker === 0xda) return undefined
 		const data = bytes.subarray(from + 4, to)
 		// (A sixth byte belongs to its name, whatever it is.)
