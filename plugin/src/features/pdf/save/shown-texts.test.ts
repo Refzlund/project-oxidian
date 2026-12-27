@@ -259,7 +259,7 @@ describe('a copy with redactions', () => {
 		expect(text).toContain('By Ada')
 		for (const words of [text, await allShownText(result.bytes!)]) expect(squeeze(words)).not.toContain(squeeze('1234-5678-9012'))
 		// (Its whole text, two values side by side, and a shape's label.)
-		expect(result.notes).toEqual(Array(3).fill('Page 1: a text box is left out: its words hold a redacted phrase'))
+		expect(result.notes).toEqual(['Page 1: a text box (3 of them) is left out: its words repeat a redacted phrase'])
 	}, 60_000)
 })
 

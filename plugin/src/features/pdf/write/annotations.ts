@@ -26,6 +26,7 @@ import { openForWrite } from './load'
 import { readOutline, remapOutline, wrapPageContent, writeOutline, type OutlineToWrite } from './objects'
 import { moveAnnotations, type StayedBehind } from './piece-annotations'
 import { pieceDrawer, type PieceDrawn, type PieceItem } from './pieces'
+import { latin1 } from './streams'
 
 /*
 	──────────────────────────────
@@ -100,9 +101,12 @@ export type ExportItem =
 			 * measure of the text as rendered (another font, maths typeset), so the rect grows to hold the lines.
 			 */
 			unwrapped?: boolean
+			/** How it's turned where it's seen, degrees counter-clockwise around its box's middle: it's written upright. */
+			seenTurned?: number
 	  })
 	| (Placed & { kind: 'comment'; at: UserPoint; text: string; time: string; author?: string; replies?: { text: string; time: string; author?: string }[]; resolved?: boolean; color?: string })
-	| (Placed & { kind: 'image'; rect: UserRect; bytes: Uint8Array })
+	/** `seenTurned`: as a text's. */
+	| (Placed & { kind: 'image'; rect: UserRect; bytes: Uint8Array; seenTurned?: number })
 	/** `of`: the moved part this covers the original of; left out when that part can't be written. */
 	| (Placed & { kind: 'cover'; rect: UserRect; color: string; of?: string })
 	/** A part of a page moved elsewhere (`pieces.ts`). */
@@ -247,7 +251,7 @@ function curvePath({ start, pieces, closed }: CurvedOutline): string {
 }
 
 /** A rectangle's corners turned around its middle. */
-function turned([l, b, r, t]: UserRect, angle = 0, corners: UserPoint[] = [{ x: l, y: b }, { x: r, y: b }, { x: r, y: t }, { x: l, y: t }]): UserPoint[] {
+export function turned([l, b, r, t]: UserRect, angle = 0, corners: UserPoint[] = [{ x: l, y: b }, { x: r, y: b }, { x: r, y: t }, { x: l, y: t }]): UserPoint[] {
 	const cx = (l + r) / 2
 	const cy = (b + t) / 2
 	const c = Math.cos((angle * Math.PI) / 180)
@@ -346,7 +350,7 @@ export function grownTo([l, b, r, t]: UserRect, width: number, height: number): 
 const characterSets = new WeakMap<PDFFont, Set<number>>()
 
 /** Whether a font can show every character of `text` (white space aside). */
-function canShow(font: PDFFont, text: string): boolean {
+export function canShow(font: PDFFont, text: string): boolean {
 	let set = characterSets.get(font)
 	if (!set) {
 		set = new Set(font.getCharacterSet())
@@ -356,7 +360,7 @@ function canShow(font: PDFFont, text: string): boolean {
 }
 
 /** What drawing an item needs besides the item. */
-interface DrawContext {
+export interface DrawContext {
 	font: PDFFont
 	picture: (item: ExportItem & { kind: 'text' }) => Promise<PDFImage | undefined>
 	images: (bytes: Uint8Array) => Promise<PDFImage>
@@ -385,7 +389,7 @@ function textOps(font: PDFFont, fontName: string, lines: string[], size: number,
  * The operators that draw one item, in user space, and what they need. Undefined for items drawn as
  * no page content (bookmarks, fields).
  */
-async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appearance | undefined> {
+export async function appearanceOf(item: ExportItem, ctx: DrawContext): Promise<Appearance | undefined> {
 	const states: Appearance['states'] = {}
 	const fonts: Appearance['fonts'] = {}
 	const images: Appearance['images'] = {}
@@ -546,6 +550,9 @@ function resourcesFor(doc: PDFDocument, appearance: Appearance, prefix: string):
 	const rename = (ops: string) => ops.replace(/\/(GS\d+|F0|Txt|Img|Part)\b/g, (whole, name: string) => (names.has(name) ? `/${names.get(name)}` : whole))
 	return { dict, rename }
 }
+
+/** Whether a page's content stream is one that draws a moved part (each item drawn into a page has its own), by the name `resourcesFor` gives its form. */
+export const drawsPart = (content: Uint8Array): boolean => /\/Ox\d+_Part Do\b/.test(latin1(content))
 
 /** Hands out resource-name prefixes (`Ox0_`, `Ox1_`…) that no name in the page's resources starts with. */
 function freePrefixes(page: PDFPage): () => string {
@@ -945,13 +952,23 @@ export async function exportAnnotations(bytes: Uint8Array, items: ExportItem[], 
 	return { bytes: await applyPasswordChoice(bytes, await doc.save(), encryption, options), ...result }
 }
 
+/** The size of a flattened comment's words. */
+const commentSize = 8
+
+/** A flattened comment's words, in lines, and the box beside its icon they go in; `isWhole` when the font has all their letters. */
+export function commentWords(item: ExportItem & { kind: 'comment' }, font: PDFFont): { lines: string[]; box: UserRect; isWhole: boolean } {
+	const thread = [item.text, ...(item.replies ?? []).map((r) => `> ${r.text}`)].join('\n')
+	const isWhole = canShow(font, thread)
+	const lines = wrapText(isWhole ? thread : thread.replace(/[^\x20-\x7e\n]/g, '?'), font, commentSize, 170)
+	const { x, y } = item.at
+	return { lines, box: [x + 22, y - 6 - lines.length * commentSize * 1.2, x + 202, y], isWhole }
+}
+
 /** A flattened comment's words, in a small box beside its icon. */
 function drawCommentText(page: PDFPage, item: ExportItem & { kind: 'comment' }, font: PDFFont, ctx: DrawContext) {
-	const thread = [item.text, ...(item.replies ?? []).map((r) => `> ${r.text}`)].join('\n')
-	const shown = canShow(font, thread) ? thread : thread.replace(/[^\x20-\x7e\n]/g, '?')
-	if (shown !== thread) ctx.onText(item.id, 'unshowable')
-	const size = 8
-	const lines = wrapText(shown, font, size, 170)
-	page.drawRectangle({ x: item.at.x + 22, y: item.at.y - 6 - lines.length * size * 1.2, width: 180, height: lines.length * size * 1.2 + 6, color: rgb(1, 0.98, 0.85), borderColor: rgb(0.6, 0.6, 0.6), borderWidth: 0.5 })
+	const size = commentSize
+	const { lines, box, isWhole } = commentWords(item, font)
+	if (!isWhole) ctx.onText(item.id, 'unshowable')
+	page.drawRectangle({ x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1], color: rgb(1, 0.98, 0.85), borderColor: rgb(0.6, 0.6, 0.6), borderWidth: 0.5 })
 	lines.forEach((line, i) => page.drawText(line, { x: item.at.x + 26, y: item.at.y - 3 - (i + 1) * size * 1.2 + 2, size, font }))
 }

@@ -1201,8 +1201,9 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 /**
  * A page's content streams decoded and joined, as a reader draws them; `undefined` when one of them
  * can't be decoded (callers report that rather than read part of a page).
+ * @param keep - which of the streams, by what's in them; all by default
  */
-export function pageContentBytes(page: PDFPage): Uint8Array | undefined {
+export function pageContentBytes(page: PDFPage, keep: (decoded: Uint8Array) => boolean = () => true): Uint8Array | undefined {
 	const doc = page.doc
 	const contents = page.node.Contents()
 	const streams: PDFObject[] = []
@@ -1212,7 +1213,7 @@ export function pageContentBytes(page: PDFPage): Uint8Array | undefined {
 	for (const stream of streams) {
 		const decoded = stream instanceof PDFStream || stream instanceof PDFRawStream ? safeDecode(stream) : undefined
 		if (!decoded) return undefined
-		parts.push(decoded, new Uint8Array([10]))
+		if (keep(decoded)) parts.push(decoded, new Uint8Array([10]))
 	}
 	const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
 	let at = 0

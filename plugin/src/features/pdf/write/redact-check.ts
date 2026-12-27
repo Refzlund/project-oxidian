@@ -89,7 +89,7 @@ export interface CheckOptions {
 const touch = 0.05
 
 /** Whether two boxes meet by more than rounding. */
-const meets = (a: UserRect, b: UserRect) => Math.min(a[2], b[2]) - Math.max(a[0], b[0]) > touch && Math.min(a[3], b[3]) - Math.max(a[1], b[1]) > touch
+export const meets = (a: UserRect, b: UserRect) => Math.min(a[2], b[2]) - Math.max(a[0], b[0]) > touch && Math.min(a[3], b[3]) - Math.max(a[1], b[1]) > touch
 
 const describe = (rect: UserRect) => `[${rect.map((n) => Math.round(n)).join(', ')}]`
 

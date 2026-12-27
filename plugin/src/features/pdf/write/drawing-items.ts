@@ -216,6 +216,12 @@ function pathItem(el: PathElement & { page: PageNumber }, deps: DrawingItemDeps,
 	}
 }
 
+/** The id of the item a shape's label becomes. */
+export const labelId = (shape: string): string => `${shape}-label`
+
+/** How an element written upright is turned where it's seen, for its item. */
+const turnOf = (el: DrawingElement): { seenTurned?: number } => (el.angle ? { seenTurned: -el.angle } : {})
+
 /** A text box, or a shape's label: plain text in the box (a label in its middle, upright). */
 function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, label: boolean): ExportItem | undefined {
 	const text = (deps.plainText ?? ((e: BoxElement) => plainText(e.text ?? '')))(el)
@@ -234,7 +240,7 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 	const ink = fill ? undefined : faded(el, stored, deps.colour)
 	return {
 		kind: 'text',
-		id: label ? `${el.id}-label` : el.id,
+		id: label ? labelId(el.id) : el.id,
 		page: el.page,
 		rect,
 		text,
@@ -243,6 +249,7 @@ function textItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, 
 		align: el.align ?? (label ? 'center' : 'left'),
 		// (A text box sized to its text: its lines as written, the box grown to hold them in the copy's font.)
 		...(!label && isAutoSized(el) ? { unwrapped: true } : {}),
+		...turnOf(el),
 		...(fill ? { fill } : {}),
 		...(ink ? ink.opacity : el.opacity !== undefined ? { opacity: el.opacity } : {})
 	}
@@ -314,7 +321,7 @@ async function pictureItem(el: BoxElement & { page: PageNumber }, deps: DrawingI
 		return undefined
 	}
 	if (el.angle) notes.push(`${describe(el)} is written upright`)
-	return { kind: 'image', id: el.id, page: el.page, rect: boxOf(el), bytes, ...(el.opacity !== undefined ? { opacity: el.opacity } : {}) }
+	return { kind: 'image', id: el.id, page: el.page, rect: boxOf(el), bytes, ...turnOf(el), ...(el.opacity !== undefined ? { opacity: el.opacity } : {}) }
 }
 
 /**

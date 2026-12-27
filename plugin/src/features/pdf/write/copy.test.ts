@@ -213,7 +213,7 @@ describe('redactions and cleared areas', () => {
 		expect(await allShownText(result.bytes!)).not.toContain('1234-5678-9012')
 		// The highlight is still written; the text box that repeats the phrase isn't.
 		expect((await summary(result.bytes!)).subtypes).toEqual(['Highlight'])
-		expect(result.notes).toEqual(['Page 1: a text box is left out: its words hold a redacted phrase'])
+		expect(result.notes).toEqual(['Page 1: a text box is left out: its words repeat a redacted phrase'])
 	}, 60_000)
 
 	test('cleared areas redacted: the text under them is gone from the file', async () => {

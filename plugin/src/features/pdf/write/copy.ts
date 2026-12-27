@@ -10,9 +10,11 @@
 	  the annotations are written onto its checked output. The other order would have the redaction strip
 	  them again (it removes annotations, form fields and outline titles), and its check would be grading
 	  our own annotations rather than the original's content.
-	→ KEY: so nothing written after the check may put a redacted phrase back: a text box, comment or
-	  bookmark whose words hold one is left out with a note, and form values are left out (a redacted copy
-	  has no form fields). A part of a page moved elsewhere is made from the checked pages, so it holds
+	→ KEY: so what is written after the check has rules of its own: anything of the person's that lies under a
+	  mark, even partly, is left out (`under-marks.ts`), and so is a text box, comment or bookmark that repeats
+	  what a mark's phrase says (`repeats`), each with a note; and form values (a redacted copy has no form
+	  fields). The finished copy's marked places are then looked at once more, and it's refused when anything
+	  was written there. A part of a page moved elsewhere is made from the checked pages, so it holds
 	  only what they do; a mark lying over one is applied to the page it's from as well (`planCopy`), and what
 	  the part cut off marked letters goes with them (`cut-through.ts`).
 	→ KEY: the password choice is the ORIGINAL's and is applied once, at the end: every step in between
@@ -26,13 +28,14 @@ import type { Annotation, Companion, InkAnnotation, PageNumber } from '../core/t
 import { isPdfKind, isShownHighlight } from '../core/types'
 import { companionToExport, exportAnnotations, type ExportComment, type ExportItem, type ExportOptions } from './annotations'
 import { cutThrough, pagesOfPartsBeside } from './cut-through'
-import { drawingItems, type DrawingItemDeps } from './drawing-items'
+import { drawingItems, labelId, type DrawingItemDeps } from './drawing-items'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type Passwords } from './encrypt'
 import { readEncryption } from './load'
 import { pieceItems } from './pieces'
 import { pictureEngine, saveRedactedCopy, type RedactEngine, type RedactionArea } from './redact'
 import { squeeze, type RedactionCheck, type RenderArea } from './redact-check'
 import type { RenderPage } from './render'
+import { addedUnder, itemsUnder, markedPlaces, type Place } from './under-marks'
 
 /*
 	──────────────────────────────
@@ -123,6 +126,8 @@ export interface CopyPlan {
 	items: ExportItem[]
 	marks: RedactionArea[]
 	phrases: string[]
+	/** Where the marks for redaction are seen (`markedPlaces`): nothing of the person's goes there. */
+	places: Place[]
 	notes: string[]
 	/** Each item's description for notes, by id: "Page 3: a text box". */
 	described: Map<string, string>
@@ -140,7 +145,7 @@ function flagOf(el: InkAnnotation): keyof CopyInclude {
 /** What an item is called in a note. */
 function describeItem(item: ExportItem): string {
 	if (item.kind === 'field') return `The form value of "${item.name}"`
-	if (item.kind === 'bookmark') return `The bookmark "${item.name}"`
+	if (item.kind === 'bookmark') return `Page ${item.page}: the bookmark "${item.name}"`
 	const names: Record<ExportItem['kind'], string> = { markup: 'highlight', ink: 'pen stroke', shape: 'shape', line: 'line', text: 'text box', comment: 'comment', image: 'picture', cover: 'cleared area', piece: 'moved part of a page', bookmark: 'bookmark', field: 'form value' }
 	return `Page ${item.page}: a ${names[item.kind]}`
 }
@@ -195,7 +200,7 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 	items.push(...companionToExport(own, include.comments ? (options.comments ?? []) : [], deps.colour))
 
 	const described = new Map(items.map((item) => [item.id, describeItem(item)]))
-	return { items, marks, phrases, notes, described }
+	return { items, marks, phrases, places: include.redactions ? markedPlaces(companion.annotations) : [], notes, described }
 }
 
 /*
@@ -204,33 +209,63 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 	──────────────────────────────
 */
 
-/** The words an item puts in the file for a reader: text, comment and reply text, bookmark names. */
-function wordsOf(item: ExportItem): string {
-	if (item.kind === 'text') return item.text
-	if (item.kind === 'comment') return [item.text, ...(item.replies ?? []).map((r) => r.text)].join('\n')
-	if (item.kind === 'bookmark') return item.name
-	return ''
+/** The words an item puts in the file for a reader: a text, each message of a comment, a bookmark's name. */
+function wordsOf(item: ExportItem): string[] {
+	if (item.kind === 'text') return [item.text]
+	if (item.kind === 'comment') return [item.text, ...(item.replies ?? []).map((r) => r.text)]
+	if (item.kind === 'bookmark') return [item.name]
+	return []
+}
+
+/** The fewest letters and digits compared: fewer occur by chance in nearly any words (the check skips them too). */
+const leastCompared = 3
+
+/** The fewest letters and digits a number in a phrase has to be looked for by itself. */
+const leastNumber = 4
+
+/** The numbers in a phrase, squeezed: words with a digit, those side by side as one (`1234 5678 9012`). */
+function numbersIn(phrase: string): string[] {
+	const words = phrase.split(/\s+/).map((word) => (/\p{N}/u.test(word) ? squeeze(word) : ' '))
+	return words.join('').split(' ').filter((number) => number.length >= leastNumber)
 }
 
 /**
- * Leaves out what may not follow a redaction: form values (the copy has no fields), and any item whose
- * words hold a redacted phrase. Phrases too short to search (under three letters or digits) are skipped,
- * as the check skips them.
+ * Whether words repeat what a redacted phrase says: they hold it, are part of it themselves, or hold a number it has.
+ * Compared as letters and digits alone, whatever their case, spaces and lines.
  */
-function afterRedaction(plan: CopyPlan): ExportItem[] {
-	const wanted = plan.phrases.map(squeeze).filter((p) => p.length >= 3)
-	return plan.items.filter((item) => {
-		if (item.kind === 'field') {
-			plan.notes.push(leftOutNote(describeItem(item), 'a redacted copy has no form fields'))
-			return false
-		}
-		const words = squeeze(wordsOf(item))
-		if (words && wanted.some((phrase) => words.includes(phrase))) {
-			plan.notes.push(leftOutNote(describeItem(item), 'its words hold a redacted phrase'))
-			return false
-		}
-		return true
+function repeats(words: string[], phrases: string[]): boolean {
+	const said = [...words, words.join('')].map(squeeze).filter((each) => each.length >= leastCompared)
+	return phrases.some((phrase) => {
+		const whole = squeeze(phrase)
+		if (whole.length < leastCompared) return false
+		return said.some((each) => each.includes(whole) || whole.includes(each) || numbersIn(phrase).some((number) => each.includes(number)))
 	})
+}
+
+/** Leaves out what may not follow a redaction, each with a note: why is in the file's notes. */
+async function afterRedaction(plan: CopyPlan, { mode }: CopyOptions, { font }: CopyDeps): Promise<ExportItem[]> {
+	const under = await itemsUnder(plan.items, plan.places, { mode, font })
+	const why = (item: ExportItem): string | null => {
+		if (item.kind === 'field') return 'a redacted copy has no form fields'
+		if (under.has(item.id)) return 'it’s under a mark for redaction, or partly'
+		return repeats(wordsOf(item), plan.phrases) ? 'its words repeat a redacted phrase' : null
+	}
+	const labels = new Set(plan.items.flatMap((item) => (item.kind === 'shape' && under.has(item.id) ? [labelId(item.id)] : [])))
+	// (Handwriting is many strokes: said once for each kind on a page.)
+	const said = new Map<string, { name: string; reason: string; count: number }>()
+	const kept: ExportItem[] = []
+	for (const item of plan.items) {
+		const reason = why(item)
+		if (reason === null) kept.push(item)
+		// (A label left out with its shape: the shape's note says it.)
+		else if (!labels.has(item.id)) {
+			const name = describeItem(item)
+			const key = `${name}\n${reason}`
+			said.set(key, { name, reason, count: (said.get(key)?.count ?? 0) + 1 })
+		}
+	}
+	for (const { name, reason, count } of said.values()) plan.notes.push(leftOutNote(count > 1 ? `${name} (${count} of them)` : name, reason))
+	return kept
 }
 
 /** The password choice in `encrypt.ts`'s terms, and the password the original opens with. */
@@ -262,6 +297,8 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 	let basePassword = open
 	let items = plan.items
 	let redactionReport: CopyResult['redactionReport']
+	/** What there is to say without a copy. (No copy, so no page of it to look at.) */
+	const refused = (): CopyResult => ({ notes: [...plan.notes.filter((note) => !saysLook(note)), 'The redacted copy failed its check, so no copy was written'], redactionReport })
 	if (plan.marks.length) {
 		const { renderPage, renderArea } = deps
 		if (!renderPage || !renderArea) throw new Error('A redacted copy needs renderPage and renderArea to remove and check what is under the marks')
@@ -283,11 +320,10 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 			renderArea
 		})
 		redactionReport = { check: redacted.check, finishProblems: redacted.finishProblems }
-		// (No copy, so no page of it to look at.)
-		if (!redacted.bytes) return { notes: [...plan.notes.filter((note) => !saysLook(note)), 'The redacted copy failed its check, so no copy was written'], redactionReport }
+		if (!redacted.bytes) return refused()
 		base = redacted.bytes
 		basePassword = undefined
-		items = afterRedaction(plan)
+		items = await afterRedaction(plan, options, deps)
 	}
 
 	const exported = await exportAnnotations(base, items, {
@@ -299,6 +335,14 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 		dropPassword: true,
 		author: options.author
 	})
+	if (redactionReport) {
+		const covers = items.flatMap((item) => (item.kind === 'cover' ? [item] : []))
+		const problems = await addedUnder(base, exported.bytes, plan.places, covers)
+		if (problems.length) {
+			redactionReport.finishProblems.push(...problems)
+			return refused()
+		}
+	}
 	const notes = [...plan.notes, ...exportNotes(exported, plan.described, options.outside)]
 	return { bytes: await applyPasswordChoice(pdfBytes, exported.bytes, encryption, choice), notes, ...(redactionReport ? { redactionReport } : {}) }
 }

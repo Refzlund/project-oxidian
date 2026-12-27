@@ -1,0 +1,265 @@
+import { afterAll, describe, expect, test } from 'bun:test'
+import { encode as encodePng } from '@cantoo/pdf-lib/upng'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { mappedRect, pieceMatrix, type PieceAnnotation } from '../core/pieces'
+import type { Annotation, Companion, UserRect } from '../core/types'
+import { corpusFile } from '../testing/corpus'
+import { exportAnnotations, type ExportComment, type ExportItem } from './annotations'
+import { buildCopy, planCopy, type CopyDeps, type CopyOptions } from './copy'
+import { allShownText, allStrings, imagesIn } from './file-contents-in-tests'
+import { testRenderer } from './pdfjs-in-tests'
+import { addedUnder, itemsUnder, markedPlaces } from './under-marks'
+
+/*
+	Redacted copies and their check: each kind of item, both ways of writing, and many made-up layouts, for which the
+	check and what is written have to agree.
+*/
+
+const renderer = testRenderer()
+afterAll(() => renderer.close())
+
+const liberationSans = new Uint8Array(await Bun.file(join(dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))), 'standard_fonts', 'LiberationSans-Regular.ttf')).arrayBuffer())
+const png = (size: number) => new Uint8Array(encodePng([new Uint8Array(size * size * 4).fill(200).buffer], size, size, 0))
+
+const deps: CopyDeps = {
+	colour: (stored) => (stored.startsWith('#') ? stored : '#1e1e1e'),
+	strokeOutline: ({ points, size }) => points.slice(1).map((to, i) => [[points[i][0], points[i][1] - size / 2], [to[0], to[1] - size / 2], [to[0], to[1] + size / 2], [points[i][0], points[i][1] + size / 2]]),
+	imageBytes: async () => png(2),
+	font: liberationSans,
+	renderPage: renderer.renderPage,
+	renderArea: renderer.renderArea
+}
+
+const companion = (annotations: Annotation[]): Companion => ({ header: { version: 1, pageMap: 0, remaps: [] }, annotations, unplaced: [], broken: [] })
+const options = (more: Partial<CopyOptions> = {}): CopyOptions => ({
+	include: { highlights: true, ink: true, shapes: true, text: true, comments: true, bookmarks: true, snippets: true, fields: true, covers: true, pieces: true, redactions: true },
+	mode: 'editable',
+	outside: 'grow',
+	covers: 'paint',
+	...more
+})
+
+const on = (id: string, type: string, x: number, y: number, w: number, h: number, more: object = {}) => ({ id, type, page: 1, map: 0, x, y, w, h, ...more }) as unknown as Annotation
+const mark = (...rects: UserRect[]) => ({ id: 'mark', type: 'redaction', page: 1, map: 0, rects }) as Annotation
+const comment = (id: string, x: number, y: number, text: string): ExportComment => ({ id, page: 1, at: { x, y }, text, time: '2026-01-05T10:00:00Z', replies: [{ text: 'A reply', time: '2026-01-05T11:00:00Z' }] })
+
+/** One of each kind at x, y (its top 40 above), and what its note calls it. */
+const kinds: Record<string, (x: number, y: number) => { annotations?: Annotation[]; comments?: ExportComment[] }> = {
+	'text box': (x, y) => ({ annotations: [on('own', 'text', x, y, 120, 40, { text: 'Kestrel', fontSize: 12, fill: '#ffeeaa' })] }),
+	shape: (x, y) => ({ annotations: [on('own', 'rectangle', x, y, 120, 40, { text: 'Kestrel', fill: '#ccccff' })] }),
+	line: (x, y) => ({ annotations: [on('own', 'arrow', x, y, 120, 40, { points: [[0, 0], [120, 40]] })] }),
+	'pen stroke': (x, y) => ({ annotations: [on('own', 'stroke', x, y, 120, 40, { points: [[0, 0, 0.5], [60, 40, 0.5], [120, 0, 0.5]], size: 3 })] }),
+	picture: (x, y) => ({ annotations: [on('own', 'image', x, y, 120, 40, { src: 'a.png' })] }),
+	highlight: (x, y) => ({ annotations: [{ id: 'own', type: 'highlight', page: 1, map: 0, color: 'yellow', quads: [[x, y, x + 120, y + 40]], quote: { exact: 'Kestrel', prefix: '', suffix: '' } } as Annotation] }),
+	comment: (x, y) => ({ comments: [comment('own', x, y + 40, 'Kestrel')] })
+}
+
+const base = (await corpusFile('text')).bytes
+
+describe('redacted copies, by place', () => {
+	for (const mode of ['editable', 'flatten'] as const) {
+		for (const [name, make] of Object.entries(kinds)) {
+			test(`${name}, ${mode}`, async () => {
+				const { annotations = [], comments } = make(200, 300)
+				// (Its left edge and its top: a comment's icon is all there is of it when it can be edited.)
+				for (const rect of [[190, 290, 330, 350], [190, 325, 206, 345]] as UserRect[]) {
+					const copy = await buildCopy(base, companion([...annotations, mark(rect)]), options({ mode, comments }), deps)
+					expect(copy.notes).toEqual([`Page 1: a ${name} is left out: it’s under a mark for redaction, or partly`])
+					expect((await allShownText(copy.bytes!)) + (await allStrings(copy.bytes!))).not.toContain('Kestrel')
+					// (The page itself, as a picture.)
+					expect(await imagesIn(copy.bytes!)).toHaveLength(1)
+				}
+				const beside = await buildCopy(base, companion([...annotations, mark([190, 200, 330, 270], [60, 290, 180, 350])]), options({ mode, comments }), deps)
+				expect(beside.notes).toEqual([])
+				expect(beside.bytes).toBeDefined()
+			}, 60_000)
+		}
+	}
+
+	test('handwriting has one note', async () => {
+		const strokes = [0, 1, 2].map((i) => on(`k${i}`, 'stroke', 200 + i * 20, 300, 10, 10, { points: [[0, 0, 0.5], [10, 10, 0.5]], size: 2 }))
+		const { notes } = await buildCopy(base, companion([...strokes, mark([190, 290, 330, 350])]), options(), deps)
+		expect(notes).toEqual(['Page 1: a pen stroke (3 of them) is left out: it’s under a mark for redaction, or partly'])
+	}, 60_000)
+
+	/** The ids left out for marks. */
+	const left = async (annotations: Annotation[], rects: UserRect[], more: Partial<CopyOptions> = {}) => {
+		const plan = await planCopy(companion([...annotations, mark(...rects)]), options(more), deps)
+		return [...(await itemsUnder(plan.items, plan.places, { font: liberationSans, mode: more.mode ?? 'editable' }))].sort()
+	}
+
+	test('text: long, turned, and at the edge of a page', async () => {
+		const long = on('t', 'text', 200, 300, 80, 16, { text: 'one two three four five six seven eight nine ten', fontSize: 12 })
+		expect(await left([long], [[200, 270, 280, 280]])).toEqual(['t'])
+		expect(await left([long], [[200, 150, 280, 160]])).toEqual([])
+		// (The view sets its lines further apart than the copy, so ten of them end lower.)
+		const lines = on('t', 'text', 200, 300, 80, 16, { text: 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj', fontSize: 12 })
+		expect(await left([lines], [[200, 152, 280, 162]])).toEqual(['t'])
+		expect(await left([lines], [[200, 130, 280, 140]])).toEqual([])
+		// (Sized to its text in the view's font; in the copy it's as wide as its words are there.)
+		const sized = on('t', 'text', 200, 300, 40, 16, { text: 'one two three four five', fontSize: 12, autoSize: true })
+		expect(await left([sized], [[290, 300, 310, 315]])).toEqual(['t'])
+		expect(await left([sized], [[400, 300, 420, 315]])).toEqual([])
+		const turned = on('t', 'text', 200, 300, 200, 16, { text: 'one two three four', fontSize: 12, angle: 90 })
+		// (Where it's seen, and where it's written: `… is written upright`.)
+		expect(await left([turned], [[295, 220, 305, 240]])).toEqual(['t'])
+		expect(await left([turned], [[210, 304, 220, 312]])).toEqual(['t'])
+		expect(await left([turned], [[210, 220, 220, 240]])).toEqual([])
+		const outside = on('t', 'text', 560, 300, 200, 16, { text: 'one two three four', fontSize: 12 })
+		expect(await left([outside], [[570, 290, 612, 330]])).toEqual(['t'])
+	})
+
+	test('shapes with labels, and bookmarks', async () => {
+		const shape = on('s', 'rectangle', 200, 300, 200, 100, { text: 'Label' })
+		expect(await left([shape], [[190, 390, 210, 410]])).toEqual(['s', 's-label'])
+		// (A label is in its shape's middle: too long for it, it goes on above as well.)
+		const small = on('s', 'rectangle', 200, 300, 200, 30, { text: 'a\nb\nc\nd\ne', fontSize: 12 })
+		expect(await left([small], [[200, 345, 400, 355]])).toEqual(['s', 's-label'])
+		expect(await left([small], [[200, 365, 400, 375]])).toEqual([])
+		const bookmark = { id: 'b', type: 'bookmark', page: 1, map: 0, y: 340, name: 'Here' } as Annotation
+		expect(await left([bookmark], [[60, 330, 300, 350]])).toEqual(['b'])
+		expect(await left([bookmark], [[60, 300, 300, 320]])).toEqual([])
+	})
+
+	test('comments', async () => {
+		const comments = [comment('c', 200, 400, 'Some words')]
+		expect(await left([], [[260, 380, 300, 395]], { comments, mode: 'flatten' })).toEqual(['c'])
+		expect(await left([], [[260, 380, 300, 395]], { comments })).toEqual([])
+		// (Its pin in the view stands on its point.)
+		expect(await left([], [[205, 405, 215, 415]], { comments })).toEqual(['c'])
+	})
+
+	test('lines above and below', async () => {
+		const line = (id: string, bottom: number) => ({ id, type: 'highlight', page: 1, map: 0, color: 'yellow', style: 'underline', quads: [[72, bottom, 300, bottom + 15]], quote: { exact: '', prefix: '', suffix: '' } }) as Annotation
+		expect(await left([line('above', 314), line('on', 300), line('below', 286)], [[72, 300, 300, 315]])).toEqual(['on'])
+	})
+
+	test('a copy without redactions', async () => {
+		const plan = await planCopy(companion([mark([72, 600, 122, 650])]), options({ include: { ...options().include, redactions: false } }), deps)
+		expect(plan.places).toEqual([])
+	})
+
+	test('moved parts and cleared areas', async () => {
+		const piece = on('p', 'piece', 300, 100, 100, 50, { from: { page: 1, rect: [72, 600, 172, 650] } }) as unknown as PieceAnnotation
+		const seen = mappedRect(pieceMatrix(piece), [72, 600, 122, 650])
+		expect(markedPlaces([piece as unknown as Annotation, mark([72, 600, 122, 650])])).toEqual([{ page: 1, rect: [72, 600, 122, 650] }, { page: 1, rect: seen }])
+		const cover = { id: 'v', type: 'cover', page: 1, map: 0, rect: [72, 600, 172, 650], paper: '#ffffff' } as Annotation
+		expect(markedPlaces([cover])).toEqual([])
+	})
+})
+
+describe('redacted copies, by words', () => {
+	/** Whether a text box with these words is in a copy where the phrase is marked, elsewhere on the page. */
+	const stays = async (words: string, phrase: string) => {
+		const marked = { ...mark([72, 100, 200, 120]), text: phrase } as Annotation
+		const { notes, bytes } = await buildCopy(base, companion([on('t', 'text', 300, 300, 200, 40, { text: words, fontSize: 12 }), marked]), options(), deps)
+		expect(bytes).toBeDefined()
+		if (notes.length) expect(notes).toEqual(['Page 1: a text box is left out: its words repeat a redacted phrase'])
+		return !notes.length
+	}
+
+	test('case, spaces and lines', async () => {
+		expect(await stays('so: GREY\nheron!', 'Grey heron')).toBe(false)
+		expect(await stays('grey\nHERON', 'The grey heron flew')).toBe(false)
+		expect(await stays('It was 5678 9012', 'Room 5678-9012, north')).toBe(false)
+		expect(await stays('It was 56789012', 'Room 5678 9012, north')).toBe(false)
+	}, 60_000)
+
+	test('short words and numbers', async () => {
+		expect(await stays('ey', 'Grey heron')).toBe(true)
+		expect(await stays('In 12 days', 'Room 12, north')).toBe(true)
+		expect(await stays('A heron', 'Grey heron')).toBe(true)
+	}, 60_000)
+})
+
+describe('the check of the finished copy', () => {
+	const place = [{ page: 1, rect: [190, 290, 330, 350] as UserRect }]
+
+	for (const mode of ['editable', 'flatten'] as const) {
+		test(`each kind of item, ${mode}`, async () => {
+			for (const make of Object.values(kinds)) {
+				const { annotations = [], comments } = make(200, 300)
+				const { items } = await planCopy(companion(annotations), options({ comments }), deps)
+				const { bytes } = await exportAnnotations(base, items, { mode, font: liberationSans })
+				expect(await addedUnder(base, bytes, place, [])).toEqual(['Page 1: something of yours is still in a marked place'])
+				expect(await addedUnder(base, bytes, [{ page: 1, rect: [190, 200, 330, 250] }, { page: 2, rect: [0, 0, 600, 700] }], [])).toEqual([])
+			}
+		}, 60_000)
+	}
+
+	test('words alone', async () => {
+		const text: ExportItem = { kind: 'text', id: 't', page: 1, rect: [200, 300, 280, 316], text: 'one two three four five six seven eight nine ten', fontSize: 12, color: '#000000' }
+		for (const mode of ['editable', 'flatten'] as const) {
+			const { bytes } = await exportAnnotations(base, [text], { mode, font: liberationSans })
+			expect(await addedUnder(base, bytes, [{ page: 1, rect: [200, 270, 280, 280] }], [])).toEqual(['Page 1: something of yours is still in a marked place'])
+			expect(await addedUnder(base, bytes, [{ page: 1, rect: [200, 200, 280, 210] }], [])).toEqual([])
+		}
+	})
+
+	test('cleared areas', async () => {
+		const cover: ExportItem = { kind: 'cover', id: 'v', page: 1, rect: [200, 300, 300, 340], color: '#ffffff' }
+		const { bytes } = await exportAnnotations(base, [cover], { mode: 'editable' })
+		expect(await addedUnder(base, bytes, place, [cover])).toEqual([])
+		expect(await addedUnder(base, bytes, place, [])).toHaveLength(1)
+	})
+
+	test('a copy that fails it isn’t written', async () => {
+		// (Moved onto the text box while the copy is being written: after the leaving out, before the look.)
+		const rect: UserRect = [60, 100, 100, 120]
+		const textPicture = async () => (rect.splice(0, 4, 190, 290, 330, 350), png(2))
+		const copy = await buildCopy(base, companion([on('own', 'text', 200, 300, 120, 40, { text: '漢字', fontSize: 12 }), mark(rect)]), options(), { ...deps, textPicture })
+		expect(copy.bytes).toBeUndefined()
+		expect(copy.notes).toEqual(['The redacted copy failed its check, so no copy was written'])
+		expect(copy.redactionReport?.finishProblems).toEqual(['Page 1: something of yours is still in a marked place'])
+	}, 60_000)
+})
+
+/** Numbers that look random and are the same each run (mulberry32). */
+function randomFrom(seed: number): () => number {
+	let state = seed
+	return () => {
+		state = (state + 0x6d2b79f5) | 0
+		let t = Math.imul(state ^ (state >>> 15), 1 | state)
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+		return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32
+	}
+}
+
+test('many layouts', async () => {
+	let [leftOut, stayed] = [0, 0]
+	for (let seed = 1; seed <= 60; seed++) {
+		const next = randomFrom(seed)
+		const between = (low: number, high: number) => low + (high - low) * next()
+		const one = <T>(...of: T[]): T => of[Math.floor(next() * of.length)]
+		const words = () => Array.from({ length: 1 + Math.floor(next() * 12) }, () => one('Å', 'gyp', 'word', 'longer-than-that', 'two\nlines', '漢字', 'WIDE')).join(' ')
+		const annotations = Array.from({ length: 8 }, (_, i): Annotation => {
+			const [x, y, w, h] = [between(-60, 560), between(-40, 740), between(10, 200), between(8, 80)]
+			const look = { stroke: '#1e1e1e', strokeWidth: one(1, 4, 12), strokeStyle: one('solid', 'dashed'), edges: one('round', 'sharp'), ...(next() < 0.5 ? { fill: '#ccccff' } : {}), ...(next() < 0.5 ? { angle: between(-180, 180) } : {}) }
+			const type = one('text', 'text', 'rectangle', 'ellipse', 'diamond', 'line', 'arrow', 'stroke', 'image', 'highlight', 'closed')
+			const points = Array.from({ length: 4 }, () => [between(0, w), between(0, h), 0.5])
+			if (type === 'highlight') return { id: `i${i}`, type, page: 1, map: 0, color: 'yellow', style: one('highlight', 'underline', 'strike', 'squiggly'), quads: [[x, y, x + w, y + 14], [x, y - 13, x + w / 2, y + 1]], quote: { exact: '', prefix: '', suffix: '' } } as Annotation
+			if (type === 'stroke') return on(`i${i}`, type, x, y, w, h, { ...look, points, size: one(1, 6) })
+			if (type === 'line' || type === 'arrow') return on(`i${i}`, type, x, y, w, h, { ...look, points: points.map(([px, py]) => [px, py]), startHead: one('none', 'arrow', 'dot') })
+			if (type === 'closed') return on(`i${i}`, 'line', x, y, w, h, { ...look, closed: true, points: points.map(([px, py]) => [px, py]) })
+			const arc = type === 'ellipse' && next() < 0.5 ? { arcFrom: between(0, 360), arcSweep: between(20, 300), arcOpen: next() < 0.5 } : {}
+			return on(`i${i}`, type, x, y, w, h, { ...look, ...arc, src: 'a.png', ...(type === 'image' || next() < 0.3 ? {} : { text: words(), autoSize: next() < 0.5, fontSize: between(6, 24), align: one('left', 'center', 'right') }) })
+		})
+		const comments = [comment('c', between(0, 500), between(100, 780), words().replaceAll('漢字', '?'))]
+		const marks = mark(...Array.from({ length: 4 }, (): UserRect => {
+			const [x, y] = [between(0, 500), between(0, 740)]
+			return [x, y, x + between(4, 110), y + between(3, 50)]
+		}))
+		const mode = one('editable', 'flatten')
+		const plan = await planCopy(companion([...annotations, marks]), options({ comments, mode }), deps)
+		const under = await itemsUnder(plan.items, plan.places, { font: liberationSans, mode })
+		const items = plan.items.filter(({ id }) => !under.has(id))
+		leftOut += under.size
+		stayed += items.length
+		const { bytes } = await exportAnnotations(base, items, { mode, outside: 'grow', font: liberationSans, pictureText: async () => png(2) })
+		expect({ seed, mode, problems: await addedUnder(base, bytes, plan.places, []) }).toEqual({ seed, mode, problems: [] })
+	}
+	// (Both happen often, or this says nothing.)
+	expect(leftOut).toBeGreaterThan(80)
+	expect(stayed).toBeGreaterThan(200)
+}, 120_000)
