@@ -10,6 +10,7 @@ import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.DeviceState
 import com.uidini.oxidian.companion.core.RuleView
 import com.uidini.oxidian.companion.core.Store
+import com.uidini.oxidian.companion.core.Told
 import com.uidini.oxidian.companion.core.long
 import com.uidini.oxidian.companion.work.Background
 import org.json.JSONArray
@@ -76,7 +77,7 @@ object ReminderPlanner {
         val model = CalendarModel.load()
 
         val rang = RangLog(alarms)
-        val (future, late, plannedUntil) = planRings(model, rang, now, zone)
+        val (future, late, past, plannedUntil) = planRings(model, rang, now, zone, rings(alarms.optJSONArray("scheduled")), Told.from(store.readJson(Store.STATE)?.optJSONObject("reminderReport")))
 
         val manager = context.getSystemService(AlarmManager::class.java)
         val exact = DeviceState.exactAlarms(context)
@@ -88,6 +89,7 @@ object ReminderPlanner {
 
         // Late ones ring now, once.
         val nowMs = now.toEpochMilli()
+        for (ring in past) rang.record(ring.key, ring.at)
         for (ring in late) {
             if (rang.firstRing(ring)) Notifier.show(context, ring)
         }

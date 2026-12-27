@@ -58,6 +58,9 @@ data class ViewSource(
     /** Its subscription's id. */
     val subId: String get() = viewSubId(base, view)
 
+    /** It, as its rules' reminders and the phone's report name it. */
+    val ruleView: RuleView get() = RuleView(base, view)
+
     /**
      * @description Its subscription, with text only for the view shown.
      * @param text - false while the vault on this phone is linked: no view's notes come with texts
@@ -122,6 +125,9 @@ data class ResolvedView(
 object CalendarViews {
     /** Why a base can be out of the phone's sight: the phone sees what its person may, so it's hidden or gone. */
     private const val SHARED = "(is it shared with you?)"
+
+    /** In a filter's text: what makes its answer another one later, though no note changes, or may. */
+    private val CHANGES_WITH_TIME = Regex("""\b(now|today)\s*\(|\bformula\b""", RegexOption.IGNORE_CASE)
 
     /** The zone a spec is made with where only its other parts are compared. */
     private const val ZONE_ASIDE = "UTC"
@@ -272,12 +278,13 @@ object CalendarViews {
      *   - the notes were asked for with another version of the view (its base has just changed);
      *   - the server couldn't read some notes yet, so their dates may be missing;
      *   - a property was left out for the server's limit, or a rule compares one the phone can't read;
-     *   - the view has a Limit, and what decides which entries it keeps isn't all known.
+     *   - the filter or a rule goes by the time of day or the date, or by a formula, which may (the phone doesn't get its
+     *     text): the notes are those of the last fetch, and Obsidian goes by a report for a day;
+     *   - the view's Limit leaves notes out: which of those its Sort finds equal stay isn't the same everywhere.
      * @param stored - the source's stored record
      * @param notes - its notes
-     * @param skipped - `skippedParts` of the record
      */
-    private fun rulesCertain(source: ViewSource, stored: JSONObject, notes: List<JSONObject>, skipped: List<String>): Boolean {
+    private fun rulesCertain(source: ViewSource, stored: JSONObject, notes: List<JSONObject>): Boolean {
         val compared = readReminderRules(source.options[REMINDER_RULES_KEY]).filter { it.reminders.isNotEmpty() }
             .ifEmpty { return false }
             .flatMap { rule -> rule.conditions.map { it.property } }
@@ -285,9 +292,9 @@ object CalendarViews {
         val wanted = source.spec(ZONE_ASIDE)
         if (listOf("filter", "props").any { !sameSpec(JSONObject().put(it, spec.opt(it)), JSONObject().put(it, wanted.opt(it))) }) return false
         if (((stored.opt(UNREAD_KEY) as? Number)?.toInt() ?: 0) > 0 || viewProps(source.subscription).cut.isNotEmpty()) return false
-        val unreadable = source.subscription.unsupported + source.subscription.formulas.filter { it in skipped || !formulaAnswered(it, notes) }
-        if (source.subscription.limit != null && (skipped.isNotEmpty() || unreadable.isNotEmpty())) return false
-        return compared.none { it in unreadable }
+        if (source.subscription.limit?.let { notes.size > it } == true) return false
+        val filter = HashSet<String>().also { collectTexts(spec.opt("filter"), it) }
+        return filter.none(CHANGES_WITH_TIME::containsMatchIn) && compared.none { isFormulaId(it) || it in source.subscription.unsupported }
     }
 
     /** @description The line for a server before views. */
@@ -321,7 +328,7 @@ object CalendarViews {
             val items = stored.optJSONArray("items")
             val notes = (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }
             val skipped = skippedParts(stored)
-            sources.add(SourceItems(source, notes, rulesCertain(source, stored, notes, skipped)))
+            sources.add(SourceItems(source, notes, rulesCertain(source, stored, notes)))
             val formulas = source.subscription.formulas
             // A formula the server couldn't work out is named in `skipped` too: its own line below, not "may show more".
             for (part in skipped) if (part !in formulas) warnings.add(ViewWarning("skipped", "The phone can't apply «$part»; it may show more."))

@@ -8,6 +8,8 @@ import org.json.JSONObject
 	isn't reminding me": whether they're on, how far ahead they're planned, and which calendar views' reminder rules it rings.
 
 	→ KEY: what the phone doesn't say, Obsidian rings itself. So a view is named only when its rules are sure to ring here.
+	→ KEY: and what it has said, Obsidian goes by until it hears otherwise, up to a day. So the phone goes on ringing a
+	  view it named until a report without that view is accepted (`Told`, `planRings`).
 	→ An older server drops `ruleViews` and takes the rest; Obsidian then rings every rule's reminder, as before.
 */
 
@@ -16,7 +18,10 @@ private const val MAX_VIEWS = 50
 private const val MAX_BASE = 1024
 private const val MAX_VIEW = 500
 
-/** What a report says; the rest of the stored one is when it was sent. */
+/** How long Obsidian may go by a report after a newer one (the plugin's `PHONE_STATUS_MAX_AGE_MS`). */
+private const val HEARD_LATER_MS = 5 * 60_000L
+
+/** What a report says; the rest of the stored one is when it was sent, and the views it named no more. */
 private val SAID = listOf("on", "plannedUntil", "ruleViews")
 
 /**
@@ -30,7 +35,42 @@ fun reminderReport(on: Boolean, plannedUntil: Long?, ruleViews: List<RuleView>):
     return JSONObject()
         .put("on", on)
         .put("plannedUntil", plannedUntil ?: JSONObject.NULL)
-        .put("ruleViews", JSONArray(views.map { JSONObject().put("base", it.base).put("view", it.view) }))
+        .put("ruleViews", ruleViewsJson(views))
+}
+
+/** @description Views as a report and a stored ring name them. */
+fun ruleViewsJson(views: Collection<RuleView>): JSONArray = JSONArray(views.map { JSONObject().put("base", it.base).put("view", it.view) })
+
+/** @description Views read back; none from anything else. */
+fun ruleViewsFrom(json: JSONArray?): List<RuleView> = (0 until (json?.length() ?: 0)).mapNotNull { i ->
+    val view = json?.optJSONObject(i)
+    RuleView(view?.str("base") ?: return@mapNotNull null, view.str("view") ?: return@mapNotNull null)
+}
+
+/** For which views' rules Obsidian may be keeping quiet, by what the phone told the server last. */
+class Told(private val views: Set<RuleView>, private val left: Set<RuleView>, private val at: Long) {
+    /**
+     * @description Whether Obsidian may keep quiet at a moment for a view's reminders, so that the phone has to ring them.
+     * @param ringAt - the reminder's moment, ms since epoch
+     */
+    fun quietFor(view: RuleView, ringAt: Long): Boolean = view in views || (view in left && ringAt <= at + HEARD_LATER_MS)
+
+    companion object {
+        /** @description What the last accepted report told; nothing when there is none. */
+        fun from(last: JSONObject?): Told =
+            Told(ruleViewsFrom(last?.optJSONArray("ruleViews")).toSet(), ruleViewsFrom(last?.optJSONArray("left")).toSet(), last?.long("at") ?: 0L)
+    }
+}
+
+/**
+ * @description An accepted report as stored: with when, and the views the one before it named and it doesn't.
+ * @param last - the one before it, as stored; null for none
+ */
+fun acceptedReport(last: JSONObject?, report: JSONObject, now: Long): JSONObject {
+    val named = ruleViewsFrom(report.optJSONArray("ruleViews"))
+    val before = Told.from(last)
+    val left = (ruleViewsFrom(last?.optJSONArray("ruleViews")) + ruleViewsFrom(last?.optJSONArray("left"))).distinct()
+    return JSONObject(report.toString()).put("at", now).put("left", ruleViewsJson(left.filter { it !in named && before.quietFor(it, now) }))
 }
 
 /**

@@ -1683,7 +1683,10 @@ object Core {
             sync.withLock {
                 authed { api, token -> api.call("POST", "reminder-status", report, token) }
             }
-            store.update(Store.STATE) { it.put("reminderReport", report.put("at", now)) }
+            val accepted = acceptedReport(last, report, now)
+            store.update(Store.STATE) { it.put("reminderReport", accepted) }
+            // Their rings were kept until the server knew (`planRings`); Obsidian rings them from here on.
+            if (accepted.optJSONArray("left")?.length() != 0) ReminderPlanner.replan(appContext)
         } catch (e: ApiError) {
             Log.w(TAG, "[oxidian-companion] couldn't report reminder status (${e.code}); trying again with the next refresh", e)
         }

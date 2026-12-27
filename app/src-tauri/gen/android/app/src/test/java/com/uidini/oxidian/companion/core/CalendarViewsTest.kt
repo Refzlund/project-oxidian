@@ -282,14 +282,13 @@ class CalendarViewsTest {
         assertFalse(certain(plan, source, answered(otherStart, bo)))
         assertFalse(certain(plan, source, record(bo)))
 
-        // A rule compares what the phone can't read, or what the server didn't answer or couldn't work out.
+        // A rule compares what the phone can't read, or a formula: it may go by the date, and the phone can't tell.
         val (mtimePlan, mtime) = birthdays(conditions = listOf(condition("file.mtime")))
         assertFalse(certain(mtimePlan, mtime, answered(mtime, bo)))
         val (agePlan, age) = birthdays(conditions = listOf(condition("formula.age")))
         val withAge = JSONObject(bo.toString()).apply { getJSONObject("props").put("formula.age", 36) }
         assertFalse(certain(agePlan, age, answered(age, bo)))
-        assertFalse(certain(agePlan, age, answered(age, withAge, skipped = listOf("formula.age"))))
-        assertTrue(certain(agePlan, age, answered(age, withAge)))
+        assertFalse(certain(agePlan, age, answered(age, withAge)))
 
         // More properties than the server answers.
         val (manyPlan, many) = birthdays(conditions = (1..60).map { condition("note.P$it") })
@@ -297,13 +296,26 @@ class CalendarViewsTest {
     }
 
     @Test
-    fun aLimitsRulesAreCertainOnlyWhenItsChoiceIsToo() {
-        val (plan, source) = birthdays("limit" to 5)
-        assertTrue(certain(plan, source, answered(source, bo)))
-        // One note too many may stand in another's place.
-        assertFalse(certain(plan, source, answered(source, bo, skipped = listOf("file.fullname == \"Bo.md\""))))
-        val (sortedPlan, sorted) = birthdays("limit" to 5, "sort" to JSONArray(listOf(JSONObject().put("property", "file.mtime").put("direction", "ASC"))))
-        assertFalse(certain(sortedPlan, sorted, answered(sorted, bo)))
+    fun aFilterThatGoesByTheDateIsNotCertain() {
+        // Its notes are those of the last fetch: another day has others.
+        for (filter in listOf("date(Start) == today()", "file.mtime > now () - \"7d\"", "formula.isDue", "note.Start.isEmpty() || TODAY() > date(Start)")) {
+            val (plan, source) = birthdays(filters = filter)
+            assertFalse(filter, certain(plan, source, answered(source, bo)))
+        }
+        // Neither a property nor a folder that is called so.
+        for (filter in listOf("today == true", "file.inFolder(\"What I know\")", "Formulas == 1")) {
+            val (plan, source) = birthdays(filters = filter)
+            assertTrue(filter, certain(plan, source, answered(source, bo)))
+        }
+    }
+
+    @Test
+    fun aLimitThatLeavesNotesOutIsNotCertain() {
+        fun person(id: String) = JSONObject(bo.toString()).put("fileId", id).put("path", "People/$id.md")
+        val (plan, source) = birthdays("limit" to 2)
+        assertTrue(certain(plan, source, answered(source, person("a"), person("b"))))
+        // Of notes its Sort finds equal, Obsidian may keep others.
+        assertFalse(certain(plan, source, answered(source, person("a"), person("b"), person("c"))))
     }
 
     @Test

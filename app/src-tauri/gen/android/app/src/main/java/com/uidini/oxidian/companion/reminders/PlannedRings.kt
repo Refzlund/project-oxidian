@@ -3,6 +3,8 @@ package com.uidini.oxidian.companion.reminders
 import com.uidini.oxidian.calendar.CalEvent
 import com.uidini.oxidian.calendar.planReminders
 import com.uidini.oxidian.companion.core.CalendarModel
+import com.uidini.oxidian.companion.core.RuleView
+import com.uidini.oxidian.companion.core.Told
 import java.time.Instant
 import java.time.ZoneId
 
@@ -12,7 +14,9 @@ data class PlannedRings(
     val future: List<Ring>,
     /** Those due already, soonest first: marked missed when more than a moment late. */
     val late: List<Ring>,
-    /** Every reminder up to here is in `future`, ms since epoch. */
+    /** Rules' reminders that were due before this phone was to ring them: Obsidian did. Never shown, also not later. */
+    val past: List<Ring>,
+    /** Every reminder before this is in `future`, ms since epoch. */
     val plannedUntil: Long,
 )
 
@@ -20,6 +24,8 @@ data class PlannedRings(
 private data class Reminding(
     val fileId: String,
     val event: CalEvent,
+    /** The view whose rules they are; null for the note's own. */
+    val by: RuleView? = null,
     /** The app's page of the note shows this event, so a tap can open the very repetition (`RuleEntry.shown`). */
     val shown: Boolean = true,
 ) {
@@ -42,53 +48,76 @@ private const val GRACE_MS = 2 * 60_000L
  * @param rang - what already rang, which is left out
  * @param now - the moment
  * @param zone - the phone's zone
+ * @param scheduled - the rings set by the planning before
+ * @param told - for which views' rules Obsidian may be keeping quiet
  */
-fun planRings(model: CalendarModel, rang: RangLog, now: Instant, zone: ZoneId): PlannedRings {
+fun planRings(model: CalendarModel, rang: RangLog, now: Instant, zone: ZoneId, scheduled: List<Ring>, told: Told): PlannedRings {
+    val nowMs = now.toEpochMilli()
+    val horizonEnd = nowMs + ReminderPlanner.HORIZON_DAYS * 86_400_000L
+    val wanted = wantedRings(model, now, zone)
+    val rings = (wanted + keptRings(wanted, scheduled, model, told, nowMs)).sortedBy { it.at }
+        .filter { it.at <= horizonEnd && !rang.skipWhenPlanning(it.key, it.at, nowMs) }
+    val codes = assignCodes(rings.map { it.key })
+    val (due, coming) = rings.map { it.copy(code = codes.getValue(it.key)) }.partition { it.at < nowMs }
+
+    // A rule's reminder is late only when it was this phone's to ring, and not Obsidian's alone.
+    val set = scheduled.map { it.key to it.at }.toSet()
+    val (late, past) = due.partition { ring -> ring.ruledBy.isEmpty() || (ring.key to ring.at) in set || ring.ruledBy.any { told.quietFor(it, ring.at) } }
+
+    val future = coming.take(ReminderPlanner.LIMIT)
+    return PlannedRings(
+        future = future,
+        // Due a moment ago (its alarm may simply not have been delivered yet): ring it now, normally.
+        late = late.map { if (it.at < nowMs - GRACE_MS) it.copy(missed = true) else it },
+        past = past,
+        plannedUntil = if (future.size >= ReminderPlanner.LIMIT) future.last().at else horizonEnd,
+    )
+}
+
+/** @description What the calendar asks for, from an hour back: the notes' own reminders and the rules', each ring once, codes still to be given. */
+private fun wantedRings(model: CalendarModel, now: Instant, zone: ZoneId): List<Ring> {
     // A rule's reminders stand in the event for its own, so that it gets neither those nor the defaults a second time.
-    val fromRules = model.ruleEntries.map { Reminding(it.entry.fileId, it.entry.event.copy(reminders = it.reminders), it.shown) }
-    // The notes' own first: of two at the same moment, the first is kept.
+    val fromRules = model.ruleEntries.map { Reminding(it.entry.fileId, it.entry.event.copy(reminders = it.reminders), it.by, it.shown) }
+    // The notes' own first: of several at the same moment, the first is kept.
     val remind = model.events.map { Reminding(it.fileId, it.event) } + fromRules
-    val planned = planReminders(
+    val firstHours = HashMap<String, String>()
+    for (item in remind) firstHours.putIfAbsent(item.fileId, item.hours)
+
+    return planReminders(
         items = remind,
         event = { it.event },
         now = now.minusMillis(ReminderPlanner.LATE_MS),
         horizonDays = ReminderPlanner.HORIZON_DAYS + 1,
         zone = zone,
         defaults = model.settings.defaultReminders,
-        // All of them: `future` is cut below, once those that stand for the same ring are out.
+        // All of them: `planRings` cuts, once those that stand for the same ring are one.
         limit = Int.MAX_VALUE,
-    ).distinctBy { Triple(it.item.fileId, it.occurrence.original, it.at) }
-    val horizonEnd = now.plusMillis(ReminderPlanner.HORIZON_DAYS * 86_400_000L)
-    val firstHours = HashMap<String, String>()
-    for (item in remind) firstHours.putIfAbsent(item.fileId, item.hours)
-    val keys = planned.map { p ->
+    ).groupBy { Triple(it.item.fileId, it.occurrence.original, it.at) }.values.map { same ->
+        val p = same.first()
         val key = reminderKey(p.item.fileId, p.occurrence.original, p.reminder)
-        if (p.item.hours == firstHours[p.item.fileId]) key else "$key|${preferredCode(p.item.hours)}"
-    }
-    val codes = assignCodes(keys)
-
-    val future = ArrayList<Ring>()
-    val late = ArrayList<Ring>()
-    planned.forEachIndexed { i, p ->
-        val key = keys[i]
-        if (rang.skipWhenPlanning(key, p.at.toEpochMilli(), now.toEpochMilli()) || p.at.isAfter(horizonEnd)) return@forEachIndexed
-        val ring = Ring(
-            key = key,
-            code = codes.getValue(key),
+        Ring(
+            key = if (p.item.hours == firstHours[p.item.fileId]) key else "$key|${preferredCode(p.item.hours)}",
+            code = 0,
             at = p.at.toEpochMilli(),
             startsAt = p.startsAt.toEpochMilli(),
             title = p.item.event.title,
             fileId = p.item.fileId,
             original = if (p.item.event.rule != null && p.item.shown) p.occurrence.original.toString() else null,
             allDay = p.occurrence.allDay,
+            ruledBy = if (p.item.by == null) emptyList() else same.mapNotNull { it.item.by }.distinct(),
         )
-        when {
-            // Due a moment ago (its alarm may simply not have been delivered yet): ring it now, normally.
-            p.at.isBefore(now) && !p.at.isBefore(now.minusMillis(GRACE_MS)) -> late.add(ring)
-            p.at.isBefore(now) -> late.add(ring.copy(missed = true))
-            future.size < ReminderPlanner.LIMIT -> future.add(ring)
-        }
     }
-    val plannedUntil = if (future.size >= ReminderPlanner.LIMIT) future.last().at else horizonEnd.toEpochMilli()
-    return PlannedRings(future, late, plannedUntil)
+}
+
+/**
+ * @description The rings set before by the rules of a view that the phone can't be sure of any more (another calendar was
+ * chosen, or its notes have to be fetched again), while Obsidian may still keep quiet for it: nobody else would ring them.
+ */
+private fun keptRings(wanted: List<Ring>, scheduled: List<Ring>, model: CalendarModel, told: Told, nowMs: Long): List<Ring> {
+    val keys = wanted.map { it.key }.toSet()
+    val moments = wanted.map { it.fileId to it.at }.toSet()
+    return scheduled.filter { ring ->
+        ring.at >= nowMs - ReminderPlanner.LATE_MS && ring.key !in keys && (ring.fileId to ring.at) !in moments &&
+            ring.ruledBy.any { it !in model.ruleViews && told.quietFor(it, ring.at) }
+    }
 }

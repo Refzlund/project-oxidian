@@ -21,7 +21,9 @@ class ReminderReportTest {
         val view = report.getJSONArray("ruleViews").getJSONObject(0)
         assertEquals("People/Family.base" to "Birthdays", view.getString("base") to view.getString("view"))
         // Nothing planned, no views: both are said, not left out.
-        assertEquals("{\"on\":false,\"plannedUntil\":null,\"ruleViews\":[]}".length, reminderReport(false, null, emptyList()).toString().length)
+        val nothing = JSONObject(reminderReport(false, null, emptyList()).toString())
+        assertEquals(setOf("on", "plannedUntil", "ruleViews"), nothing.keys().asSequence().toSet())
+        assertEquals(Triple(false, true, 0), Triple(nothing.getBoolean("on"), nothing.isNull("plannedUntil"), nothing.getJSONArray("ruleViews").length()))
     }
 
     @Test
@@ -29,6 +31,30 @@ class ReminderReportTest {
         val views = listOf(RuleView("x".repeat(1025), "A"), RuleView("a.base", "x".repeat(501)), RuleView("a.base", ""), birthdays)
         assertEquals(1, reminderReport(true, 1, views).getJSONArray("ruleViews").length())
         assertEquals(50, reminderReport(true, 1, List(60) { RuleView("a.base", "$it") }).getJSONArray("ruleViews").length())
+    }
+
+    @Test
+    fun obsidianMayGoByAViewUntilAReportWithoutItAndAFewMinutesMore() {
+        val nameDays = birthdays.copy(view = "Name days")
+        val first = JSONObject(acceptedReport(null, reminderReport(true, 100, listOf(birthdays, nameDays)), 1_000_000).toString())
+        val told = Told.from(first)
+        // Nothing newer was accepted: any later moment.
+        assertTrue(told.quietFor(birthdays, 90_000_000) && told.quietFor(nameDays, 90_000_000))
+        assertFalse(told.quietFor(RuleView("Work.base", "All"), 0))
+        assertFalse(Told.from(null).quietFor(birthdays, 0))
+
+        val second = JSONObject(acceptedReport(first, reminderReport(true, 100, listOf(nameDays)), 2_000_000).toString())
+        val later = Told.from(second)
+        assertTrue(later.quietFor(birthdays, 2_300_000))
+        assertFalse(later.quietFor(birthdays, 2_300_001))
+        assertTrue(later.quietFor(nameDays, 90_000_000))
+
+        // Another a minute on still knows of it, one long after doesn't; named again, it isn't one that left.
+        assertTrue(Told.from(acceptedReport(second, reminderReport(true, 100, emptyList()), 2_060_000)).quietFor(birthdays, 2_100_000))
+        assertFalse(Told.from(acceptedReport(second, reminderReport(true, 100, emptyList()), 9_000_000)).quietFor(birthdays, 9_000_001))
+        assertEquals(0, acceptedReport(second, reminderReport(true, 100, listOf(birthdays, nameDays)), 2_060_000).getJSONArray("left").length())
+        // What was stored beside what it said doesn't make it another report.
+        assertTrue(sameReport(second, reminderReport(true, 100, listOf(nameDays))))
     }
 
     @Test

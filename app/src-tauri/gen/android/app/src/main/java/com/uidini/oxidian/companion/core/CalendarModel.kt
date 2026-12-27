@@ -66,6 +66,8 @@ data class RuleEntry(
     val entry: CalendarEntry,
     /** The rules' reminders, each once, in the rules' order; never empty. */
     val reminders: List<Reminder>,
+    /** The view whose rules they are. */
+    val by: RuleView,
     /** The phone's screens show this entry; false when they show the note as an earlier calendar of the view has it. */
     val shown: Boolean = true,
 )
@@ -187,7 +189,7 @@ class CalendarModel(
             val shown = withBroughtIn(read.first(), read.drop(1)) { it.entry.path }
             val shownAs = shown.associateBy { it.entry.path }
             val ruleEntries = read.flatten().filter { it.reminders.isNotEmpty() }.map { it.copy(shown = shownAs[it.entry.path] === it) }
-            val ruleViews = sources.filter { it.rulesCertain }.map { RuleView(it.source.base, it.source.view) }
+            val ruleViews = sources.filter { it.rulesCertain }.map { it.source.ruleView }
             return CalendarModel(settings, events, ink, shown.map { it.entry }, ruleEntries, ruleViews)
         }
 
@@ -198,6 +200,7 @@ class CalendarModel(
          * @param source - the view and its stored notes
          */
         private fun viewEntriesOf(settings: CalendarSettings, source: SourceItems): List<RuleEntry> {
+            val by = source.source.ruleView
             val notes = source.items.mapNotNull { item ->
                 val path = item.str("path") ?: return@mapNotNull null
                 item.str("fileId") ?: return@mapNotNull null
@@ -217,7 +220,7 @@ class CalendarModel(
                         from = source.source.from,
                         sort = e.sort,
                     )
-                    RuleEntry(entry, e.ruleReminders)
+                    RuleEntry(entry, e.ruleReminders, by)
                 }
         }
 

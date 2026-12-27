@@ -1,6 +1,9 @@
 package com.uidini.oxidian.companion.reminders
 
+import com.uidini.oxidian.companion.core.RuleView
 import com.uidini.oxidian.companion.core.long
+import com.uidini.oxidian.companion.core.ruleViewsFrom
+import com.uidini.oxidian.companion.core.ruleViewsJson
 import com.uidini.oxidian.companion.core.str
 import org.json.JSONObject
 
@@ -29,6 +32,8 @@ data class Ring(
     val missed: Boolean = false,
     /** A snoozed reminder ringing again. */
     val snoozed: Boolean = false,
+    /** The calendar views whose reminder rules give it; empty for one of the note's own. */
+    val ruledBy: List<RuleView> = emptyList(),
 ) {
     /** The notification's id: the same for a reminder and its snoozes, so a snooze replaces the first. */
     val notificationId: Int get() = preferredCode(key)
@@ -45,6 +50,7 @@ data class Ring(
         .put("allDay", allDay)
         .put("missed", missed)
         .put("snoozed", snoozed)
+        .put("ruledBy", ruleViewsJson(ruledBy))
 
     companion object {
         /** The Intent extra holding a ring, as JSON text. */
@@ -64,6 +70,7 @@ data class Ring(
                 allDay = json.optBoolean("allDay"),
                 missed = json.optBoolean("missed"),
                 snoozed = json.optBoolean("snoozed"),
+                ruledBy = ruleViewsFrom(json.optJSONArray("ruledBy")),
             )
         }
 

@@ -4,6 +4,7 @@ import com.uidini.oxidian.calendar.viewSubscription
 import com.uidini.oxidian.companion.core.AUTO_BASE
 import com.uidini.oxidian.companion.core.CalendarModel
 import com.uidini.oxidian.companion.core.SourceItems
+import com.uidini.oxidian.companion.core.Told
 import com.uidini.oxidian.companion.core.ViewSource
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,8 +37,19 @@ class PlannedRingsTest {
         return SourceItems(ViewSource(if (from == null) AUTO_BASE else "People/$from.base", name, from, view, subscription), items)
     }
 
-    private fun plan(folder: List<JSONObject>, vararg views: SourceItems, at: Instant = now, rang: RangLog = RangLog(JSONObject())) =
-        planRings(CalendarModel.from(null, folder, views.toList()), rang, at, zone)
+    /** By default nothing was set or told before: a phone's first planning. */
+    private fun plan(
+        folder: List<JSONObject>,
+        vararg views: SourceItems,
+        at: Instant = now,
+        rang: RangLog = RangLog(JSONObject()),
+        scheduled: List<Ring> = emptyList(),
+        told: Told = Told.from(null),
+    ) = planRings(CalendarModel.from(null, folder, views.toList()), rang, at, zone, scheduled, told)
+
+    /** What the phone told: at `sent`, that it rings `views`' rules, and that it no longer rings those of `left`. */
+    private fun told(vararg views: SourceItems, left: List<SourceItems> = emptyList(), sent: Instant = now) =
+        Told(views.map { it.source.ruleView }.toSet(), left.map { it.source.ruleView }.toSet(), sent.toEpochMilli())
 
     @Test
     fun aBirthdayRingsByTheRuleOfItsCalendarAndNotByTheDefaults() {
@@ -137,7 +149,7 @@ class PlannedRingsTest {
         assertEquals(2, before.future.size)
         rang.firstRing(before.future.first())
 
-        val late = plan(listOf(note), rule, rang = rang).late.single()
+        val late = plan(listOf(note), rule, rang = rang, scheduled = before.future).late.single()
         assertEquals(before.future.last().copy(missed = true), late)
         rang.firstRing(late)
         assertEquals(emptyList<Ring>(), plan(listOf(note), rule, rang = rang).late)
@@ -152,6 +164,71 @@ class PlannedRingsTest {
         val ring = plan.future.single()
         assertEquals(moment("2026-12-23T09:00").toEpochMilli(), ring.at)
         assertEquals("the page has no birthday to open", null, ring.original)
+    }
+
+    // ── Handing over between Obsidian and the phone ──
+
+    @Test
+    fun aRulesReminderFromBeforeThePhoneRangItIsNotShownLate() {
+        // Due 40 minutes ago, when Obsidian rang it: the app was updated since, or this calendar chosen.
+        val rule = view(listOf(person("Bo", "1990-12-21")), listOf("1 day before at 11:20"))
+        val first = plan(emptyList(), rule)
+        assertEquals(emptyList<Ring>(), first.late)
+        // It is given back to be recorded, so that it isn't shown once the phone has said that it rings the view.
+        assertEquals(listOf(moment("2026-12-20T11:20").toEpochMilli()), first.past.map { it.at })
+        // A note's own is, as ever.
+        val own = event("own", "Start" to "2026-12-20T12:00", "Reminders" to JSONArray(listOf("40 minutes before")))
+        assertEquals(listOf("own"), plan(listOf(own), rule).late.map { it.fileId })
+    }
+
+    @Test
+    fun aRulesReminderThatWasThePhonesToRingIsShownLate() {
+        val rule = view(listOf(person("Bo", "1990-12-21")), listOf("1 day before at 11:20"))
+        // Obsidian kept quiet, and the birthday reached the phone just now.
+        assertEquals(listOf(true), plan(emptyList(), rule, told = told(rule)).late.map { it.missed })
+        // It was set, and the phone was off.
+        val before = plan(emptyList(), rule, at = moment("2026-12-20T09:00"))
+        assertEquals(listOf(true), plan(emptyList(), rule, scheduled = before.future).late.map { it.missed })
+    }
+
+    @Test
+    fun aViewObsidianIsQuietForRingsUntilItKnowsBetter() {
+        val rule = view(listOf(person("Bo", "1990-12-23")), listOf("1 day before at 09:00")).copy(rulesCertain = true)
+        val before = plan(emptyList(), rule, told = told(rule)).future
+        // Another calendar was chosen, offline: the server still says that this phone rings it.
+        assertEquals(before, plan(emptyList(), scheduled = before, told = told(rule)).future)
+        // Also when its time comes with the phone off.
+        assertEquals(before.map { it.copy(missed = true) }, plan(emptyList(), at = moment("2026-12-22T09:30"), scheduled = before, told = told(rule)).late)
+        // The server knows: Obsidian rings it, but for the first minutes.
+        assertEquals(emptyList<Ring>(), plan(emptyList(), scheduled = before, told = told(left = listOf(rule))).future)
+        assertEquals(before, plan(emptyList(), scheduled = before, told = told(left = listOf(rule), sent = moment("2026-12-22T08:56"))).future)
+        // Never told of, it was Obsidian's all along.
+        assertEquals(emptyList<Ring>(), plan(emptyList(), scheduled = before).future)
+    }
+
+    @Test
+    fun aBirthdayTakenOutOfAViewThePhoneIsSureOfRingsNoMore() {
+        val rule = view(listOf(person("Bo", "1990-12-23")), listOf("1 day before at 09:00")).copy(rulesCertain = true)
+        val before = plan(emptyList(), rule, told = told(rule)).future
+        assertEquals(emptyList<Ring>(), plan(emptyList(), rule.copy(items = emptyList()), scheduled = before, told = told(rule)).future)
+        // Not sure of it, its rule names another hour: both, as nobody knows which Obsidian keeps quiet for.
+        val moved = view(listOf(person("Bo", "1990-12-23")), listOf("1 day before at 10:00"))
+        assertEquals(
+            listOf(moment("2026-12-22T09:00"), moment("2026-12-22T10:00")).map { it.toEpochMilli() },
+            plan(emptyList(), moved, scheduled = before, told = told(rule)).future.map { it.at },
+        )
+        assertEquals(before, plan(emptyList(), rule.copy(rulesCertain = false), scheduled = before, told = told(rule)).future)
+    }
+
+    @Test
+    fun aStoredRingKeepsTheViewsThatGiveIt() {
+        val note = person("Bo", "1990-12-23")
+        val at = listOf("1 day before at 09:00")
+        val ring = plan(emptyList(), view(listOf(note), at), view(listOf(note), at, from = "Family")).future.single()
+        assertEquals(listOf(AUTO_BASE, "People/Family.base"), ring.ruledBy.map { it.base })
+        assertEquals(ring, Ring.from(ring.toJson().toString()))
+        // One set by an app before this has none.
+        assertEquals(emptyList<Any>(), Ring.from(ring.toJson().apply { remove("ruledBy") })!!.ruledBy)
     }
 
     companion object {
