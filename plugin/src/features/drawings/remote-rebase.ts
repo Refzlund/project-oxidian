@@ -188,8 +188,10 @@ export function rebased(list: readonly DrawingElement[], change: RemoteChange, o
 		// Changed over there and deleted here: the change wins, as in sync's merge.
 		if (!o) return t
 		if (same(o, b)) return t
-		// (A line that only went along with what it is on is as they have it, its bends and its ends: where that is now is worked out as it's shown.)
-		if (isPath(o) && onlyFollowed(o, b, list, change.savedOrder)) return t
+		// (Of a line that only went along with what it is on, still on the same things here, the way is theirs once they changed it, say
+		// by a bend: where its ends on things are is worked out as it's shown.)
+		const isTheirWay = isPath(o) && isPath(b) && isPath(t) && !sameJson(t.points, b.points) && sameJson(o.start, b.start) && sameJson(o.end, b.end)
+		if (isTheirWay && onlyFollowed(o, b, list, change.savedOrder)) return t
 		return mergeDrawings({ version: 1, elements: [b] }, { version: 1, elements: [o] }, { version: 1, elements: [t] }).drawing.elements[0] ?? o
 	}
 

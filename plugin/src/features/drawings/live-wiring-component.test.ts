@@ -826,6 +826,30 @@ describe('what somebody else changes while it is in hand here', () => {
 		during.done()
 	})
 
+	test('an arrow they colour after the box it was on was deleted or dragged here is on it again, undone', async () => {
+		const editor = await shared([box('a', 100), box('b', 400), arrow])
+		const { session, target, get, changes, undo } = editor
+		session.select!(['a'])
+		await settle()
+		pressKey(target.querySelector('.oxidian-drawing-editor')!, 'Delete')
+		await settle()
+		await changes('l', { stroke: 'red' })
+		await undo()
+		expect(get('l')).toMatchObject({ stroke: 'red', start: { id: 'a' }, end: { id: 'b' } })
+		session.handleShortcut!('z', true)
+		await settle()
+		expect(get('l')).toMatchObject({ stroke: 'red', end: { id: 'b' } })
+		expect((get('l') as { start?: unknown }).start).toBeUndefined()
+		editor.done()
+
+		const dragged = await shared([box('a', 100), box('b', 400), arrow])
+		await drag(dragged, [120, 120], [160, 150])
+		await dragged.changes('l', { stroke: 'red' })
+		await dragged.undo()
+		expect(dragged.get('l')).toMatchObject({ stroke: 'red', x: 200, y: 130, w: 200, h: 0 })
+		dragged.done()
+	})
+
 	/** A map of three ideas, sized as its device measures text. */
 	const mapOf = (measure: typeof estimateText) => {
 		let map: DrawingElement[] = [newRoot('root', { x: 500, y: 500 }, measure)]
