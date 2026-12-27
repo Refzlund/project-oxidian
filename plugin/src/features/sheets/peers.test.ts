@@ -34,7 +34,7 @@ afterAll(() => runes.remove())
 function liveSession(awareness: Awareness): Session {
 	const session = new SheetSession({ openLink() {}, notify() {} })
 	session.load(spreadsheetWith({ A1: '1' }, ['Other']), true)
-	session.live = { awareness, changed() {}, readOnly: false, mark: () => ({ s: [1, 1] }) } satisfies LiveLink
+	session.live = { awareness, changed() {}, readOnly: false, mark: () => ({ s: [1, 1] }), propertiesWait: () => null } satisfies LiveLink
 	return session
 }
 

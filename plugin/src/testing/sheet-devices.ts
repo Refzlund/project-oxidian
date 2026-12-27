@@ -356,7 +356,9 @@ export class SheetDevice {
 			readOnly: this.readOnly,
 			fileId: 'sheet',
 			mark: () => live?.mark?.() ?? null,
-			covers: (mark: never) => live?.covers?.(mark) ?? null
+			covers: (mark: never) => live?.covers?.(mark) ?? null,
+			// (No server here to have them or not.)
+			propertiesWait: () => null
 		} as never)
 		live = new this.code.LiveText(note as never, {
 			text: () => view.liveText(),

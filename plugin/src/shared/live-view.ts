@@ -48,13 +48,17 @@ export interface LiveLink {
 	 * What this device's own change of the note's properties waits for, if there may be one: `unread`: the note's file
 	 * changed and the view hasn't taken that in; `unsent`: the server hasn't said that it has them. Null when there is
 	 * none. What a view shares beside the note comes after them: nothing in hand goes to the others while this is
-	 * `unsent`, and nothing new while it is `unread`. Optional: a link without it never has any.
+	 * `unsent`, and nothing new while it is `unread`. Optional: read it with `propertiesWaitOf`, which has a link without it
+	 * wait for good.
 	 */
 	propertiesWait?(): PropertiesWait
 }
 
 /** What a change of a note's properties waits for (`LiveLink.propertiesWait`). */
 export type PropertiesWait = 'unread' | 'unsent' | null
+
+/** What a link's note's properties wait for (`LiveLink.propertiesWait`). One that can't say is taken to wait: nothing in hand is shared then. */
+export const propertiesWaitOf = (link: LiveLink): PropertiesWait => (link.propertiesWait ? link.propertiesWait() : 'unsent')
 
 /** Per segment of a note's document: a device's Yjs client id and its clock there (`LiveText.mark`). */
 export type DraftMark = Record<string, [client: number, clock: number]>

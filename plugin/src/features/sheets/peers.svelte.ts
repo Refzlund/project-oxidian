@@ -22,7 +22,7 @@
 
 import { untrack } from 'svelte'
 import { PeerPlayback, presencePublisher, realPlaybackClock, realPresenceClock, type PeerFrame, type PlaybackClock, type PresenceClock, type PresencePublisher } from '../../shared/live-presence'
-import { peersOf, type LiveLink, type Peer } from '../../shared/live-view'
+import { peersOf, propertiesWaitOf, type LiveLink, type Peer } from '../../shared/live-view'
 import type { Spreadsheet } from './model'
 import { placeOf } from './presence'
 import type { SheetSession } from './session.svelte'
@@ -155,7 +155,7 @@ export class SheetPresence {
 		const previews = new TypingPreviews(session.spreadsheet)
 		this.#link = link
 		this.#previews = previews
-		this.#publisher = presencePublisher(link.awareness, { kind: 'sheet', place: () => placeOf(session), draft: () => this.#inHand(), waitsFor: () => link.propertiesWait?.() ?? null, away: () => !windowInUse() }, this.#clocks.sending)
+		this.#publisher = presencePublisher(link.awareness, { kind: 'sheet', place: () => placeOf(session), draft: () => this.#inHand(), waitsFor: () => propertiesWaitOf(link), away: () => !windowInUse() }, this.#clocks.sending)
 		const playback = new PeerPlayback(link.awareness, (frames) => this.#show(previews, frames), this.#clocks.playing)
 		this.#playback = playback
 
