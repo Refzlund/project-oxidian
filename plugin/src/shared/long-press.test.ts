@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import { longPressDelay, longPressMenu, type LongPressOptions } from './long-press'
+
+// (Its own window's: another test file may have put its DOM's `Event` in place of bun's, and not its `EventTarget`.)
+const { Event, EventTarget } = new Window() as unknown as typeof globalThis
 
 class FakeMouseEvent extends Event {
 	clientX: number
