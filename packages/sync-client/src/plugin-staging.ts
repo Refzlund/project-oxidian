@@ -69,6 +69,8 @@ export class PluginStaging {
 	private toldOwn: string | null = null;
 	/** Whether the build of Oxidian that is whole in staging was held for its protocol at the last `flush`. */
 	private ownHeld = false;
+	/** Whether something was staged since `takeNew` was last asked. */
+	private isNew = false;
 
 	constructor(private readonly ctx: Ctx) {
 		this.ownDir = ownCodeDir(ctx);
@@ -132,6 +134,13 @@ export class PluginStaging {
 	/** Whether anything waits in staging to go in. */
 	get any(): boolean {
 		return this.staged.size > 0;
+	}
+
+	/** Whether anything waits in staging that came there since this was last asked. */
+	takeNew(): boolean {
+		const isNew = this.isNew && this.any;
+		this.isNew = false;
+		return isNew;
 	}
 
 	/** Whether the server's `remote` is what waits in staging for `path`. */
@@ -232,6 +241,7 @@ export class PluginStaging {
 			await this.ctx.transfers.download(remote, STAGING + path);
 			this.ctx.progress.downloaded.files++;
 		}
+		this.isNew ||= !this.holds(path, remote);
 		this.staged.set(path, { remote, seen });
 		// Kept until then: a fetch that fails after a restart is tried again on the next pass.
 		this.left.delete(path);

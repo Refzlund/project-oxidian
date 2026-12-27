@@ -2670,16 +2670,22 @@ export class SyncEngine {
 		return names.map((name) => this.tree.get(name)).find((rec) => rec && this.placeNow(rec) === path);
 	}
 
+	/** The files `lookingAtGone` is looking at. */
+	private lookedAtNow: readonly string[] = [];
+
 	/**
 	 * @description Looks at files that were told of, those deleted among them known as deleted from here on (`TreeRecord.deletedHere`). Whatever is made
 	 *   at their names while the server is asked, or can't be, is another file.
 	 */
 	private async lookingAtGone(paths: readonly string[], look: () => Promise<void>): Promise<void> {
+		const before = this.lookedAtNow;
 		const told = new Map(paths.map((path) => [path, this.told.get(path)]));
 		const gone = (await Promise.all(paths.map((path) => this.seenGone(path)))).flatMap((rec) => rec ?? []);
 		try {
+			this.lookedAtNow = [...before, ...paths];
 			await look();
 		} finally {
+			this.lookedAtNow = before;
 			// (Those the server has been told of are known no more.)
 			for (const { fileId } of gone) await this.tree.keepLeft(fileId);
 			// (There again, saved by another program say: it's counted anew the next time that it's missing.)
@@ -7902,6 +7908,7 @@ export class SyncEngine {
 			.finally(() => {
 				this.queued--;
 				if (!this.queued) this.drainAgain();
+				if (!this.queued) this.placeLate();
 				this.status();
 			});
 	}
@@ -7988,7 +7995,18 @@ export class SyncEngine {
 	private drainAgain(): void {
 		const paths = [...this.again];
 		this.again.clear();
-		for (const p of paths) this.enqueue(() => this.syncPath(p));
+		// (A plugin's file whose look fails is noted as failed: the others of its plugin go on waiting for it.)
+		const isCode = (p: string) => pluginCodeDir(p, this.ctx.configDir) !== null;
+		for (const p of paths) this.enqueue(async () => void (await (isCode(p) ? this.look(p) : this.syncPath(p))));
+	}
+
+	/**
+	 * Plugin files were staged by a look of their own, outside a pass and a read of the log, which put them in place: they were missing here, say.
+	 * → KEY: a read of the log does it, not a call to put them in place. The vault may have a newer version by now, whose other files only the log names:
+	 *   put in by themselves, these would lie among files of another version.
+	 */
+	private placeLate(): void {
+		if (this.ctx.staging!.takeNew() && this.started && !this.signedOut) this.pull();
 	}
 
 	/** Queues a full pass, unless one is already waiting to start (a long first upload isn't followed by a pile). */
@@ -8700,7 +8718,10 @@ export class SyncEngine {
 		// so for the next start.
 		if (!this.started) return;
 		try {
-			await this.ctx.staging!.flush((dir) => this.waitingPaths().filter((p) => pluginCodeDir(p, this.ctx.configDir) === dir));
+			// (Of files that are missing together, the first may be staged while the next one's look is still to come. So may one be that was
+			// saved here just as its new version was to be fetched: it's looked at once more.)
+			const toLookAt = [...this.lookedAtNow, ...this.again].filter((p) => !this.ctx.staging!.has(p));
+			await this.ctx.staging!.flush((dir) => [...this.waitingPaths(), ...toLookAt].filter((p) => pluginCodeDir(p, this.ctx.configDir) === dir));
 		} catch (e) {
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
 		}

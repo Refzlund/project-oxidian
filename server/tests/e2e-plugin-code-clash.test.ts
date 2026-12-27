@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { parseConflictName } from '@oxidian/paths';
 import { LIMITS, MOBILE_DATA_DEFAULTS, OXIDIAN_PLUGIN_ID, PROTOCOL_VERSION } from '@oxidian/protocol';
 import type { MemoryFs } from '@oxidian/sync-client';
-import { offline, online, World, type JoinOptions, type TestDevice } from './harness';
+import { offline, online, until, World, type JoinOptions, type TestDevice } from './harness';
 import { killEverywhere, killedAtEveryStep, pairingOf, startFrom, stateOf, type DeviceState, type RunOptions } from './kill-at-every-step';
 import { broken, build, CODE, code, install, LIST, notJust, oldBuild, OWN, PLUGINS, restore, type Build } from './plugin-builds';
 import { WatchedNet } from './saved-meanwhile';
@@ -801,6 +801,124 @@ describe("Oxidian's own code is never taken off a device by sync", () => {
 		await world.settle();
 		expect(notJust(owner.fs, 'A')).toEqual([]);
 		expect((await vaultPaths()).sort()).toEqual([LIST, ...CODE.map((name) => `${OWN}/${name}`)]);
+	});
+
+	test("gone from this disk while Oxidian runs, and nothing else happens in the vault: it is put back in place, all of it", async () => {
+		install(owner, 'A');
+		await owner.engine.syncNow();
+		const phone = await closedPhone();
+		await online(phone);
+		await phone.engine.syncNow();
+		for (const name of ['main.js', 'manifest.json']) phone.fs.files.delete(`${OWN}/${name}`);
+		await phone.engine.syncNow();
+		expect(notJust(phone.fs, 'A')).toEqual([]);
+	});
+
+	test('the same, and the log is read between the looks at the two: neither is put in place without the other', async () => {
+		install(owner, 'A');
+		await owner.engine.syncNow();
+		const phone = await closedPhone();
+		await online(phone);
+		await phone.engine.syncNow();
+		const gone = ['main.js', 'manifest.json'].map((name) => `${OWN}/${name}`);
+		// As a push does that comes while the first is looked at (`lookAll` asks this of each file just before its look).
+		const engine = phone.engine as unknown as { hasOther(path: string): Promise<boolean>; pullWanted: boolean };
+		const hasOther = engine.hasOther.bind(engine);
+		let looks = 0;
+		engine.hasOther = (path) => {
+			if (gone.includes(path) && !looks++) engine.pullWanted = true;
+			return hasOther(path);
+		};
+		const write = phone.fs.write.bind(phone.fs);
+		const staged: string[][] = [];
+		phone.fs.write = (path, pieces, where) => {
+			if (path.startsWith(OWN)) staged.push([...phone.fs.files.keys()].filter((p) => p.startsWith('.oxidian/staging/')));
+			return write(path, pieces, where);
+		};
+		for (const path of gone) phone.fs.files.delete(path);
+		await phone.engine.syncNow();
+		expect(looks).toBe(2);
+		expect(staged[0]).toHaveLength(2);
+		expect(notJust(phone.fs, 'A')).toEqual([]);
+	});
+
+	test('the same, and the vault gets another build just before the look, with no word of it: all of that one is put in place', async () => {
+		install(owner, 'A');
+		await owner.engine.syncNow();
+		const phone = await closedPhone();
+		await online(phone);
+		await phone.engine.syncNow();
+		const main = `${OWN}/main.js`;
+		const engine = phone.engine as unknown as { hasOther(path: string): Promise<boolean>; conn: { stop(): void } };
+		// (No push tells of it.)
+		engine.conn.stop();
+		const hasOther = engine.hasOther.bind(engine);
+		let looks = 0;
+		engine.hasOther = async (path) => {
+			if (path === main && !looks++) {
+				install(owner, 'C');
+				await owner.engine.syncNow();
+			}
+			return hasOther(path);
+		};
+		phone.fs.files.delete(main);
+		await phone.engine.syncNow();
+		expect(looks).toBe(1);
+		expect(notJust(phone.fs, 'C')).toEqual([]);
+	});
+
+	for (const fails of [false, true]) test(`a file saved here just as its new version is to be fetched: the others wait for it${fails ? ', also when that then fails' : ''}`, async () => {
+		install(owner, 'A');
+		await owner.engine.syncNow();
+		const phone = await closedPhone();
+		const main = `${OWN}/main.js`;
+		await online(phone);
+		await phone.engine.syncNow();
+		// Between two looks at the file: the plan's, which is the second, and the one right before the fetch.
+		const stat = phone.fs.stat.bind(phone.fs);
+		const engine = phone.engine as unknown as { apply(entry: { file?: { path: string } }): Promise<void>; again: Set<string> };
+		const putOff: string[] = [];
+		const add = engine.again.add.bind(engine.again);
+		engine.again.add = (path) => (putOff.push(path), add(path));
+		const apply = engine.apply.bind(engine);
+		let armed = false;
+		engine.apply = (entry) => {
+			if (entry.file?.path === main) armed = true;
+			return apply(entry);
+		};
+		let looks = 0;
+		phone.fs.stat = async (path) => {
+			const found = await stat(path);
+			if (armed && path === main && ++looks === 2) phone.fs.put(main, build('A')['main.js']!);
+			return found;
+		};
+		const write = phone.fs.write.bind(phone.fs);
+		const staged: string[][] = [];
+		phone.fs.write = (path, pieces, where) => {
+			if (path.startsWith(OWN)) staged.push([...phone.fs.files.keys()].filter((p) => p.startsWith('.oxidian/staging/')));
+			return write(path, pieces, where);
+		};
+		const { transfers } = (phone.engine as unknown as { ctx: { transfers: { download(remote: { path: string }, ...rest: unknown[]): Promise<unknown> } } }).ctx;
+		const download = transfers.download.bind(transfers);
+		let failed = 0;
+		transfers.download = async (remote, ...rest) => {
+			if (fails && remote.path === main && !failed++) throw new Error('EIO');
+			return download(remote, ...rest);
+		};
+		// (By the push, outside a pass.)
+		install(owner, 'C');
+		await owner.engine.syncNow();
+		await until(() => putOff.includes(main));
+		await phone.engine.idle();
+		expect(failed).toBe(fails ? 1 : 0);
+		if (fails) {
+			expect(notJust(phone.fs, 'A').filter((why) => !why.startsWith('left .oxidian/staging/'))).toEqual([]);
+			await phone.engine.syncNow();
+		}
+		// (It was put off for that, or this says nothing.)
+		expect(putOff).toContain(main);
+		expect(staged[0]).toHaveLength(3);
+		expect(notJust(phone.fs, 'C')).toEqual([]);
 	});
 
 	test('Oxidian uninstalled here, its folder gone as sync stops: it is not written back, nor deleted for everyone', async () => {
