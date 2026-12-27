@@ -5,6 +5,7 @@ import com.uidini.oxidian.calendar.readCalendarSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -224,5 +225,95 @@ class CalendarViewsTest {
         val partly = CalendarViews.resolve(plan, mapOf(own.subId to record(), birthdays.subId to JSONObject().put(REFUSED_KEY, "bad-request"))::get)
         assertEquals(listOf(own.subId), partly.sources.map { it.source.subId })
         assertTrue(partly.warnings.any { it.text.startsWith("Couldn't bring in Family › Birthdays") })
+    }
+
+    // ── Whose reminder rules the phone may say it rings ──
+
+    /** A base of birthdays with a reminder rule, its options changed or added to, and the one view's source and plan. */
+    private fun birthdays(vararg options: Pair<String, Any>, conditions: List<JSONObject> = emptyList(), filters: String? = null): Pair<ViewPlan, ViewSource> {
+        val view = JSONObject().put("type", "oxidian-calendar").put("name", "Birthdays").put("properties:start", JSONArray(listOf("Date of Birth")))
+            .put("repeatAll", "Every year")
+            .put("entryReminders", JSONArray(listOf(JSONObject().put("conditions", JSONArray(conditions)).put("reminders", JSONArray(listOf("1 day before at 09:00"))))))
+        filters?.let { view.put("filters", JSONObject().put("and", JSONArray(listOf(it)))) }
+        for ((key, value) in options) view.put(key, value)
+        val plan = CalendarViews.plan(CalendarPref.View("Family.base", "Birthdays"), listOf(base("Family.base", JSONObject().put("views", JSONArray(listOf(view))))), settings)
+        return plan to plan.shown!!.sources.single()
+    }
+
+    private val bo = JSONObject().put("fileId", "bo").put("path", "People/Bo.md").put("props", JSONObject().put("Date of Birth", "1990-12-23"))
+
+    /** An answer stored for what the source asks now (read back from disk, as `Core` does). */
+    private fun answered(source: ViewSource, vararg items: JSONObject, skipped: List<String> = emptyList()) =
+        record(*items, skipped = skipped).put("spec", JSONObject(source.spec("Europe/Copenhagen", text = false, textHash = true).toString()))
+
+    private fun certain(plan: ViewPlan, source: ViewSource, stored: JSONObject): Boolean =
+        CalendarViews.resolve(plan, mapOf(source.subId to stored)::get).sources.single().rulesCertain
+
+    private fun condition(property: String) = JSONObject().put("property", property).put("operator", "is not empty")
+
+    @Test
+    fun aViewsRulesAreCertainOnceItsNotesAreAnsweredInFull() {
+        val (plan, source) = birthdays(conditions = listOf(condition("note.Nationality"), condition("file.name")))
+        assertTrue(certain(plan, source, answered(source, bo)))
+        // A filter part the server skipped only shows more notes: none of Obsidian's is missed.
+        assertTrue(certain(plan, source, answered(source, bo, skipped = listOf("file.fullname == \"Bo.md\""))))
+        // Nor does a sort by what the phone can't read lose any.
+        val (sortedPlan, sorted) = birthdays("sort" to JSONArray(listOf(JSONObject().put("property", "file.mtime").put("direction", "ASC"))))
+        assertTrue(certain(sortedPlan, sorted, answered(sorted, bo)))
+    }
+
+    @Test
+    fun aViewWithoutRulesThatRemindIsNotNamed() {
+        val (plan, source) = birthdays("entryReminders" to JSONArray())
+        assertFalse(certain(plan, source, answered(source, bo)))
+        val (emptyPlan, empty) = birthdays("entryReminders" to JSONArray(listOf(JSONObject().put("reminders", JSONArray()))))
+        assertFalse(certain(emptyPlan, empty, answered(empty, bo)))
+    }
+
+    @Test
+    fun rulesThatCouldMissAReminderAreNotCertain() {
+        val (plan, source) = birthdays()
+        // Notes the server couldn't read yet: a birthday may be among them.
+        assertFalse(certain(plan, source, answered(source, bo).put(UNREAD_KEY, 1)))
+        // The notes are those of the view as it was before its base changed; or nobody knows of which.
+        val (_, before) = birthdays(filters = "Family == true")
+        assertFalse(certain(plan, source, answered(before, bo)))
+        val (_, otherStart) = birthdays("properties:start" to JSONArray(listOf("Born")))
+        assertFalse(certain(plan, source, answered(otherStart, bo)))
+        assertFalse(certain(plan, source, record(bo)))
+
+        // A rule compares what the phone can't read, or what the server didn't answer or couldn't work out.
+        val (mtimePlan, mtime) = birthdays(conditions = listOf(condition("file.mtime")))
+        assertFalse(certain(mtimePlan, mtime, answered(mtime, bo)))
+        val (agePlan, age) = birthdays(conditions = listOf(condition("formula.age")))
+        val withAge = JSONObject(bo.toString()).apply { getJSONObject("props").put("formula.age", 36) }
+        assertFalse(certain(agePlan, age, answered(age, bo)))
+        assertFalse(certain(agePlan, age, answered(age, withAge, skipped = listOf("formula.age"))))
+        assertTrue(certain(agePlan, age, answered(age, withAge)))
+
+        // More properties than the server answers.
+        val (manyPlan, many) = birthdays(conditions = (1..60).map { condition("note.P$it") })
+        assertFalse(certain(manyPlan, many, answered(many, bo)))
+    }
+
+    @Test
+    fun aLimitsRulesAreCertainOnlyWhenItsChoiceIsToo() {
+        val (plan, source) = birthdays("limit" to 5)
+        assertTrue(certain(plan, source, answered(source, bo)))
+        // One note too many may stand in another's place.
+        assertFalse(certain(plan, source, answered(source, bo, skipped = listOf("file.fullname == \"Bo.md\""))))
+        val (sortedPlan, sorted) = birthdays("limit" to 5, "sort" to JSONArray(listOf(JSONObject().put("property", "file.mtime").put("direction", "ASC"))))
+        assertFalse(certain(sortedPlan, sorted, answered(sorted, bo)))
+    }
+
+    @Test
+    fun rulesOfACalendarThatIsntShownAreNotRung() {
+        // Refused, the phone shows the Calendar Folders: nothing of the view rings, and none is named.
+        val (plan, source) = birthdays()
+        val resolved = CalendarViews.resolve(plan, mapOf(source.subId to JSONObject().put(REFUSED_KEY, "bad-request"))::get)
+        val model = CalendarModel.from(null, emptyList(), resolved.sources)
+        assertTrue(model.ruleEntries.isEmpty() && model.ruleViews.isEmpty())
+        val shown = CalendarModel.from(null, emptyList(), CalendarViews.resolve(plan, mapOf(source.subId to answered(source, bo))::get).sources)
+        assertEquals(listOf(RuleView("Family.base", "Birthdays")), shown.ruleViews)
     }
 }

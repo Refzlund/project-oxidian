@@ -1656,7 +1656,7 @@ object Core {
             null
         }
         val t1 = System.currentTimeMillis()
-        if (report && plan != null) reportReminders(plan.on, plan.plannedUntil)
+        if (report && plan != null) reportReminders(reminderReport(plan.on, plan.plannedUntil, plan.ruleViews))
         val t2 = System.currentTimeMillis()
         val state = store.readJson(Store.STATE)
         if (report && state != null && state.str("pushToken") != null && !state.optBoolean("pushRegistered")) {
@@ -1670,22 +1670,20 @@ object Core {
     }
 
     /**
-     * @description Tells the server whether this phone's reminders are on and how far ahead they're planned,
-     * for Obsidian's "only when my phone isn't reminding me". Sent when it changed, and at least every 6 hours.
+     * @description Tells the server whether this phone's reminders are on, how far ahead they're planned and which
+     * calendar views' rules they include (`reminderReport`), for Obsidian's "only when my phone isn't reminding me".
+     * Sent when it changed, and at least every 6 hours.
      */
-    private suspend fun reportReminders(on: Boolean, plannedUntil: Long?) = withContext(Dispatchers.IO) {
+    private suspend fun reportReminders(report: JSONObject) = withContext(Dispatchers.IO) {
         val state = store.readJson(Store.STATE) ?: JSONObject()
         val last = state.optJSONObject("reminderReport")
         val now = System.currentTimeMillis()
-        val same = last != null && last.optBoolean("on") == on && last.opt("plannedUntil")?.toString() == (plannedUntil?.toString() ?: "null")
-        if (same && now - (last?.long("at") ?: 0L) < 6 * 3_600_000L) return@withContext
+        if (sameReport(last, report) && now - (last?.long("at") ?: 0L) < 6 * 3_600_000L) return@withContext
         try {
             sync.withLock {
-                authed { api, token -> api.call("POST", "reminder-status", JSONObject().put("on", on).put("plannedUntil", plannedUntil ?: JSONObject.NULL), token) }
+                authed { api, token -> api.call("POST", "reminder-status", report, token) }
             }
-            store.update(Store.STATE) {
-                it.put("reminderReport", JSONObject().put("on", on).put("plannedUntil", plannedUntil ?: JSONObject.NULL).put("at", now))
-            }
+            store.update(Store.STATE) { it.put("reminderReport", report.put("at", now)) }
         } catch (e: ApiError) {
             Log.w(TAG, "[oxidian-companion] couldn't report reminder status (${e.code}); trying again with the next refresh", e)
         }

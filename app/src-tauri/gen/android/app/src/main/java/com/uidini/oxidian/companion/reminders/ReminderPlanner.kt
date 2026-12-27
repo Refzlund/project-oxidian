@@ -5,10 +5,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.uidini.oxidian.calendar.planReminders
 import com.uidini.oxidian.companion.core.CalendarModel
 import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.DeviceState
+import com.uidini.oxidian.companion.core.RuleView
 import com.uidini.oxidian.companion.core.Store
 import com.uidini.oxidian.companion.core.long
 import com.uidini.oxidian.companion.work.Background
@@ -25,6 +25,8 @@ data class ReminderPlan(
     val plannedUntil: Long?,
     /** How many alarms are set right now (snoozes included). */
     val scheduled: Int,
+    /** The calendar views whose reminder rules ring here, up to `plannedUntil`; empty in `summary`, which isn't reported. */
+    val ruleViews: List<RuleView> = emptyList(),
 )
 
 /*
@@ -34,6 +36,8 @@ data class ReminderPlan(
 	Reminders are planned on the phone from the local copy with the calendar engine, and set as exact
 	alarms; nothing is ever sent from the server at reminder time.
 
+	→ They are the notes' own (or the defaults) for the Calendar Folders, and those the reminder rules of the calendar
+	  view shown, and of the calendars it brings in, give their entries: `planRings` works them out.
 	→ KEY: the next 14 days or the next 100 reminders, whichever comes first, planned again after every
 	  fetch, at midnight, after a restart, and after a time, zone or permission change.
 	→ KEY: a reminder rings once per ring time (`RangLog`), so planning again (or a reboot) never rings it a
@@ -48,8 +52,6 @@ object ReminderPlanner {
     const val LIMIT = 100
     /** A reminder this late still shows (marked missed); a later one is dropped. */
     const val LATE_MS = 3_600_000L
-    /** A reminder at most this late isn't "missed": its alarm may just not have been delivered yet. */
-    private const val GRACE_MS = 2 * 60_000L
 
     private val lock = Any()
 
@@ -73,42 +75,8 @@ object ReminderPlanner {
         val zone = ZoneId.systemDefault()
         val model = CalendarModel.load()
 
-        val planned = planReminders(
-            items = model.events,
-            event = { it.event },
-            now = now.minusMillis(LATE_MS),
-            horizonDays = HORIZON_DAYS + 1,
-            zone = zone,
-            defaults = model.settings.defaultReminders,
-            limit = LIMIT + 50,
-        )
-        val horizonEnd = now.plusMillis(HORIZON_DAYS * 86_400_000L)
         val rang = RangLog(alarms)
-        val keys = planned.map { reminderKey(it.item.fileId, it.occurrence.original, it.reminder) }
-        val codes = assignCodes(keys)
-
-        val future = ArrayList<Ring>()
-        val late = ArrayList<Ring>()
-        planned.forEachIndexed { i, p ->
-            val key = keys[i]
-            if (rang.skipWhenPlanning(key, p.at.toEpochMilli(), now.toEpochMilli()) || p.at.isAfter(horizonEnd)) return@forEachIndexed
-            val ring = Ring(
-                key = key,
-                code = codes.getValue(key),
-                at = p.at.toEpochMilli(),
-                startsAt = p.startsAt.toEpochMilli(),
-                title = p.item.event.title,
-                fileId = p.item.fileId,
-                original = if (p.item.event.rule != null) p.occurrence.original.toString() else null,
-                allDay = p.occurrence.allDay,
-            )
-            when {
-                // Due a moment ago (its alarm may simply not have been delivered yet): ring it now, normally.
-                p.at.isBefore(now) && !p.at.isBefore(now.minusMillis(GRACE_MS)) -> late.add(ring)
-                p.at.isBefore(now) -> late.add(ring.copy(missed = true))
-                future.size < LIMIT -> future.add(ring)
-            }
-        }
+        val (future, late, plannedUntil) = planRings(model, rang, now, zone)
 
         val manager = context.getSystemService(AlarmManager::class.java)
         val exact = DeviceState.exactAlarms(context)
@@ -124,7 +92,6 @@ object ReminderPlanner {
             if (rang.firstRing(ring)) Notifier.show(context, ring)
         }
 
-        val plannedUntil = if (future.size >= LIMIT) future.last().at else horizonEnd.toEpochMilli()
         val on = fetched && DeviceState.notifications(context)
         val stored = JSONObject()
             .put("scheduled", JSONArray(future.map { it.toJson() }))
@@ -134,7 +101,7 @@ object ReminderPlanner {
         rang.writeTo(stored, nowMs)
         store.writeJson(Store.ALARMS, stored)
         Background.scheduleMidnight(context)
-        return ReminderPlan(on, if (fetched) plannedUntil else null, future.size + snoozes.size)
+        return ReminderPlan(on, if (fetched) plannedUntil else null, future.size + snoozes.size, model.ruleViews)
     }
 
     /** @description The current plan's summary, from what was stored when it was made. */

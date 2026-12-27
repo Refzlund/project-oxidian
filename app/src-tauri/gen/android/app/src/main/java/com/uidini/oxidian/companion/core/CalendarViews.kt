@@ -2,6 +2,7 @@ package com.uidini.oxidian.companion.core
 
 import com.uidini.oxidian.calendar.CalendarMode
 import com.uidini.oxidian.calendar.CalendarSettings
+import com.uidini.oxidian.calendar.REMINDER_RULES_KEY
 import com.uidini.oxidian.calendar.ViewOptions
 import com.uidini.oxidian.calendar.ViewSubscription
 import com.uidini.oxidian.calendar.calendarViewsOf
@@ -10,6 +11,7 @@ import com.uidini.oxidian.calendar.includeText
 import com.uidini.oxidian.calendar.isFormulaId
 import com.uidini.oxidian.calendar.propsFromJsonObject
 import com.uidini.oxidian.calendar.readOptions
+import com.uidini.oxidian.calendar.readReminderRules
 import com.uidini.oxidian.calendar.resolveBase
 import com.uidini.oxidian.calendar.viewIn
 import com.uidini.oxidian.calendar.viewMode
@@ -97,7 +99,15 @@ data class ViewPlan(
 )
 
 /** A view's source with the notes its subscription answered. */
-data class SourceItems(val source: ViewSource, val items: List<JSONObject>)
+data class SourceItems(
+    val source: ViewSource,
+    val items: List<JSONObject>,
+    /**
+     * It has reminder rules, and they give the phone every reminder they give in Obsidian (`CalendarViews.rulesCertain`):
+     * only then may the phone say that it rings them. False whenever that isn't known.
+     */
+    val rulesCertain: Boolean = false,
+)
 
 /** The plan with the stored answers read: what is shown, from which notes, and every warning. */
 data class ResolvedView(
@@ -112,6 +122,9 @@ data class ResolvedView(
 object CalendarViews {
     /** Why a base can be out of the phone's sight: the phone sees what its person may, so it's hidden or gone. */
     private const val SHARED = "(is it shared with you?)"
+
+    /** The zone a spec is made with where only its other parts are compared. */
+    private const val ZONE_ASIDE = "UTC"
 
     /** @description The bases as stored: each base's path and its JSON as plain values. */
     fun basesOf(items: List<JSONObject>): List<Pair<String, Map<String, Any?>>> = items.mapNotNull { item ->
@@ -252,6 +265,31 @@ object CalendarViews {
         return ViewWarning("skipped", "$notes$where couldn't be read yet; the phone may show more.")
     }
 
+    /**
+     * @description Whether a view's reminder rules give the phone every reminder they give in Obsidian, which then keeps
+     * quiet for them. What only makes the phone show MORE (a filter part the server skipped) doesn't stand in the way;
+     * what could make it miss one does, as does anything unknown:
+     *   - the notes were asked for with another version of the view (its base has just changed);
+     *   - the server couldn't read some notes yet, so their dates may be missing;
+     *   - a property was left out for the server's limit, or a rule compares one the phone can't read;
+     *   - the view has a Limit, and what decides which entries it keeps isn't all known.
+     * @param stored - the source's stored record
+     * @param notes - its notes
+     * @param skipped - `skippedParts` of the record
+     */
+    private fun rulesCertain(source: ViewSource, stored: JSONObject, notes: List<JSONObject>, skipped: List<String>): Boolean {
+        val compared = readReminderRules(source.options[REMINDER_RULES_KEY]).filter { it.reminders.isNotEmpty() }
+            .ifEmpty { return false }
+            .flatMap { rule -> rule.conditions.map { it.property } }
+        val spec = stored.optJSONObject("spec") ?: return false
+        val wanted = source.spec(ZONE_ASIDE)
+        if (listOf("filter", "props").any { !sameSpec(JSONObject().put(it, spec.opt(it)), JSONObject().put(it, wanted.opt(it))) }) return false
+        if (((stored.opt(UNREAD_KEY) as? Number)?.toInt() ?: 0) > 0 || viewProps(source.subscription).cut.isNotEmpty()) return false
+        val unreadable = source.subscription.unsupported + source.subscription.formulas.filter { it in skipped || !formulaAnswered(it, notes) }
+        if (source.subscription.limit != null && (skipped.isNotEmpty() || unreadable.isNotEmpty())) return false
+        return compared.none { it in unreadable }
+    }
+
     /** @description The line for a server before views. */
     private fun oldServer() = ViewWarning("old-server", "This server can't show calendar views yet; update it. The phone shows the Calendar Folders.")
 
@@ -282,8 +320,8 @@ object CalendarViews {
             }
             val items = stored.optJSONArray("items")
             val notes = (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }
-            sources.add(SourceItems(source, notes))
             val skipped = skippedParts(stored)
+            sources.add(SourceItems(source, notes, rulesCertain(source, stored, notes, skipped)))
             val formulas = source.subscription.formulas
             // A formula the server couldn't work out is named in `skipped` too: its own line below, not "may show more".
             for (part in skipped) if (part !in formulas) warnings.add(ViewWarning("skipped", "The phone can't apply «$part»; it may show more."))

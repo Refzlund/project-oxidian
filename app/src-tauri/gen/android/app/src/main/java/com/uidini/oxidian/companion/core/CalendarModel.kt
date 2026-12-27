@@ -52,29 +52,35 @@ data class CalendarEntry(
 )
 
 /**
- * An entry a view's reminder rules give reminders to (`ruleReminders` in Views.kt), for the reminder planner:
- * these ring IN ADDITION to the note's own reminders (or its defaults), and never fall back to the defaults.
+ * An entry a view's reminder rules give reminders to (`ruleReminders` in Views.kt), which the phone rings
+ * (`planRings`): IN ADDITION to the note's own reminders (or its defaults), and never the defaults for want of others.
  *
- * → KEY: only the view the phone SHOWS and the calendars it brings in. Obsidian rings the rules of EVERY
+ * → KEY: only of the view the phone SHOWS and the calendars it brings in. Obsidian rings the rules of EVERY
  *   calendar view that has them (the plugin's rule-reminders.ts), so a rule in a view the phone doesn't show
  *   rings on the desktop only. `CalendarChoice.hasReminderRules` (CalendarViews.kt) says which views have any.
- * → GOTCHA: the desktop also rings these while Obsidian runs, whatever the phone does: its "only when my phone
- *   isn't reminding me" doesn't cover rule reminders until decision D5 (a protocol change) lands.
+ * → KEY: the phone tells the server which views' rules it rings (`CalendarModel.ruleViews`), so that Obsidian's "only
+ *   when my phone isn't reminding me" keeps quiet for those alone. Each view's rules therefore ring for all of ITS
+ *   entries, as Obsidian runs each view by itself: also for a note that another calendar of the view shows already.
  */
 data class RuleEntry(
     val entry: CalendarEntry,
     /** The rules' reminders, each once, in the rules' order; never empty. */
     val reminders: List<Reminder>,
+    /** The phone's screens show this entry; false when they show the note as an earlier calendar of the view has it. */
+    val shown: Boolean = true,
 )
+
+/** A calendar view, by its `.base` file's path and its name. */
+data class RuleView(val base: String, val view: String)
 
 /** One occurrence on the screen, with the entry it came from. */
 data class Shown(val entry: CalendarEntry, val occurrence: Occurrence)
 
 /**
  * The calendar as the reminders and the widgets see it: the stored subscription items read with the
- * calendar engine. `events` are the calendar's folders' notes (what reminders ring for); `shown` is what the
+ * calendar engine. `events` are the calendar's folders' notes, whose own reminders ring; `shown` is what the
  * widgets draw: the Bases calendar view the phone shows (Prefs.calendar, CalendarViews.kt), or `events` when
- * it shows the folders.
+ * it shows the folders; `ruleEntries` are those that view's reminder rules ring for.
  *
  * → KEY: built from the local copy only, so the widgets and the reminders work offline and always agree.
  * → KEY: notes are read through the vault's `Property Names` (from the Calendars note), as the app's
@@ -91,8 +97,10 @@ class CalendarModel(
      * where it first appears (handwriting excluded). NOT limited to the Calendar Folders. `events` in folder mode.
      */
     val shown: List<CalendarEntry> = events,
-    /** The shown entries (the view shown and what it brings in) a view's reminder rules give reminders to; empty in folder mode. */
+    /** The entries reminder rules give reminders to, of the view shown and of each calendar it brings in; empty in folder mode. */
     val ruleEntries: List<RuleEntry> = emptyList(),
+    /** The views among those whose rules `ruleEntries` has in full, as far as the phone can tell (`SourceItems.rulesCertain`). */
+    val ruleViews: List<RuleView> = emptyList(),
 ) {
     /**
      * @description The occurrences of the shown entries touching each day of a range, by day, timed ones in start order after
@@ -177,8 +185,10 @@ class CalendarModel(
             if (sources.isEmpty()) return CalendarModel(settings, events, ink)
             val read = sources.map { viewEntriesOf(settings, it) }
             val shown = withBroughtIn(read.first(), read.drop(1)) { it.entry.path }
-            val ruleEntries = shown.filter { it.reminders.isNotEmpty() }
-            return CalendarModel(settings, events, ink, shown.map { it.entry }, ruleEntries)
+            val shownAs = shown.associateBy { it.entry.path }
+            val ruleEntries = read.flatten().filter { it.reminders.isNotEmpty() }.map { it.copy(shown = shownAs[it.entry.path] === it) }
+            val ruleViews = sources.filter { it.rulesCertain }.map { RuleView(it.source.base, it.source.view) }
+            return CalendarModel(settings, events, ink, shown.map { it.entry }, ruleEntries, ruleViews)
         }
 
         /**

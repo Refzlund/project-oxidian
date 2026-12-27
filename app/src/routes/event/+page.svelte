@@ -58,8 +58,8 @@
 		return dayText(event.start, thisYear)
 	})
 	const repeatText = $derived(event?.rule ? `${formatRule(event.rule)}${event.until ? `, until ${dayText(event.until, thisYear)}` : ''}` : null)
-	// A view's entry from outside the Calendar Folders isn't among the folder notes the phone rings reminders for.
-	// Its own reminders are read as the phone's reminders read them: as a Calendar Folders note, with the vault's lists.
+	// A view's entry from outside the Calendar Folders has only the reminders its view's rules give, which the phone rings too.
+	// A note's own reminders are read as the phone's reminders read them: as a Calendar Folders note, with the vault's lists.
 	const folderEvent = $derived(app.folderEntries.find((e) => e.item.fileId === id)?.event ?? null)
 	const reminders = $derived(entry ? remindersLine(entry, folderEvent, app.settings.defaultReminders) : null)
 

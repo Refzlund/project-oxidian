@@ -165,9 +165,14 @@ class CalendarModelTest {
         // Ada's own entry (Dec 20) is drawn, not her birthday on the 21st (a Monday: the gym only).
         assertEquals(listOf("gym"), days[LocalDate.of(2026, 12, 21)].orEmpty().map { it.entry.fileId })
 
-        // The rule's reminders, for the reminder planner: only for the birthdays it matches (every one here).
-        assertEquals(listOf("Jan", "Bo"), model.ruleEntries.map { it.entry.fileId })
+        // The rule's reminders, for the reminder planner: for every birthday it matches, Ada's too, whom the widgets
+        // draw as the view's own (Obsidian runs the brought-in calendar by itself, and rings hers).
+        assertEquals(listOf("Ada" to false, "Jan" to true, "Bo" to true), model.ruleEntries.map { it.entry.fileId to it.shown })
+        assertEquals(LocalDate.of(1950, 12, 21), model.ruleEntries[0].entry.event.start)
         assertEquals(listOf("1 day before at 09:00"), model.ruleEntries[0].reminders.map(::formatReminder))
+        // The views it may say it rings: only those known to give it all their rules' reminders.
+        assertEquals(emptyList<RuleView>(), model.ruleViews)
+        assertEquals(listOf(RuleView("Info/People/Family.base", "Birthdays")), CalendarModel.from(null, folderItems, listOf(own, brought.copy(rulesCertain = true))).ruleViews)
     }
 
     @Test
