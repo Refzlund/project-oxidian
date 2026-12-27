@@ -63,6 +63,15 @@ function knownWordsOf(app: App, path: string | null): KnownWords {
 	return known
 }
 
+/** The drawing has another name now: what is known of its words goes with it. */
+function renameKnownWords(app: App, from: string | null, to: string) {
+	const drawings = knownWords.get(app)
+	const known = drawings?.get(from)
+	if (!drawings || !known) return
+	drawings.delete(from)
+	drawings.set(to, known)
+}
+
 /** Those of `words` that weren't told of before; they count as told of from now on. */
 function notToldYet({ told }: KnownWords, words: readonly HiddenWords[]): HiddenWords[] {
 	const news = words.filter((one) => !told.has(nameOf(one)))
@@ -279,6 +288,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		// Same drawing (undo history kept); only what shows its properties follows the new name.
 		// Obsidian calls this for every rename in the vault.
 		if (file !== this.file) return
+		renameKnownWords(this.app, this.#session.file, file.path)
 		// `file` too: sync binds the view by it (`liveFile`), and a stale one let the drawing stop being live.
 		this.#session.file = file.path
 		this.#session.path = file.path

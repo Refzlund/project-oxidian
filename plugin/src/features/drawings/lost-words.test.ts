@@ -106,6 +106,15 @@ describe('words that lost to others', () => {
 		expect(lost.opened(mine, wrote)).toEqual([])
 		expect(words(lost.arrived(both, both))).toEqual(['Mine'])
 
+		// Opened a second time from a file that hasn't the words yet: the first pane still knows whose they are.
+		const first = new LostWords()
+		first.opened(start, wrote)
+		first.changed(mine)
+		expect(new LostWords().opened(start, wrote)).toEqual([])
+		expect(words(new LostWords().opened(both, wrote))).toEqual(['Mine'])
+		expect([...wrote]).toEqual([['r1', 'Mine']])
+		expect(words(first.arrived(both, both))).toEqual(['Mine'])
+
 		// Replaced by somebody who saw them, meanwhile: a line that has them still is no loss.
 		const later = new LostWords()
 		later.opened(drawing({ text: 'Later' }), wrote)

@@ -38,8 +38,10 @@ export class LostWords {
 	/** Each shape as it is here now, and what it said before it said that. */
 	#now = new Map<string, DrawingElement>()
 	#before = new Map<string, string>()
-	/** What was last written here in a shape, till others' words replaced it. It outlasts the drawing being closed (`opened`). */
-	#wrote: Map<string, string> = new Map()
+	/** What was last written here in a shape, till others' words replaced it. */
+	#wrote = new Map<string, string>()
+	/** The same for all panes of this drawing, and for the next time it is opened (`opened`). */
+	#kept: Map<string, string> = new Map()
 	/** What a shape said as it was last changed here in another way: a line of this person's has those words, though not as theirs. */
 	#moved = new Map<string, string>()
 	/** Hidden words that nobody here was told of: they go with the next change of their shape. */
@@ -49,14 +51,16 @@ export class LostWords {
 
 	/**
 	 * A drawing was opened: all that is hidden in it is told of.
-	 * @param wrote - what was written in its shapes on this device while it was open before, kept by the caller: others' words can arrive
-	 *   only now, and what they hide was written here all the same
+	 * @param kept - what was written in its shapes on this device while it was open before, or is in another pane, kept by the caller: others'
+	 *   words can arrive only now, and what they hide was written here all the same
 	 */
-	opened(drawing: ParsedDrawing, wrote: Map<string, string> = new Map()): HiddenWords[] {
-		for (const kept of [this.#now, this.#before, this.#moved, this.#told]) kept.clear()
+	opened(drawing: ParsedDrawing, kept: Map<string, string> = new Map()): HiddenWords[] {
+		for (const known of [this.#now, this.#before, this.#moved, this.#told]) known.clear()
 		this.#going = []
-		this.#wrote = wrote
-		this.#forgetReplaced(drawing)
+		this.#kept = kept
+		this.#wrote = new Map(kept)
+		// → GOTCHA: only here, not in what is kept: the file this pane was opened from can be older than what another pane just wrote.
+		this.#forgetReplaced(drawing, this.#wrote)
 		this.#see(drawing)
 		return this.#tell(hiddenIn(drawing))
 	}
@@ -98,16 +102,16 @@ export class LostWords {
 		const there = new Set(all.map(nameOf))
 		for (const name of [...this.#told.keys()]) if (!there.has(name)) this.#told.delete(name)
 
-		this.#forgetReplaced(theirs)
+		for (const wrote of [this.#wrote, this.#kept]) this.#forgetReplaced(theirs, wrote)
 		this.#see(next)
 		return this.#tell(mine)
 	}
 
 	/** What was written here and others replaced since, seeing it, is lost to nobody. */
-	#forgetReplaced(drawing: ParsedDrawing) {
-		if (!this.#wrote.size) return
+	#forgetReplaced(drawing: ParsedDrawing, wrote: Map<string, string>) {
+		if (!wrote.size) return
 		const hiding = new Set(hiddenIn(drawing).map(({ id }) => id))
-		for (const { id, text } of drawing.elements) if (this.#wrote.has(id) && this.#wrote.get(id) !== text && !hiding.has(id)) this.#wrote.delete(id)
+		for (const { id, text } of drawing.elements) if (wrote.has(id) && wrote.get(id) !== text && !hiding.has(id)) wrote.delete(id)
 	}
 
 	/** Those of `words` not told of yet, told of from now on. */
@@ -129,8 +133,8 @@ export class LostWords {
 			const said = was?.text ?? ''
 			if (was && said !== text) this.#before.set(id, said)
 			if (!changed || was === el) continue
-			if (said !== text) this.#wrote.set(id, text)
-			else this.#moved.set(id, text)
+			if (said === text) this.#moved.set(id, text)
+			else for (const wrote of [this.#wrote, this.#kept]) wrote.set(id, text)
 		}
 	}
 }

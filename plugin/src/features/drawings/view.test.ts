@@ -1144,6 +1144,26 @@ test('a drawing renamed while open still names its note to sync, so it stays bou
 	expect(view.liveFile()).toBe('Sketch 2.md')
 })
 
+test('words written in a drawing, renamed, closed and opened again before the others’ come, are told of too', async () => {
+	const { vault, view, session } = await openView({ Named: noteText([{ ...rect, text: 'Start' }]), Other: noteText([rect]) }, 'Named')
+	const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+	view.liveAttach(link())
+	session.edit((els) => els.map((e) => ({ ...e, text: 'Mine' })))
+	const mine = view.liveText()
+	view.liveSent(mine)
+	const file = vault.file('Named') as unknown as { path: string }
+	file.path = 'Renamed.md'
+	await view.onRename(file as unknown as TFile)
+	await view.loadFile(vault.file('Other'))
+	const from = notices.length
+	const { app } = vault as unknown as { app: { vault: { read(file: TFile): Promise<string> } } }
+	app.vault.read = async () => mine
+	await view.loadFile(file as unknown as TFile)
+	view.liveAttach(link())
+	view.liveIncoming(noteText([{ ...rect, text: 'Hers' }, { ...rect, text: 'Mine' }]))
+	expect(notices.slice(from).join()).toContain('This one isn’t: Mine')
+})
+
 test("someone who may only read a live drawing can't write comments into it (they would vanish)", async () => {
 	const { view } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
 	const { Awareness } = await import('y-protocols/awareness')
