@@ -16,7 +16,7 @@ import type { SaveContext } from './save-context'
 
 	→ KEY: the writing layer (`write/copy.ts`, pdf-lib) is imported when the person presses Save or Print,
 	  never when the plugin starts or the dialog opens. Only `write/load.ts` (which loads pdf-lib itself, on
-	  first use) is imported here; `encrypt.ts`'s errors are told apart by name for that reason.
+	  first use) and `write/same-words.ts` (which needs nothing) are imported here; `encrypt.ts`'s errors are told apart by name for that reason.
 */
 
 /** Where the dialog is: reading the PDF, asking, working, showing what came of it. */

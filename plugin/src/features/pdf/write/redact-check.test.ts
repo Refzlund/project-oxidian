@@ -268,6 +268,7 @@ describe('the check passes a correct copy', () => {
 			...(map ? { ToUnicode: context.register(context.flateStream(`begincodespacerange <0000> <ffff> endcodespacerange 3 beginbfchar ${map} endbfchar`)) } : {})
 		})
 		const own = { FontDescriptor: { Type: 'FontDescriptor', FontName: 'ABCDEF+Own', Flags: 4 } }
+		const plain = { ...own.FontDescriptor, Flags: 32 }
 		const names = (...of: string[]) => ({ Encoding: { Type: 'Encoding', Differences: [1, ...of] } })
 
 		const type3 = (context: PDFContext, ...of: string[]) => ({
@@ -284,11 +285,15 @@ describe('the check passes a correct copy', () => {
 			['with one, but codes of unknown length', type0('<0001> <0042> <0002> <0069> <0003> <0062>', '90ms-RKSJ-H'), '010203', 'Bob', page, false],
 			['with one for other words', type0('<0001> <0042> <0002> <0069> <0003> <0062>'), '000100020003', 'Bob', none, false],
 			['a font with codes of its own', simple(own), '212223', 'Bob', page, false],
-			['one with a known encoding all the same', simple({ ...own, Encoding: 'WinAnsiEncoding' }), '426f62', 'Bob', none, true],
+			['one with a known encoding all the same', simple({ ...own, Subtype: 'Type1', Encoding: 'WinAnsiEncoding' }), '426f62', 'Bob', none, true],
 			['one whose space is a letter', simple(own), '202020', 'Bob', page, false],
 			['one that is a plain one', simple({}), '426f62', 'Bob', none, true],
-			['one that says it is', simple({ FontDescriptor: { ...own.FontDescriptor, Flags: 32 } }), '426f62', 'Bob', none, true],
-			['one that says nothing of itself', simple({ FontDescriptor: { ...own.FontDescriptor, Flags: 0 } }), '426f62', 'Bob', page, true],
+			['a TrueType one, whose encoding doesn’t count then', simple({ ...own, Encoding: 'WinAnsiEncoding' }), '426f62', 'Bob', page, true],
+			['one that says it is, not in the PDF', simple({ FontDescriptor: plain }), '426f62', 'Bob', none, true],
+			['one that is in the PDF, with codes of its own', (context: PDFContext) => simple({ FontDescriptor: { ...plain, FontFile2: context.register(context.stream('')) } })(), '426f62', 'Bob', page, true],
+			['and with a known encoding', (context: PDFContext) => simple({ Encoding: 'WinAnsiEncoding', FontDescriptor: { ...plain, FontFile2: context.register(context.stream('')) } })(), '426f62', 'Bob', none, true],
+			['glyphs with names of accented letters', simple(names('D', 'v', 'o', 'rcaron', 'aacute', 'k')), '010203040506', 'Dvořák', none, true],
+			['and of letters with a stroke', simple(names('Lslash', 'o', 'dcroat', 'zdotaccent')), '01020304', 'Łođż', none, true],
 			['codes past the plain ones, of no encoding', simple({}), '4a6f738e', 'José', page, false],
 			['of the Mac’s', simple({ Encoding: 'MacRomanEncoding' }), '4a6f738e', 'José', none, true],
 			['and of a known one', simple({ Encoding: 'WinAnsiEncoding' }), '8a696d', 'Šim', none, true],

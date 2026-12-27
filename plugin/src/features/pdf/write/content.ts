@@ -396,12 +396,19 @@ const winAnsiNames = () => {
 /** Glyph name → what it's written as, of the names pdf-lib knows (Latin and Greek letters, signs), built on first use. */
 let glyphLetters: Map<string, string> | undefined
 
+/** The accents a glyph's name can end in (`rcaron`, `eogonek`), as characters that go on the letter before. */
+const accents: Record<string, string> = {
+	acute: '\u0301', breve: '\u0306', caron: '\u030C', cedilla: '\u0327', circumflex: '\u0302', commaaccent: '\u0326', dieresis: '\u0308',
+	dotaccent: '\u0307', grave: '\u0300', hungarumlaut: '\u030B', macron: '\u0304', ogonek: '\u0328', ring: '\u030A', tilde: '\u0303'
+}
+
 /**
  * What a glyph's name says it is: `eacute`, `f_i`, `uni00E9`, `a.sc`; undefined for a name that says nothing (`g12`).
  */
 function letterOfName(name: string): string | undefined {
 	if (!glyphLetters) {
 		glyphLetters = new Map(['ff', 'fi', 'fl', 'ffi', 'ffl'].map((ligature) => [ligature, ligature]))
+		for (const [glyph, letter] of [['lslash', 'ł'], ['Lslash', 'Ł'], ['dcroat', 'đ'], ['Dcroat', 'Đ'], ['dotlessi', 'ı']]) glyphLetters.set(glyph, letter)
 		for (const standard of [StandardFonts.Symbol, StandardFonts.Helvetica]) {
 			const table = (embedderFor(standard).encoding as unknown as { unicodeMappings: Record<number, [number, string]> }).unicodeMappings
 			// (A name of two signs, a space and one that doesn't break, is the first of them.)
@@ -412,7 +419,8 @@ function letterOfName(name: string): string | undefined {
 		const hex = /^(?:uni((?:[\dA-F]{4})+)|u([\dA-F]{4,6}))$/.exec(part)
 		if (hex?.[1]) return hex[1].match(/.{4}/g)!.map((unit) => String.fromCharCode(parseInt(unit, 16))).join('')
 		if (hex) return parseInt(hex[2], 16) <= 0x10ffff ? String.fromCodePoint(parseInt(hex[2], 16)) : undefined
-		return glyphLetters!.get(part)
+		const [, letter, accent] = /^([A-Za-z])([a-z]{4,})$/.exec(part) ?? []
+		return glyphLetters!.get(part) ?? (Object.hasOwn(accents, accent ?? '') ? (letter + accents[accent]).normalize('NFC') : undefined)
 	})
 	return letters.every((letter) => letter !== undefined) ? letters.join('') : undefined
 }
@@ -629,9 +637,12 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 		return (missing ?? widest) / 1000
 	}
 	const baseEncoding = encoding instanceof PDFName ? encoding.decodeText() : name(encodingDict, 'BaseEncoding')
-	// A font of signs, or one with an encoding of its own that nothing here tells of: a code can be any letter. (Its flags
-	// say whether it's a plain Latin one, 32, or not, 4.)
-	const isOwn = /^(?:[A-Z]{6}\+)?(?:Symbol|ZapfDingbats)$/.test(baseFont) || (!baseEncoding && !!descriptor && ((num(descriptor, 'Flags') ?? 0) & 36) !== 32)
+	// A font of signs, or one whose codes only its own file explains, which isn't read here: a code can be any letter. That
+	// is one in the PDF without an encoding, or one flagged as of other than Latin letters (4), whose encoding doesn't count
+	// when it's a TrueType one.
+	const isEmbedded = ['FontFile', 'FontFile2', 'FontFile3'].some((file) => descriptor?.has(PDFName.of(file)))
+	const isFlagged = ((num(descriptor, 'Flags') ?? 0) & 4) !== 0
+	const isOwn = /^(?:[A-Z]{6}\+)?(?:Symbol|ZapfDingbats)$/.test(baseFont) || (!baseEncoding && isEmbedded) || (isFlagged && (!baseEncoding || subtype === 'TrueType'))
 	/** The letter an encoding gives a code. (Up to 126 they agree; past it Windows' and the Mac's are known here.) */
 	const encoded = (c: number) => {
 		if (differences.has(c)) return named(c)

@@ -66,7 +66,7 @@ function rowsOf(text: string, piece: RegExp): string[][] {
 	return rows
 }
 
-/** The numbers in words, and codes of letters and digits. */
+/** The numbers in words, and codes of letters and digits. Without their zeros in front as well: `0170…` is `+49170…` too. */
 function numbersIn(words: string): string[] {
 	// (Without its cents an amount says as much.)
 	const text = folded(words).replace(/(\d[.,'’\s]?\d{3})[.,]\d{2}(?![.,]?\d)/g, '$1 ')
@@ -74,7 +74,7 @@ function numbersIn(words: string): string[] {
 		// Digits alone (also those right beside letters: `IBAN3267…`), and with the letters among them: `X7K-9P2`.
 		...rowsOf(part, /\p{N}+|\p{L}+/gu),
 		...rowsOf(part, /[\p{L}\p{N}]+/gu)
-	]).flatMap(numbersOf)
+	]).flatMap(numbersOf).flatMap((number) => [number, number.replace(/^0+/, '')])
 }
 
 /** The most words within a name that aren't sought by themselves: `van der`, `B.`. */
@@ -82,7 +82,8 @@ const mostBetween = 3
 
 /**
  * Every two words that begin with a capital, as a name does, with what may stand within one: initials and short words
- * (`Jan van der Berg`, `J. R. Doe`). As they stand, and the two alone in both orders: `Jane Doe` and `Doe, Jane`.
+ * (`Jan van der Berg`, `J. R. Doe`), and a word with an initial (`J. Doe`, `Jane D.`). As they stand, and the two alone
+ * in both orders: `Jane Doe` and `Doe, Jane`.
  */
 function namesIn(text: string): string[] {
 	// (In capitals throughout, nothing tells a name from the rest.)
@@ -91,18 +92,18 @@ function namesIn(text: string): string[] {
 	const pieces = text.replace(/\p{Sk}/gu, '').split(/([^\p{L}\p{M}\p{N}'’ʼ-]+)/u)
 	const words = pieces.filter((_, i) => i % 2 === 0).map((word) => word.replace(/^['’ʼ-]+/, '').replace(/['’ʼ]s$/, ''))
 	const isInitial = (word: string) => /^\p{Lu}\p{M}*$/u.test(word)
+	const isShort = (word: string) => /^(?:\p{Ll}{1,3}|d[ae]ll[aeo]|d?egli)$/u.test(word)
+	const hasPoint = (at: number) => !!pieces[at * 2 + 1]?.startsWith('.')
 	const isName = (word: string) => /^(?:\p{Ll}{1,3}['’ʼ-])?\p{Lu}/u.test(word) && !isInitial(word)
 
 	const names: string[] = []
 	words.forEach((one, from) => {
-		if (!isName(one) && !(isInitial(one) && pieces[from * 2 + 1]?.startsWith('.'))) return
+		// (`A`, `I` and the like are words as well: those need their point.)
+		if (!isName(one) && !(isInitial(one) && (hasPoint(from) || !/^[AEIOY]/.test(one)))) return
 		for (let to = from + 1; to <= from + 1 + mostBetween && to < words.length; to++) {
 			const other = words[to]
-			if (isName(other)) {
-				names.push(words.slice(from, to + 1).join(''), one + other, other + one)
-				return
-			}
-			if (!isInitial(other) && !/^\p{Ll}{1,3}$/u.test(other)) return
+			if (isName(other) || (isName(one) && isInitial(other) && hasPoint(to))) names.push(words.slice(from, to + 1).join(''), one + other, other + one)
+			if (!isInitial(other) && !isShort(other)) return
 		}
 	})
 	return names.map(squeezed)
@@ -122,7 +123,7 @@ export function comparedWith(phrase: string): Compared | null {
 }
 
 /** Words as typed, and without the HTML in them. */
-const readings = (text: string) => [text, text.replace(/<[^>]*>|&#?\w+;/g, ' ')]
+const readings = (text: string) => [text, text.replace(/<[^<>]*>|&#?\w+;/g, ' ')]
 
 /** Texts that belong together, as they're compared: each by itself, and all of them as one. */
 const togetherAndApart = (words: string[]) => [...words, words.join('')].flatMap(readings)

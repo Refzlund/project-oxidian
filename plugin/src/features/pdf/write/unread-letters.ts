@@ -28,6 +28,8 @@ export function couldStand(drawn: Drawn, phrase: string): boolean {
 				const next = new Set<number>()
 				for (const end of ends) if (wanted[end] === letter) next.add(end + 1)
 				if (wanted[0] === letter) next.add(1)
+				// (Here too: it may end within a glyph of several letters.)
+				if (next.has(wanted.length)) return true
 				ends = next
 			}
 		}

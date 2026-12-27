@@ -60,6 +60,9 @@ describe('the same words', () => {
 			['Paid from 3218 1234567890 in May', 'IBAN: DK5032181234567890'],
 			['Call 12 34 56 78 on Monday', 'Tel. +4512345678'],
 			['Try +44 7700 900123 after six', 'Mobile 07700900123 (evenings)'],
+			['Try +447700900123 after six', 'Mobile 07700900123 (evenings)'],
+			['Try 00447700900123 after six', 'Mobile 07700900123 (evenings)'],
+			['Ruf 01701234567 an', 'Mobil: +491701234567 privat'],
 			['It goes to account 0532013000 there', 'IBAN DE89370400440532013000'],
 			['It is 123456', 'No. 991234567'],
 			['The car AB12345', 'AB 12 345 2019 120.000 km']
@@ -80,7 +83,7 @@ describe('the same words', () => {
 	})
 
 	test('a name as it stands, with what belongs to it', () => {
-		for (const name of ['Jan van der Berg', 'Maria de la Cruz', 'J. Kestrel', 'J.R.R. Kestrel', 'Anna B. Kestrel', 'Anna B Kestrel', 'Mr. Doe', 'Ahmed al-Hassan', 'José d’Avila', 'Jane Doe Jr.', 'Jane DOE', 'JANE DOE', 'Bo Øst', "Conor O'Brien"]) {
+		for (const name of ['Jan van der Berg', 'Maria de la Cruz', 'J. Kestrel', 'J.R.R. Kestrel', 'Anna B. Kestrel', 'Anna B Kestrel', 'J Kestrel', 'Mr J Kestrel', 'Kestrel, J.', 'Anna K.', 'Anna della Rovere', 'Carla degli Esposti', 'Mr. Doe', 'Ahmed al-Hassan', 'José d’Avila', 'Jane Doe Jr.', 'Jane DOE', 'JANE DOE', 'Bo Øst', "Conor O'Brien"]) {
 			for (const phrase of [`Signed by ${name} for the company`, `It is ${name}’s house`]) {
 				expect([name, phrase, same(`Ask ${name} about it`, phrase)]).toEqual([name, phrase, true])
 				expect([name, phrase, same(`ask ${name.toLowerCase()} about it`, phrase)]).toEqual([name, phrase, true])

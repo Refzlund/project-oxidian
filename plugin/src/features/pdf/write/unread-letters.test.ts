@@ -10,6 +10,7 @@ test('a phrase could stand where letters nobody can tell fill what is missing of
 	// (One glyph for several letters, on either side of it.)
 	expect(couldStand([null, 'th'], 'griffith')).toBe(false)
 	expect(couldStand(['gri', null, 'th'], 'griffith')).toBe(true)
+	expect(couldStand([null, 'o', 'l', 'fi'], 'wolf')).toBe(true)
 	expect(couldStand([null], '')).toBe(false)
 })
 
