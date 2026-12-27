@@ -923,6 +923,10 @@ export class SheetView extends TextFileView implements LiveHost {
 		return this.#held !== null
 	}
 
+	liveWithholds(): boolean {
+		return !!this.#barrier?.holding
+	}
+
 	/**
 	 * Takes in everything held (see the section note) at once, and writes the sheet out.
 	 * @returns whether this device then has changes the live document lacks

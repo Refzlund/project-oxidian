@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
-import { DRAFT_FIELD, draftOf, maxSamples, MOTION_FIELD, motionOf, peersOf, PLACE_FIELD, type Draft, type Motion } from './live-view'
+import { DRAFT_FIELD, draftOf, draftSteps, encodeSteps, maxSamples, MOTION_FIELD, motionOf, peersOf, PLACE_FIELD, type Draft, type Motion } from './live-view'
 import {
 	draftTimeoutMs,
 	dropClearMs,
@@ -656,5 +656,370 @@ describe('the review’s findings, fixed', () => {
 		expect(errors.length).toBeGreaterThan(0)
 		expect(last).toEqual([100])
 		playback.stop()
+	})
+})
+
+describe('two views of one note on this device (one awareness)', () => {
+	/** Two publishers on one awareness, each with its own place. */
+	function twoViews() {
+		const own = awareness()
+		// (Somebody else is there: nobody is sent a pointer otherwise.)
+		const theirs = awareness()
+		theirs.setLocalStateField('user', { name: 'Basia' })
+		applyAwarenessUpdate(own, encodeAwarenessUpdate(theirs, [theirs.clientID]), 'remote')
+		const clock = handClock()
+		const place = (name: string) => ({ kind: 'test', name })
+		const first = presencePublisher(own, { kind: 'test', place: () => place('first'), draft: () => null }, clock)
+		const second = presencePublisher(own, { kind: 'test', place: () => place('second'), draft: () => null }, clock)
+		const placeNow = () => (own.getLocalState()?.[PLACE_FIELD] as { name?: string } | null)?.name ?? null
+		return { own, clock, first, second, placeNow }
+	}
+
+	test('only the one in use writes this person’s place; focusing the other hands over at once', () => {
+		const { clock, first, second, placeNow } = twoViews()
+		// (The first is in use: a second one opened, or restored after it, takes nothing over.)
+		second.changed()
+		expect(placeNow()).toBeNull()
+		first.changed()
+		expect(placeNow()).toBe('first')
+		second.focus()
+		expect(placeNow()).toBe('second')
+		first.changed()
+		clock.advance(packetMs * 3)
+		expect(placeNow()).toBe('second')
+		first.leave()
+		second.leave()
+	})
+
+	test('the pointer over a view, or something coming into hand in it, makes it the one in use; the pointer leaving it does not', () => {
+		const { clock, own, first, second, placeNow } = twoViews()
+		first.changed()
+		second.point(null)
+		expect(placeNow()).toBe('first')
+		second.point([1, 1])
+		expect(placeNow()).toBe('second')
+		first.nudge()
+		first.changed()
+		expect(placeNow()).toBe('first')
+		// Back over the second, whose pointer never left it: a run of its own, newer than any before it.
+		const runs = () => (own.getLocalState()?.[MOTION_FIELD] as { seq: number } | null)?.seq
+		first.point([2, 2])
+		clock.advance(packetMs)
+		const before = runs()!
+		second.point([3, 3])
+		clock.advance(packetMs)
+		expect(placeNow()).toBe('second')
+		expect(runs()).toBeGreaterThan(before)
+		first.leave()
+		second.leave()
+	})
+
+	test('a view closing that isn’t in use takes nothing away; the one in use closing hands over to the other', () => {
+		const { first, second, placeNow, own } = twoViews()
+		second.focus()
+		first.leave()
+		expect(placeNow()).toBe('second')
+		const third = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', name: 'third' }), draft: () => null }, handClock())
+		third.focus()
+		expect(placeNow()).toBe('third')
+		third.leave()
+		expect(placeNow()).toBe('second')
+		second.leave()
+		expect(placeNow()).toBeNull()
+	})
+
+	test('a draft cleared when its view closes, while another view of the note stays', () => {
+		const own = awareness()
+		const clock = handClock()
+		const body = { value: { x: 1 } as unknown }
+		const keeps = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', name: 'stays' }), draft: () => null }, clock)
+		const closes = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', name: 'closes' }), draft: () => body.value }, clock)
+		closes.focus()
+		expect(own.getLocalState()?.[DRAFT_FIELD]).not.toBeNull()
+		closes.leave()
+		expect(own.getLocalState()?.[DRAFT_FIELD]).toBeNull()
+		expect((own.getLocalState()?.[PLACE_FIELD] as { name: string }).name).toBe('stays')
+		keeps.leave()
+	})
+
+	test('one not in use, with something in hand, waits for nothing: no timer runs until it is in use again', () => {
+		const own = awareness()
+		const clock = handClock()
+		let set = 0
+		const counting = { ...clock, now: () => clock.now(), later: (run: () => void, ms: number) => (set++, clock.later(run, ms)) }
+		const first = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test' }), draft: () => ({ x: 1 }) }, counting)
+		first.nudge()
+		const second = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test' }), draft: () => null }, clock)
+		second.focus()
+		clock.advance(packetMs * 2)
+		set = 0
+		clock.advance(10_000)
+		first.changed()
+		first.stepped()
+		expect(set).toBe(0)
+		first.focus()
+		expect(set).toBeGreaterThan(0)
+		first.leave()
+		second.leave()
+	})
+})
+
+describe('keys typed: every one at its own moment, still one packet every 100 ms', () => {
+	/** Each packet's draft as a receiver checks it, with its steps rebuilt. */
+	const drafts = (sent: Record<string, unknown>[]) =>
+		sent.map((state) => draftOf(state[DRAFT_FIELD])).filter((d): d is Draft => !!d)
+
+	test('a packet carries each state typed since the last as a step, each a diff about its own size (mutant: latest only)', () => {
+		const { sent, clock, source, publisher } = publishing()
+		const typed = 'x'.repeat(2000)
+		source.body = { g: 'text', text: `${typed}a` }
+		publisher.stepped()
+		// Three more keys within the packet: 20, 40 and 60 ms in.
+		for (const [ms, text] of [[20, 'ab'], [40, 'abc'], [60, 'abcd']] as const) {
+			clock.set(ms)
+			source.body = { g: 'text', text: `${typed}${text}` }
+			publisher.stepped()
+		}
+		expect(drafts(sent)).toHaveLength(1)
+		clock.set(100)
+		const [first, packet] = drafts(sent)
+		expect([first.t, (first.body as { text: string }).text.slice(-1)]).toEqual([0, 'a'])
+		expect((packet.body as { text: string }).text.endsWith('abcd')).toBe(true)
+		// ('a' went as the first packet's body: not a step again.)
+		expect(draftSteps(packet).map((s) => [s.t, (s.body as { text: string }).text.slice(2000)])).toEqual([
+			[20, 'ab'],
+			[40, 'abc']
+		])
+		// Each step is the key it lost against the state after it, not the 2,000 characters before.
+		expect(packet.steps!.every((step) => step[3].length <= 1)).toBe(true)
+		expect(sent).toHaveLength(2)
+	})
+
+	test('a change read with `nudge` (a drag) is the packet’s latest only: no steps', () => {
+		const { sent, clock, source, publisher } = publishing()
+		source.body = { at: 0 }
+		publisher.nudge()
+		for (const ms of [20, 40, 60]) {
+			clock.set(ms)
+			source.body = { at: ms }
+			publisher.nudge()
+		}
+		clock.set(100)
+		expect(drafts(sent).map((d) => d.steps)).toEqual([undefined, undefined])
+	})
+
+	test('the last keys before a commit, not yet sent, go with the drop as steps', () => {
+		const { sent, clock, source, publisher } = publishing()
+		source.body = { text: 'h' }
+		publisher.stepped()
+		clock.set(30)
+		source.body = { text: 'hi' }
+		publisher.stepped()
+		clock.set(50)
+		publisher.drop({ text: 'hi!' })
+		const dropped = drafts(sent).at(-1)!
+		expect(dropped.state).toBe('dropped')
+		expect(draftSteps(dropped).map((s) => s.body)).toEqual([{ text: 'hi' }])
+	})
+
+	test('played back: each step shown at its own time, `playoutMs` behind, in order', () => {
+		const tl = new PeerTimeline()
+		const body = (text: string) => ({ text })
+		const draft: Draft = { kind: 'test', seq: 1, t: 100, at: 100, state: 'held', body: body('abcd') }
+		draft.steps = encodeSteps([{ t: 25, json: JSON.stringify(body('a')) }, { t: 50, json: JSON.stringify(body('ab')) }, { t: 75, json: JSON.stringify(body('abc')) }], JSON.stringify(draft.body))
+		tl.take(100, { draft: draftOf(JSON.parse(JSON.stringify(draft)))! })
+		const shown = [30, 55, 80, 105].map((t) => (tl.draftsAt(t + playoutMs)[0]?.draft?.body as { text: string } | undefined)?.text)
+		expect(shown).toEqual(['a', 'ab', 'abc', 'abcd'])
+	})
+
+	test('steps too long all together, or nested too deep to read, are left out, the draft kept', () => {
+		const body = { text: 'x'.repeat(100_000) }
+		const draft = (steps: unknown[], of: unknown = body) => draftOf({ kind: 'test', seq: 1, t: 1000, at: 1000, state: 'held', body: of, steps })!
+		const same = (n: number) => Array.from({ length: n }, (_, i) => [i + 1, 50_000, 50_000, ''])
+		expect(draftSteps(draft(same(2)))).toHaveLength(2)
+		expect(draftSteps(draft(same(3)))).toEqual([])
+		const deep = `${'['.repeat(59_000)}${']'.repeat(59_000)}`
+		expect(() => draftSteps(draft([[1, 0, 0, deep]], { a: 1 }))).not.toThrow()
+		// (The draft itself: reading JSON goes deeper than writing it does.)
+		const nested = draft([[1, 0, 0, '']], JSON.parse('['.repeat(100_000) + ']'.repeat(100_000)))
+		expect(draftSteps(nested)).toEqual([])
+		expect(() => new PeerTimeline().take(0, { draft: nested })).not.toThrow()
+	})
+
+	test('steps that don’t check out are left out, the draft kept; ones that don’t rebuild into JSON show nothing extra', () => {
+		const base = { kind: 'test', seq: 1, t: 100, at: 100, state: 'held', body: { text: 'abc' } }
+		for (const steps of [[[50, 0, 0]], [[150, 0, 0, '']], [[60, 0, 0, ''], [50, 0, 0, '']], [[50, -1, 0, '']], Array.from({ length: 40 }, (_, i) => [i, 0, 0, ''])]) {
+			const d = draftOf({ ...base, steps })
+			expect([steps.length, d?.body, d?.steps]).toEqual([steps.length, { text: 'abc' }, undefined])
+		}
+		expect(draftSteps(draftOf({ ...base, steps: [[50, 3, 0, '{{']] })!)).toEqual([])
+		expect(draftSteps(draftOf({ ...base, steps: [[50, 99, 99, '']] })!)).toEqual([])
+	})
+
+	test('written against the state after: any texts rebuild exactly', () => {
+		let seed = 7
+		const random = () => (seed = (seed * 9301 + 49297) % 233280) / 233280
+		const word = () => Array.from({ length: Math.floor(random() * 12) }, () => 'ab"\\é{}'[Math.floor(random() * 7)]).join('')
+		for (let run = 0; run < 200; run++) {
+			const states = Array.from({ length: 1 + Math.floor(random() * 5) }, (_, i) => ({ t: i * 10, json: JSON.stringify({ text: word() }) }))
+			const newest = { text: word() }
+			const draft = draftOf({ kind: 'test', seq: 1, t: 1000, at: 1000, state: 'held', body: newest, steps: encodeSteps(states, JSON.stringify(newest)) })!
+			expect(draftSteps(draft).map((s) => JSON.stringify(s.body))).toEqual(states.map((s) => s.json))
+		}
+	})
+})
+
+describe('one draft straight after another: how the last ended goes with the next', () => {
+	/** The latest draft in the awareness, as a receiver checks it. */
+	const latest = (sent: Record<string, unknown>[]) => draftOf(sent.at(-1)![DRAFT_FIELD])!
+
+	test('dropped with a mark, then another at once: the next carries the mark, and the receiver keeps the last with it', () => {
+		const { sent, source, publisher } = publishing()
+		source.body = { text: 'a' }
+		publisher.stepped()
+		const first = latest(sent)
+		publisher.drop({ text: 'a' }, { seg: [7, 3] })
+		source.body = { text: 'b' }
+		publisher.stepped()
+		const next = latest(sent)
+		expect(next.last).toEqual({ seq: first.seq, mark: { seg: [7, 3] } })
+
+		// (Only the latest state arrives: the drop itself never does.)
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: first })
+		tl.take(20, { draft: next })
+		const kept = tl.draftsAt(30).find((frame) => frame.seq === first.seq)!
+		expect([kept.lingering, kept.newest.mark]).toEqual([true, { seg: [7, 3] }])
+	})
+
+	test('given up, then another at once: the last is gone, not kept as dropped (mutant: `last` not read)', () => {
+		const { sent, source, publisher } = publishing()
+		source.body = { text: 'a' }
+		publisher.stepped()
+		const first = latest(sent)
+		publisher.cancel()
+		source.body = { text: 'b' }
+		publisher.stepped()
+		const next = latest(sent)
+		expect(next.last).toEqual({ seq: first.seq, givenUp: true })
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: first })
+		tl.take(20, { draft: next })
+		expect(tl.draftsAt(30).map((frame) => frame.seq)).toEqual([next.seq])
+	})
+
+	/** Two publishers on one awareness, the text in hand in each, and the draft in the state now. */
+	function twoPanes() {
+		const own = awareness()
+		const clock = handClock()
+		const hand: Record<'a' | 'b', unknown> = { a: null, b: null }
+		const pane = (name: 'a' | 'b') => presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', name }), draft: () => hand[name] }, clock)
+		return { own, clock, hand, pane, now: () => draftOf(own.getLocalState()?.[DRAFT_FIELD]) }
+	}
+
+	test('its view is given its link again with the text still in hand: a new draft, which says the last is gone', () => {
+		const { hand, pane, now } = twoPanes()
+		hand.a = { text: 'hel' }
+		const a = pane('a')
+		a.stepped()
+		const first = now()!
+		a.leave()
+		const again = pane('a')
+		again.stepped()
+		const next = now()!
+		expect(next.last).toEqual({ seq: first.seq, givenUp: true })
+		// (Both ends of it in one packet: the state without a draft never arrives.)
+		const tl = new PeerTimeline()
+		tl.take(0, { draft: first })
+		tl.take(20, { draft: next })
+		expect(tl.draftsAt(30).map((frame) => frame.seq)).toEqual([next.seq])
+		again.leave()
+	})
+
+	test('another view of the note is used, then the first again, its text still in hand: it shows again', () => {
+		const { clock, hand, pane, now } = twoPanes()
+		const [a, b] = [pane('a'), pane('b')]
+		const tl = new PeerTimeline()
+		const seen = () => {
+			tl.take(clock.now(), { draft: now() ?? undefined })
+			clock.advance(playoutMs)
+			return tl.draftsAt(clock.now()).map((frame) => (frame.draft?.body as { text: string }).text)
+		}
+		hand.a = { text: 'hel' }
+		a.stepped()
+		expect(seen()).toEqual(['hel'])
+		b.focus()
+		expect(seen()).toEqual([])
+		a.focus()
+		expect(seen()).toEqual(['hel'])
+		hand.a = { text: 'hello' }
+		a.stepped()
+		clock.advance(packetMs)
+		expect(seen()).toEqual(['hello'])
+		a.leave()
+		b.leave()
+	})
+
+	test('text in hand in the other view as this one takes over: it follows on what ended here', () => {
+		const { hand, pane, now } = twoPanes()
+		const [a, b] = [pane('a'), pane('b')]
+		hand.b = { text: 'other' }
+		b.stepped()
+		hand.a = { text: 'hel' }
+		a.stepped()
+		const first = now()!
+		b.focus()
+		expect([now()!.body, now()!.last]).toEqual([{ text: 'other' }, { seq: first.seq, givenUp: true }])
+		a.leave()
+		b.leave()
+	})
+
+	test('committed in a view that isn’t the one in use: nothing is sent, then or when it is used again', () => {
+		const { hand, pane, now } = twoPanes()
+		const [a, b] = [pane('a'), pane('b')]
+		hand.a = { text: 'hel' }
+		a.stepped()
+		const first = now()!
+		b.focus()
+		hand.a = null
+		a.drop({ text: 'hel' }, { seg: [7, 3] })
+		expect(now()).toBeNull()
+		a.focus()
+		expect(now()).toBeNull()
+		hand.a = { text: 'x' }
+		a.stepped()
+		expect(now()!.last).toEqual({ seq: first.seq, givenUp: true })
+		a.leave()
+		b.leave()
+	})
+
+	test('given up in a view that isn’t the one in use: nobody was sent it, and nothing is said of it', () => {
+		const { hand, pane, now } = twoPanes()
+		const [a, b] = [pane('a'), pane('b')]
+		hand.a = { text: 'hel' }
+		a.stepped()
+		const first = now()!
+		a.cancel()
+		hand.b = { text: 'other' }
+		b.stepped()
+		b.cancel()
+		a.stepped()
+		expect(now()!.last).toEqual({ seq: first.seq, givenUp: true })
+		a.leave()
+		b.leave()
+	})
+
+	test('long after the last ended, nothing is said of it; a malformed word of it is left out', () => {
+		const { sent, clock, source, publisher } = publishing()
+		source.body = { text: 'a' }
+		publisher.stepped()
+		publisher.cancel()
+		source.body = null
+		clock.advance(dropLingerMs)
+		source.body = { text: 'b' }
+		publisher.stepped()
+		expect(latest(sent).last).toBeUndefined()
+		for (const last of [7, { seq: 'x' }, { seq: NaN }]) expect(draftOf({ ...latest(sent), last })!.last).toBeUndefined()
+		expect(draftOf({ ...latest(sent), last: { seq: 1, mark: 'no' } })!.last).toEqual({ seq: 1 })
 	})
 })
