@@ -992,11 +992,47 @@ describe('what somebody else changes while it is in hand here', () => {
 		})
 	)
 
-	test.each([['left as it was', false], ['typed in', true]])('a frame’s name open, %s, as they rename it', async (_, typed) => {
-		const { target, canvas, changes, saved, get, done } = await shared([box('f', 100, { type: 'frame', name: 'Old name' })])
+	/** The field of a frame's name, opened. */
+	const naming = async ({ target, canvas }: Pick<Awaited<ReturnType<typeof shared>>, 'target' | 'canvas'>) => {
 		canvas.dispatchEvent(new (window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent('dblclick', { clientX: 100, clientY: 130, bubbles: true }))
 		await settle()
-		const field = target.querySelector<HTMLInputElement>('input.oxidian-drawing-rename')!
+		return target.querySelector<HTMLInputElement>('input.oxidian-drawing-rename')!
+	}
+
+	test.each([
+		['left as it was', '', false, ['b']],
+		['typed in before', 'My name', true, ['f', 'b']],
+		['typed in after', 'My name', false, ['f', 'b']],
+		['emptied', ' ', true, ['b']]
+	])('a frame’s name open, %s, as they delete the frame', async (_, name, before, left) => {
+		const editor = await shared([box('f', 100, { type: 'frame', name: 'Old name' }), box('b', 500)])
+		const { target, deletes, changes, saved, ids, get, undo, done } = editor
+		const field = await naming(editor)
+		if (name && before) typeIn(field, name)
+		await deletes('f')
+		// (And once more, with the frame only here.)
+		await changes('b', { fill: 'red' })
+		if (name && !before) typeIn(field, name)
+		pressKey(field, 'Enter')
+		await settle()
+		expect(target.querySelector('input.oxidian-drawing-rename')).toBeNull()
+		expect(ids()).toEqual(left)
+		expect(get('f')?.name).toBe(left.length > 1 ? 'My name' : undefined)
+		expect(saved).toHaveLength(left.length - 1)
+		// (The keys are the editor's again. Undone, the name was never typed, so the frame is gone.)
+		await editor.next()
+		expect(ids()).toEqual([...left, 'next'])
+		await undo()
+		expect(ids()).toEqual(left)
+		await undo()
+		expect(ids()).toEqual(['b'])
+		done()
+	})
+
+	test.each([['left as it was', false], ['typed in', true]])('a frame’s name open, %s, as they rename it', async (_, typed) => {
+		const editor = await shared([box('f', 100, { type: 'frame', name: 'Old name' })])
+		const { changes, saved, get, done } = editor
+		const field = await naming(editor)
 		expect(field.value).toBe('Old name')
 		if (typed) typeIn(field, 'My name')
 		await changes('f', { name: 'Their name' })

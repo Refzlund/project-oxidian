@@ -311,7 +311,7 @@ export interface HeldForRemote {
  *   `relocateHeld`, for a change made by someone else rather than a host moving things.
  * @param saved - the elements as the editor last saved them
  * @param incoming - the elements as they arrived
- * @param holding - what's in hand: the ids the gesture is changing (`pinned`), and the text being typed in
+ * @param holding - what's in hand: the ids the gesture is changing (`pinned`), and the shape whose text or name is being typed in
  * @returns what's shown and the two undo steps, changed; the same `held` when no element differs, nor their order. `passed`: those the gesture holds that
  *   changed elsewhere, for `letGo` as it ends
  * @remarks Changes `history` in place.

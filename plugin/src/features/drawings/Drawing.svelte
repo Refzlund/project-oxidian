@@ -635,16 +635,16 @@
 	/**
 	 * This note changed elsewhere (bound live: many times a second while someone else draws). The change is
 	 * played onto everything held (`remote-rebase.ts`): a gesture in progress carries on and is saved on top of
-	 * it when it ends, what it changes staying as this person has it; a text being typed in stays open (and its
-	 * shape, should the other side delete it); undo keeps its steps, taking back only this person's changes.
+	 * it when it ends, what it changes staying as this person has it; a text or a frame's name being typed in stays
+	 * open (and its shape, should the other side delete it); undo keeps its steps, taking back only this person's changes.
 	 * The selection keeps what's still there.
 	 */
 	function takeElsewhere(next: ParsedDrawing) {
 		// (Nothing in hand: what arrived is shown as it is, its own order and all.)
-		const idle = !gesture && !editing && elements === lastSaved.elements
+		const idle = !gesture && !editing && !renaming && elements === lastSaved.elements
 		const before = gesture && 'before' in gesture ? gesture.before : null
 		const pinned = heldByGesture()
-		const held = takeRemote({ elements, gestureBefore: before, editBefore: textStep.before }, history, lastSaved.elements, next.elements, { pinned, editing })
+		const held = takeRemote({ elements, gestureBefore: before, editBefore: textStep.before }, history, lastSaved.elements, next.elements, { pinned, editing: editing ?? renaming })
 		if (gesture && 'before' in gesture && held.gestureBefore) {
 			gesture.before = held.gestureBefore
 			if (held.passed?.length) gesture.passed = new Set([...(gesture.passed ?? []), ...held.passed])
@@ -4014,7 +4014,24 @@
 	function finishRename() {
 		const id = renaming
 		renaming = null
-		if (!id || renameText === openedName) return
+		const el = elements.find((x) => x.id === id)
+		if (!id || !el) return
+		// (Deleted elsewhere while its name was open: it is gone here too, unless it has another name now. Undoing that, it is gone.)
+		const before = lastSaved.elements.some((x) => x.id === id) ? elements : elements.filter((x) => x.id !== id)
+		const name = renameText === openedName ? '' : frameNameTyped()
+		if (!name || name === el.name || readOnly) {
+			if (before === elements) return
+			elements = before
+			selected = new Set([...selected].filter((x) => x !== id))
+			return
+		}
+		const old = typeof el.name === 'string' ? el.name.trim() : ''
+		commit(update(elements, new Set([id]), (x) => ({ ...x, name })), before)
+		if (old && old.toLowerCase() !== name.toLowerCase()) session.host.frameRenamed?.(old, name)
+	}
+
+	/** The name typed for a frame, without what a name can't have (said when there was some). */
+	function frameNameTyped(): string {
 		const typed = renameText.trim()
 		const name = typed.replace(new RegExp(unsafeFrameName.source, 'g'), '').trim()
 		if (name !== typed) {
@@ -4024,11 +4041,7 @@
 					: 'Oxidian: frame names can’t have | # ^ [ or ] (they’d break links to the frame), so the name wasn’t changed.'
 			)
 		}
-		const el = elements.find((x) => x.id === id)
-		if (!el || !name || name === el.name) return
-		const before = typeof el.name === 'string' ? el.name.trim() : ''
-		commit(update(elements, new Set([id]), (x) => ({ ...x, name })))
-		if (before && before.toLowerCase() !== name.toLowerCase()) session.host.frameRenamed?.(before, name)
+		return name
 	}
 
 	function snapRect(box: Rect, handle: Handle): Rect {
