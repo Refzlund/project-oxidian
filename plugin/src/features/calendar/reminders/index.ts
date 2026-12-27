@@ -26,14 +26,14 @@
 	  stays quiet only while a phone reported, within 24 hours, that its reminders
 	  are on and planned past this one (`phoneWillRing`). One that a calendar's rule
 	  gives needs more: the phone rings only the rules of the calendar it shows, so
-	  it must have named that view since the note and the view's base last changed,
-	  and the server must have both as they are here (`#phoneHasRule`). No sync,
-	  offline, no answer, or a phone app that names none: it rings. A snoozed
-	  reminder always rings here.
+	  it must have named that view since the server got the last change to the note
+	  and the view's base, and the server must have both as they are here
+	  (`#phoneHasRule`). No sync, offline, no answer, or a phone app that names
+	  none: it rings. A snoozed reminder always rings here.
 */
 
 import { getLanguage, TFile, type App, type TAbstractFile } from 'obsidian'
-import { fromInstant, planReminders, propertyNames, readEventIn, type CalEvent, type PropertyNames } from '@oxidian/calendar'
+import { CALENDARS_NOTE, fromInstant, planReminders, propertyNames, readEventIn, type CalEvent, type PropertyNames } from '@oxidian/calendar'
 import type OxidianPlugin from '../../../main'
 import { reminds } from '../editor/calendars-note'
 import { uses12Hour } from '../editor/clock'
@@ -345,23 +345,30 @@ export class Reminders {
 	}
 
 	/**
-	 * Whether a phone that names one of `views` knows the note and those views' bases as they are here. It has them from the
-	 * server, so one that isn't synced or still waits is none it can remind of; and it tells what it has with each refresh, so
-	 * a report from before the last change may come from a phone without signal, which doesn't know of it. Any doubt is no.
+	 * Whether a phone that names one of `views` knows the note and those views' bases as they are here (and the Calendars note,
+	 * whose property names tell what starts an entry). It has them from the server, so one that isn't synced or still waits is
+	 * none it can remind of; and it tells what it has with each refresh, so a report from before the last change may come from a
+	 * phone without signal, which doesn't know of it. Any doubt is no.
+	 * → KEY: that change is when the server got it. The file's own time is when it was written, which may be long before: on a
+	 *   computer that was offline, or for a note that was only moved.
 	 */
 	async #phoneHasRule(ring: Ring, views: readonly RuleView[], phones: readonly PhoneReminderStatus[] | null, now: number): Promise<boolean> {
+		const engine = this.plugin.sync?.engine
+		if (!engine) return false
 		const paths = [ring.reminder.path, ...views.map((view) => view.base)]
-		const changed = Math.max(...paths.map((path) => this.plugin.app.vault.getFileByPath(path)?.stat.mtime ?? Number.POSITIVE_INFINITY))
-		const since = phones?.filter((phone) => phone.at >= changed) ?? null
-		if (ringsHere(ring, since, now)) return false
+		if (this.#app.vault.getFileByPath(CALENDARS_NOTE)) paths.push(CALENDARS_NOTE)
 		try {
 			// No hash of a note's very bytes: `not-exact` then says that the server has its text, which is what counts.
-			const asked = this.plugin.sync?.engine?.atServer(paths, () => ({ update: () => {}, digest: () => '' }))
-			const found = asked && (await within(ANSWER_MS, asked))
-			return !!found && paths.every((path) => {
+			const same = engine.atServer(paths, () => ({ update: () => {}, digest: () => '' }))
+			const answers = await within(ANSWER_MS, Promise.all([same, engine.api.filesAt(paths)]))
+			if (!answers) return false
+			const [found, { files }] = answers
+			const asHere = paths.every((path) => {
 				const at = found.get(path)
 				return at?.state === 'synced' || (at?.state === 'refused' && at.reason === 'not-exact')
 			})
+			const changed = Math.max(...paths.map((path) => files[path]?.changed ?? Number.POSITIVE_INFINITY))
+			return asHere && !ringsHere(ring, phones?.filter((phone) => phone.at > changed) ?? null, now)
 		} catch (error) {
 			// RECOVER: as when the phones can't be asked, this device rings.
 			console.warn('[Oxidian calendar] Could not ask the server whether it has a reminder\'s note; ringing here.', error)

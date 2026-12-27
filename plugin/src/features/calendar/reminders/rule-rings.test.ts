@@ -4,7 +4,7 @@
 */
 
 import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, setSystemTime, test } from 'bun:test'
-import { DEFAULT_SETTINGS, parseReminder, type Reminder } from '@oxidian/calendar'
+import { CALENDARS_NOTE, DEFAULT_SETTINGS, parseReminder, type Reminder } from '@oxidian/calendar'
 import { installDomGlobals } from '../../../testing/obsidian-dom'
 import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
 import { useTestDom } from '../../maths-editor/test-dom'
@@ -42,12 +42,14 @@ const bo = (by: RuleEntry['by'], reminder = parseReminder('1 day before at 09:00
 const hasAll = async (paths: readonly string[]) => new Map<string, AtServer>(paths.map((path) => [path, path.endsWith('.md') ? { state: 'refused', reason: 'not-exact' } : { state: 'synced', hash: '' }]))
 
 /** What Obsidian rings of `entries`, with these phones known to the server. */
-async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[] | null, { mode = 'phone-quiet', atServer = hasAll, changed = {} }: { mode?: string; atServer?: typeof hasAll; changed?: Record<string, number> } = {}, wait = 1): Promise<string[]> {
+async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[] | null, { mode = 'phone-quiet', atServer = hasAll, changed = {} }: { mode?: string; atServer?: typeof hasAll; changed?: Record<string, number | undefined> } = {}, wait = 1): Promise<string[]> {
+	/** When the server got the last change of each (`FilesAtAnswer`): yesterday, or as `changed` says, or not told. */
+	const filesAt = async (paths: string[]) => ({ files: Object.fromEntries(paths.map((path) => [path, { kind: 'note', hash: '', ...(path in changed ? { changed: changed[path] } : { changed: now - 86_400_000 }) }])), none: [], later: [] })
 	const app = {
 		loadLocalStorage: (key: string) => (key.endsWith('remind-on-this-device') ? mode : null),
 		saveLocalStorage: () => {},
 		workspace: { onLayoutReady: (fn: () => void) => fn() },
-		vault: { getMarkdownFiles: () => [], on: () => {}, getFileByPath: (path: string) => (path in changed && !changed[path] ? null : { stat: { mtime: changed[path] ?? now - 86_400_000 } }) },
+		vault: { getMarkdownFiles: () => [], on: () => {}, getFileByPath: (path: string) => (path === CALENDARS_NOTE && !(path in changed) ? null : { path }) },
 		metadataCache: { getFileCache: () => null, on: () => {} }
 	}
 	const status = phones?.map((phone) => ({ deviceId: 'p', name: 'Phone', on: true, plannedUntil: now + 14 * 86_400_000, at: now, ...phone }))
@@ -55,7 +57,7 @@ async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[]
 		app,
 		lanes: { onChange: () => () => {} },
 		settings: { data: { calendar: { remindOnThisDevice: 'always', clock: 'auto', snoozeMinutes: 5 } }, onChange: () => () => {} },
-		sync: { phoneReminderStatus: async () => (status ? { phones: status } : Promise.reject(new Error('offline'))), engine: { atServer } },
+		sync: { phoneReminderStatus: async () => (status ? { phones: status } : Promise.reject(new Error('offline'))), engine: { atServer, api: { filesAt } } },
 		register() {},
 		registerEvent() {},
 		registerInterval: (id: number) => window.clearInterval(id),
@@ -110,15 +112,17 @@ test("a note or a calendar the server hasn't as it is here is none the phone can
 	expect(await rung([bo(birthdays)], phones, { atServer: () => Promise.reject(new Error('gone')) })).toEqual(['Bo'])
 })
 
-test('a note or a calendar changed since the phone last said what it rings: Obsidian rings it', async () => {
+test("what the server got since the phone's report, however old the file says it is: Obsidian rings it", async () => {
 	const phones = [{ ruleViews: [birthdays], at: now - 60_000 }]
-	for (const path of ['People/Bo.md', birthdays.base]) {
+	// Written on a computer that was offline, or moved into the calendar's folder: the server's time of it alone counts.
+	for (const path of ['People/Bo.md', birthdays.base, CALENDARS_NOTE]) {
+		for (const [at, rings] of [[now - 59_999, ['Bo']], [now - 60_000, ['Bo']], [now - 60_001, []]] as const) {
+			shown.length = 0
+			expect([path, at, await rung([bo(birthdays)], phones, { changed: { [path]: at } })]).toEqual([path, at, [...rings]])
+		}
+		// A server that doesn't say.
 		shown.length = 0
-		expect([path, await rung([bo(birthdays)], phones, { changed: { [path]: now - 59_999 } })]).toEqual([path, ['Bo']])
-		shown.length = 0
-		expect([path, await rung([bo(birthdays)], phones, { changed: { [path]: now - 60_000 } })]).toEqual([path, []])
-		// Gone from here in the meantime.
-		expect([path, await rung([bo(birthdays)], phones, { changed: { [path]: 0 } })]).toEqual([path, ['Bo']])
+		expect([path, await rung([bo(birthdays)], phones, { changed: { [path]: undefined } })]).toEqual([path, ['Bo']])
 	}
 	// Another phone that has said so since is enough.
 	shown.length = 0
