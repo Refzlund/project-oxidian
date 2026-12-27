@@ -3,7 +3,7 @@ import { recordOf } from '@oxidian/notes'
 import { LiveText, type LiveTextView } from '@oxidian/sync-client'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
-import { newDrawingNote, readDrawingNote, writeDrawingNote } from './format'
+import { drawingBlock, newDrawingNote, readDrawingNote, writeDrawingNote } from './format'
 import { mergeDrawings } from './merge'
 import type { DrawingElement } from './model'
 
@@ -112,7 +112,11 @@ async function day(seed: number, people: number, older = 0): Promise<Day> {
 	const ids = ['a', 'b', 'c']
 	const places = new Map(ids.map((id) => [id, new Set([0])]))
 	const deleted = new Set<string>()
-	start.getText('content').insert(0, writeDrawingNote(newDrawingNote(), { version: 1, elements: ids.map((id) => shape(id, 0)) } as never))
+	const drawn = writeDrawingNote(newDrawingNote(), { version: 1, elements: ids.map((id) => shape(id, 0)) } as never)
+	// (Some days the note has a copy of the drawing further down, and some days another program wrote its line endings.)
+	const copy = seed % 5 === 0 ? drawingBlock(readDrawingNote(drawn).drawing) : ''
+	const note = copy ? `${drawn}\nBefore:\n\n${copy}\n` : drawn
+	start.getText('content').insert(0, seed % 4 === 0 ? note.replaceAll('\n', '\r\n') : note)
 	const first = Y.encodeStateAsUpdate(start)
 	const all = Array.from({ length: people }, (_, i) => new Person(first, 10 + ((i * 7 + seed) % 5) * 10 + i, i < older))
 	const sends = (from: Person) => {
@@ -169,7 +173,9 @@ async function day(seed: number, people: number, older = 0): Promise<Day> {
 	}
 	all[people - 1].changes((shapes) => [...shapes, shape('last', 1)])
 	await everythingArrives()
-	const lines = all[0].note.split('\n').flatMap((line) => recordOf(line) ?? [])
+	const [drawing, below = ''] = all[0].note.replaceAll('\r', '').split('\nBefore:\n')
+	if (below.trim() !== copy) wrong.push('the copy is another one')
+	const lines = drawing.split('\n').flatMap((line) => recordOf(line) ?? [])
 	return { wrong, doubled: lines.length - new Set(lines).size }
 }
 

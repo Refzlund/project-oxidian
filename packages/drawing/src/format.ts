@@ -268,8 +268,10 @@ export function readDrawingNote(text: string): { drawing: ParsedDrawing; block: 
  */
 export function writeDrawingNote(text: string, drawing: ParsedDrawing): string {
 	const block = findDrawingBlocks(text)[0];
-	const blockText = drawingBlock(drawing);
-	const section = textSection(drawing);
+	// (With the line endings the block has. Else every line changed: two people's first changes at once then left two whole blocks.)
+	const inItsLines = (written: string) => (block && text.slice(block.from, block.to).includes('\r\n') ? written.replace(/\r?\n/g, '\r\n') : written);
+	const blockText = inItsLines(drawingBlock(drawing));
+	const section = inItsLines(textSection(drawing));
 	textSectionPattern.lastIndex = 0;
 	const hasSection = textSectionPattern.test(text);
 	textSectionPattern.lastIndex = 0;

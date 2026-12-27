@@ -145,6 +145,16 @@ describe('drawing notes', () => {
 		expect(writeDrawingNote(next, drawing)).toBe(next)
 	})
 
+	test('a note with \\r\\n line breaks keeps them: only what changed is another line', () => {
+		const windows = (text: string) => text.replaceAll('\n', '\r\n')
+		for (const elements of [[], [box('a', 0, 0, 'One'), box('b', 0, 50)]]) {
+			const note = windows(`${newDrawingNote()}\nBelow\n`)
+			const written = writeDrawingNote(note, { version: 1, elements })
+			expect(written).toBe(windows(writeDrawingNote(`${newDrawingNote()}\nBelow\n`, { version: 1, elements })))
+			expect(readDrawingNote(written).drawing).toEqual({ version: 1, elements })
+		}
+	})
+
 	test('a note without a block or section gets both after its frontmatter', () => {
 		const next = writeDrawingNote('---\noxidian-drawing: true\n---\nHello\n', { version: 1, elements: [box('a', 0, 0, 'A')] })
 		expect(next.indexOf('```oxidian-drawing')).toBeLessThan(next.indexOf('<!-- oxidian-drawing-text -->'))
