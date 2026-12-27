@@ -19,8 +19,8 @@ import { textHash } from './text-hash';
 	(`joinPdfNotes` says how). The first goes to the others with no hold, once they have its PDF: while they don't know of it, their
 	first mark makes a second one, and what was drawn here goes from their screens before the note that has it comes.
 
-	→ KEY: joined only where that shows nobody more than the two apart would (`Sharing.mayStandIn`). Where it would, or it can't be told, both are
-	  kept, as two files of any other kind are.
+	→ KEY: joined only where everybody has both as they would have the two apart: the first just as before (`Sharing.staysWithAll`), the second by
+	  who may have it where it goes (`Sharing.mayStandIn`). Else, or where it can't be told, both are kept, as two files of any other kind are.
 	→ KEY: nor where a mark of the second would be kept out of sight, as the first has another version of it: which one is newer can't be told.
 	→ KEY: the server remembers which marks and comments were deleted from each annotations note: a device that comes back with an older
 	  copy, or sends a first save again because the answer got lost, must not bring them back. Nothing but their ids is kept.
@@ -75,7 +75,7 @@ export class PdfNotes {
 			const had = op.unanswered && op.path === place.path ? this.had(first.file_id, device) : undefined;
 			if (had) return { joins: { first, join: () => undefined, had }, atOnce };
 			const joined = joinPdfNotes(live.textOf(first.file_id), text, this.deleted(first.file_id));
-			if (!joined || joined.hides) return { atOnce };
+			if (!joined || joined.hides || !this.sharing.staysWithAll(first, factsOf(first.path, joined.text, true).facts)) return { atOnce };
 			const join = () => {
 				if (this.sharing.opensSoon(reader.person, first)) this.sharing.openNow(first);
 				live.join(first, joined, text);

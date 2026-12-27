@@ -42,7 +42,7 @@ const notesOf = (d: TestDevice) =>
 	Object.fromEntries([...d.fs.files.keys()].filter((path) => path.includes('.annotations')).map((path) => [path, [...idsIn(d.fs.text(path)!)].sort()]));
 
 /** What a device is answered to a new note it sends, without an engine in between. */
-async function sent(d: TestDevice, path: string, text: string, more: { unanswered?: boolean } = {}): Promise<CommitResult> {
+async function sent(d: TestDevice, path: string, text: string, more: { unanswered?: boolean; mayBe?: string[] } = {}): Promise<CommitResult> {
 	const [result] = await d.engine.api.commit([{ op: 'note', path, update: toBase64(freshDocument(text)), mtime: 1, ...more }]);
 	return result;
 }
@@ -359,6 +359,20 @@ describe('who may see what', () => {
 		expect('joined' in (await sent(basia, 'Own.pdf.annotations.md', noteWith(stroke('b1'))))).toBe(false);
 		await world.settle();
 		expect(notesOf(arthur)['Own.pdf.annotations.md']).toEqual(['a1']);
+	});
+
+	test('two notes that are joined are had by whom the first was, as they had it', async () => {
+		const people = world.server.core(world.vault)['sql'].all<{ person_id: string; name: string }>('SELECT person_id, name FROM people');
+		const rule = (name: string, level: 'read' | 'hidden') => ({ id: name, filter: 'file.name.contains("annotations")', who: people.filter((person) => person.name === name).map((person) => person.person_id), level });
+		await arthur.engine.api.setRules([rule('Basia', 'read'), rule('Carl', 'hidden')]);
+		await withNote('a1');
+		expect(notesOf(carl)).toEqual({});
+		// (`mayBe`: his device knows that it is no file of his from elsewhere.)
+		expect(await sent(arthur, note, `${noteWith(stroke('a2'))}\nMy words.\n`, { mayBe: [] })).toMatchObject({ joined: true });
+		await world.settle();
+		for (const d of [arthur, basia]) expect(notesOf(d)).toEqual({ [note]: ['a1', 'a2'] });
+		expect((await basia.engine.api.snapshot()).files.find(({ path }) => path === note)!.level).toBe('read');
+		expect(notesOf(carl)).toEqual({});
 	});
 
 	test('who may only read the note joins nothing to it', async () => {
