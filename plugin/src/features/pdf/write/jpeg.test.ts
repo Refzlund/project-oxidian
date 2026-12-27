@@ -17,16 +17,19 @@ describe('a JPEG with its picture alone', () => {
 	test('one with nothing to leave out, and bytes that don’t parse as one, are the same bytes', () => {
 		const plain = withSegments(quarters, icc, adobe)
 		expect(pictureOnly(plain)).toBe(plain)
+		expect(pictureOnly(new Uint8Array([...plain, 1, 2, 3]))).toEqual(plain)
 		const whole = withSegments(quarters, ...said)
 		const wrong = [
 			new Uint8Array(),
 			new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
 			// (Cut short in a segment, in its picture, and before its end.)
 			whole.slice(0, 40),
+			whole.slice(0, 5),
 			whole.slice(0, -20),
 			whole.slice(0, -2),
-			// (A segment of no length, and one that isn't followed by another.)
+			// (Segments of no length, and one that isn't followed by another.)
 			withSegments(quarters, said[0], [0xff, 0xe3, 0, 0]),
+			withSegments(quarters, said[0], [0xff, 0xda, 0, 0]),
 			withSegments(quarters, said[0], [0x12, 0x34])
 		]
 		for (const bytes of wrong) expect(pictureOnly(bytes)).toBe(bytes)
@@ -34,7 +37,7 @@ describe('a JPEG with its picture alone', () => {
 
 	test('segments between scans, more than one 0xff before a marker, and what follows the picture', () => {
 		const scan = [...segment(0xda, [1, 1, 0, 0, 63, 0]), 1, 2, 0xff, 0, 0xe1, 0xff, 0xd0, 3]
-		const [tables, end] = [segment(0xc4, [0, 1, 2]), [0xff, 0xd9]]
+		const [tables, end] = [[0xff, 0x01, ...segment(0xc4, [0, 1, 2])], [0xff, 0xd9]]
 		const second = [...withSegments(quarters, ...said)]
 		const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xff, ...said[3], ...scan, ...said[0], ...tables, ...scan, ...end, ...second])
 		expect([...pictureOnly(bytes)]).toEqual([0xff, 0xd8, ...scan, ...tables, ...scan, ...end])

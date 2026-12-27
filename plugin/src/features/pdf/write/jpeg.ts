@@ -39,8 +39,8 @@ function segmentsOf(bytes: Uint8Array): Segment[] | null {
 		if (marker === 0xd9) return [...segments, { marker, from, to: at }]
 		if (!standsAlone(marker)) {
 			const length = (bytes[at] << 8) | bytes[at + 1]
-			// (Not `length < 2` alone: past the file's end it's no number.)
-			if (!(length >= 2) || at + length > bytes.length) return null
+			// (Its own two bytes are in it. One that goes past the file's end finds no end of the picture there.)
+			if (length < 2) return null
 			at += length
 		}
 		// A scan's data goes on until a marker: 0xff with something else than the 0 that makes it a plain byte.
