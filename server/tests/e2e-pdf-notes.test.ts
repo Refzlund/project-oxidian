@@ -249,6 +249,19 @@ describe('a PDF that moved or went', () => {
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['a1', 'b1', 'b2'] });
 	});
 
+	test('so long ago that the log has ten thousand lines since: its first note stays where it was made', async () => {
+		await arthur.fs.rename(pdf, 'Read/Paper.pdf');
+		arthur.engine.fileRenamed(pdf, 'Read/Paper.pdf');
+		await world.settle();
+		const sql = world.server.core(world.vault)['sql'];
+		sql.run("UPDATE sqlite_sequence SET seq = seq + 10000 WHERE name = 'log'");
+		arthur.fs.put('Other.md', 'words');
+		await world.settle();
+		expect(await sent(basia, note, madeFor(5, stroke('b1')))).toMatchObject({ ok: true });
+		await world.settle();
+		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ [note]: ['b1'] });
+	});
+
 	test('without its first note, whose place is taken: the second one goes in once, and for good', async () => {
 		await withNote('a1');
 		await offline(carl);

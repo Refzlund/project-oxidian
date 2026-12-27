@@ -33,6 +33,9 @@ import { textHash } from './text-hash';
 
 type NoteOp = Extract<CommitOp, { op: 'note' }>;
 
+/** How far back in the log a PDF's move is looked for. The log has no index by where a file was, so every line that far is read. */
+const LINES_BACK = 10_000;
+
 /** What the vault does for a note that arrives. */
 interface Live {
 	textOf(fileId: string): string;
@@ -100,12 +103,15 @@ export class PdfNotes {
 		if (pdfPath === null) return null;
 		const here = this.files.seenAt(reader, pdfPath);
 		if (here && (size === null || here.size === size)) return { path: plain, pdf: here };
+		if (size === null) return null;
 
 		const [moved] = this.sql.all<FileRow>(
-			"SELECT f.* FROM log l JOIN files f ON f.file_id = l.file_id WHERE l.action = 'rename' AND l.from_path = ? AND f.deleted = 0 ORDER BY l.seq DESC LIMIT 1",
-			pdfPath
+			`SELECT f.* FROM log l JOIN files f ON f.file_id = l.file_id WHERE l.action = 'rename' AND l.from_path = ? AND f.deleted = 0
+			 AND l.seq > (SELECT MAX(seq) FROM log) - ? ORDER BY l.seq DESC LIMIT 1`,
+			pdfPath,
+			LINES_BACK
 		);
-		if (!moved || size === null || moved.size !== size || this.files.seenAt(reader, moved.path)?.file_id !== moved.file_id) return here ? { path: plain, pdf: here } : null;
+		if (!moved || moved.size !== size || this.files.seenAt(reader, moved.path)?.file_id !== moved.file_id) return here ? { path: plain, pdf: here } : null;
 		return { path: moved.path + plain.slice(pdfPath.length), pdf: moved };
 	}
 
