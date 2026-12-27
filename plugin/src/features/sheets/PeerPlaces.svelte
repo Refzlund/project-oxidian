@@ -2,15 +2,30 @@
 	Other people's places on the tab shown, in one of the grid's panes (each pane draws them all and clips
 	what falls outside it, as it does the outlines): a frame in their colour round each range they selected,
 	a stronger one round their active cell, and their name on a tag at its top-right corner. Placed by
-	`GridView.peerMarks` (`presence.ts`). Draws only, and only decoration: the tabs' dots name who is where.
+	`GridView.peerMarks` (`presence.ts`). And what they are typing, over its cell inside their frame and slanted, as it is
+	not in the sheet yet (`GridView.typingMarks`). Draws only, and only decoration: the tabs' dots name who is where.
 -->
 <script lang="ts">
+	import type { TypingMark } from './grid-view.svelte'
 	import type { PeerMark } from './presence'
 	import { tagHeight } from './presence'
+	import { typedEnd } from './typing-previews'
 
-	let { marks }: { marks: readonly PeerMark[] } = $props()
+	let { marks, typing = [] }: { marks: readonly PeerMark[]; typing?: readonly TypingMark[] } = $props()
 </script>
 
+{#each typing as mark (mark.key)}
+	<!-- (Plain text, whatever is typed: a formula or Markdown is shown as its letters.) -->
+	<div
+		class="oxidian-sheet-peer-typing"
+		aria-hidden="true"
+		style:--oxidian-sheet-peer-color={mark.color}
+		style:left={`${mark.rect.x}px`}
+		style:top={`${mark.rect.y}px`}
+		style:width={`${mark.rect.width}px`}
+		style:height={`${mark.rect.height}px`}
+	><span>{typedEnd(mark)}</span></div>
+{/each}
 {#each marks as mark (mark.key)}
 	{#each mark.ranges as rect}
 		<div
@@ -72,6 +87,33 @@
 	/* Typing: the frame stays, a faint fill says the cell is being changed. */
 	.oxidian-sheet-peer-active.is-editing {
 		background: color-mix(in srgb, var(--oxidian-sheet-peer-color) 15%, transparent);
+	}
+
+	/*
+		Over the cell's own text (its background hides it), under their frame, which comes after it and has their colour:
+		the text has the theme's own, as a person may pick any (yellow on white can't be read). A text wider than the cell
+		shows its end, where they are typing: pushed to the right edge, it runs out at the left.
+	*/
+	.oxidian-sheet-peer-typing {
+		position: absolute;
+		z-index: 4;
+		display: flex;
+		align-items: flex-start;
+		justify-content: flex-end;
+		box-sizing: border-box;
+		padding: 3px 4px;
+		overflow: hidden;
+		background: var(--background-primary);
+		color: var(--text-normal);
+		font-style: italic;
+		white-space: pre;
+		pointer-events: none;
+	}
+
+	/* (Takes the room left over, so a text that fits begins at the left, as in the cell.) */
+	.oxidian-sheet-peer-typing > span {
+		flex: none;
+		margin-right: auto;
 	}
 
 	/* Its right edge on the cell's right edge (`left` is that edge), so it stays over the cell's column. */

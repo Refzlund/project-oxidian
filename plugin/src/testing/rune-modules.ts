@@ -42,6 +42,10 @@ export async function compileRunes(here: string, names: readonly string[]): Prom
 			// Obsidian's package has no code for bun to find: left bare, the import gets the test preload's stand-in
 			// (`obsidian-module.ts`), as the test file's own imports do.
 			if (specifier === 'obsidian') return `${lead}'obsidian'`
+			// Svelte's own `untrack`, `tick`… as a browser has them: bun's resolution takes the server's, whose `untrack` is
+			// a plain call that never stops the CLIENT runtime (`svelte/internal/client`, which the compiled code runs on)
+			// tracking, so an effect untracking its writes here re-ran itself until Svelte gave up.
+			if (specifier === 'svelte') return `${lead}${JSON.stringify(Bun.resolveSync(browserPath(specifier, here), here))}`
 			// The path exactly as bun resolves it: rewritten (`C:/…`, no extension) it is a SECOND instance of the
 			// module on Windows, so module state (RAND's source, the running job watches) set through one is
 			// unseen through the other.

@@ -9,6 +9,7 @@
 	import FormulaInput from './FormulaInput.svelte'
 	import type { GridInput } from './grid-input'
 	import { goToName, nameBoxText } from './commands'
+	import { typedEnd } from './typing-previews'
 
 	let { input }: { input: GridInput } = $props()
 
@@ -39,6 +40,11 @@
 		<span class="oxidian-sheet-fx" aria-hidden="true">fx</span>
 		<div class="oxidian-sheet-formula-field">
 			<FormulaInput {session} {input} place="bar" {label} />
+			{#if input.view.barTyping}
+				{@const typing = input.view.barTyping}
+				<!-- (Drawn over the bar, never put in it: an edit started here begins from the cell's own text.) -->
+				<div class="oxidian-sheet-formula-peer" aria-hidden="true" style:--oxidian-sheet-peer-color={typing.color}><span>{typedEnd(typing)}</span></div>
+			{/if}
 			{#if session.editing?.place === 'bar' && !session.editing.inField}
 				<Assist assist={input.assist} choose={(fn) => input.complete(fn)} chooseLink={(link) => input.completeLink(link)} chooseBrace={(entry) => input.completeBrace(entry)} chooseEntry={(entry) => input.chooseEntry(entry)} />
 			{/if}
@@ -47,3 +53,35 @@
 {:else}
 	<div class="oxidian-sheet-formula-gap" aria-hidden="true"></div>
 {/if}
+
+<style>
+	/* What someone else is typing in this cell; a click goes through to the bar beneath. */
+	.oxidian-sheet-formula-peer {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		display: flex;
+		align-items: flex-start;
+		justify-content: flex-end;
+		box-sizing: border-box;
+		padding: 6px 8px;
+		overflow: hidden;
+		border: 1px solid var(--oxidian-sheet-peer-color);
+		border-radius: var(--input-radius);
+		background: var(--background-primary);
+		color: var(--text-normal);
+		/* (As the bar's own text, `.oxidian-sheet-input-box` in styles.css.) */
+		font-family: var(--font-text);
+		font-size: var(--font-ui-small);
+		line-height: 1.4;
+		font-style: italic;
+		white-space: pre;
+		pointer-events: none;
+	}
+
+	/* (A text that fits begins at the left; a longer one shows its end: `PeerPlaces.svelte`.) */
+	.oxidian-sheet-formula-peer > span {
+		flex: none;
+		margin-right: auto;
+	}
+</style>

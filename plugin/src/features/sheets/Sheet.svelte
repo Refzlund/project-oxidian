@@ -28,17 +28,22 @@
 	let { session }: { session: SheetSession } = $props()
 
 	// (The session is the view's for the component's whole life.)
-	// Other people in the live note, and this person's place sent to them (`peers.svelte.ts`).
-	const presence = new SheetPresence(untrack(() => session))
+	// Other people in the live note and what they type, and this person's sent to them (`peers.svelte.ts`).
+	const presence = new SheetPresence(untrack(() => session), undefined, () => !!root?.ownerDocument.hasFocus())
 	onDestroy(() => presence.stop())
-	const view = new GridView(untrack(() => session), { peers: () => presence.peers })
+	const view = new GridView(untrack(() => session), { peers: () => presence.peers, typing: () => presence.typing })
 	const input = new GridInput(view, systemClipboard)
 	const uid = view.uid
 	let root: HTMLElement | undefined = $state()
 	let tabs: Tabs | undefined = $state()
 	let propertiesOpen = $state(false)
 
+	// This pane is the one in use: it, not another pane of the note, says where this person is.
+	const inUse = () => presence.focus()
+
 	onMount(() => {
+		root?.addEventListener('focusin', inUse)
+		root?.addEventListener('pointerdown', inUse)
 		// Keys count as the sheet's while the focus is in its grid or one of its formula fields.
 		session.hasFocus = () => {
 			const active = root?.ownerDocument.activeElement

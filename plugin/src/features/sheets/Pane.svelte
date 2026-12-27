@@ -183,7 +183,7 @@
 	{/each}
 
 	<!-- Other people in the live note: where they are on this tab (`peers.svelte.ts`). -->
-	<PeerPlaces marks={view.peerMarks} />
+	<PeerPlaces marks={view.peerMarks} typing={view.typingMarks} />
 
 	{#each filterButtons as button (button.col)}
 		<!-- (Reached from the cell menu by keyboard: "Filter column …".) -->

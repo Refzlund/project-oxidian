@@ -4,7 +4,9 @@ import { Awareness } from 'y-protocols/awareness'
 import { compileRunes, type CompiledRunes } from '../../testing/rune-modules'
 import { parseRange } from './address'
 import { spreadsheetWith } from './engine/workbook-fixture'
-import { PLACE_FIELD, type LiveLink } from '../../shared/live-view'
+import { DRAFT_FIELD, PLACE_FIELD, type LiveLink } from '../../shared/live-view'
+import { insertLines } from './structure'
+import { gridHash } from './typing-draft'
 import type { SheetPresence as Presence } from './peers.svelte'
 import type { SheetSession as Session } from './session.svelte'
 
@@ -31,7 +33,7 @@ afterAll(() => runes.remove())
 function liveSession(awareness: Awareness): Session {
 	const session = new SheetSession({ openLink() {}, notify() {} })
 	session.load(spreadsheetWith({ A1: '1' }, ['Other']), true)
-	session.live = { awareness, changed() {}, readOnly: false } satisfies LiveLink
+	session.live = { awareness, changed() {}, readOnly: false, mark: () => ({ s: [1, 1] }) } satisfies LiveLink
 	return session
 }
 
@@ -63,6 +65,24 @@ describe('presence in a live spreadsheet (SheetPresence)', () => {
 		svelte.flush()
 		expect(sent()).toBeNull()
 		expect(awareness.getLocalState()?.cursor).toBe('kept')
+		presence.stop()
+		awareness.destroy()
+	})
+
+	test('a text committed goes as it was typed, in the grid it was typed in, though a change arrives before that is told', () => {
+		const awareness = new Awareness(new Doc())
+		const session = liveSession(awareness)
+		const presence = new SheetPresence(session)
+		svelte.flush()
+		session.select(parseRange('C4')!.start)
+		session.startEdit({ text: 'mine' })
+		svelte.flush()
+		const typedIn = gridHash(session.spreadsheet, 's1')
+		session.commitEdit(null)
+		// (A row inserted above by someone else, taken in before anything reacted to the commit.)
+		session.load(structuredClone(insertLines(session.spreadsheet, 's1', 'row', 0, 1)), false)
+		svelte.flush()
+		expect(awareness.getLocalState()?.[DRAFT_FIELD]).toMatchObject({ state: 'dropped', body: { row: 3, col: 2, text: 'mine', on: typedIn } })
 		presence.stop()
 		awareness.destroy()
 	})
