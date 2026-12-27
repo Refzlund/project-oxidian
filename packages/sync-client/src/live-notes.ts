@@ -16,6 +16,8 @@ export const REMOTE = Symbol('remote');
  * server never got.
  */
 export const EDITED_NOTES = 'edited-notes';
+/** Store key: the highest edit count this device can have told the server (`NoteDocs.told`). */
+export const TOLD_MARK = 'edit-mark-told';
 /** Why an open note is let go of that is neither deleted nor hidden: another program may have put another file over it (`SyncEngine.mayTakeIn`). */
 export const PUT_OVER = 'put-over';
 /** The notes of `NoteDocs.turned`, in the store. */
@@ -181,7 +183,11 @@ export class NoteDocs {
 	private readonly onlyHere = new Set<string>();
 	/** Of those, the ones the last session left, each with its count then, until a welcome says what the server has. */
 	private readonly unsure = new Map<string, number>();
-	/** The highest count this device can have told the server: what it remembered at the start, or sent since. */
+	/**
+	 * The highest count this device can have told the server, kept in the store by itself (`keepTold`).
+	 * → KEY: never taken from the count of edits made. With an older copy of the device put back, a few more edits offline than the server
+	 *   had counted since hid that it had counted more, and its count then took notes off the list that it never got.
+	 */
 	private told = 0;
 	/**
 	 * The last catch-up left notes unsent (no connection, or the server failed one). They wait for the next edit, pass or
@@ -258,7 +264,11 @@ export class NoteDocs {
 		for (const id of (await this.store.get<string[]>(TURNED_DOWN)) ?? []) this.turned.add(id);
 		for (const id of (await this.store.get<string[]>(ONLY_HERE)) ?? []) this.onlyHere.add(id);
 		for (const [id, n] of this.edited) if (!this.turned.has(id)) this.leftBefore.set(id, n);
-		this.told = this.made;
+		// (A store from before this was kept has none: then it's what was made up to now, and what is made from here on is told apart.)
+		const told = await this.store.get<number>(TOLD_MARK);
+		this.told = Math.max(this.told, told ?? this.made);
+		this.made = Math.max(this.made, this.told);
+		if (told === undefined) this.keepTold();
 		this.retrySoon();
 	}
 
@@ -299,7 +309,6 @@ export class NoteDocs {
 		//   folder put in its place) or wasn't written down. Its numbers then say nothing about the listed notes.
 		const behind = mark > this.told;
 		this.made = Math.max(this.made, mark);
-		this.told = Math.max(this.told, mark);
 		this.markSent = mark;
 		this.markOnSocket = false;
 		// Edits the server may not have (sent into a socket that closed, or never sent before the app quit) are
@@ -320,8 +329,30 @@ export class NoteDocs {
 		}
 		this.unsure.clear();
 		this.saveEdited();
+		this.tells(mark);
 		if (this.dirty.size) this.scheduleFlush();
 		this.scheduleMark();
+	}
+
+	/** The server is told this count, or said that it has it. */
+	private tells(count: number): void {
+		if (count <= this.told) return;
+		this.told = count;
+		this.keepTold();
+	}
+
+	/**
+	 * Keeps the count told, in its turn: once a mark, never once an edit.
+	 * → KEY: never while the store refuses the list of edited notes. Ahead of that list, the count would say of notes on the old one that the
+	 *   server's own count is about them.
+	 */
+	private keepTold(): void {
+		this.saving = this.saving
+			.then(async () => {
+				if (!this.owed.has(EDITED_NOTES)) await this.store.set(TOLD_MARK, this.told);
+			})
+			// RECOVER: with a lower count kept, the next start compares the listed notes once more, and nothing else.
+			.catch(() => undefined);
 	}
 
 	private saveEdited(): void {
@@ -1565,7 +1596,7 @@ export class NoteDocs {
 			}
 		}
 		if (left.size || !this.edited.size) return { left: [...left], error };
-		this.told = Math.max(this.told, made);
+		this.tells(made);
 		try {
 			await this.api.mark(made);
 		} catch (e) {
@@ -1674,7 +1705,7 @@ export class NoteDocs {
 			this.markAt = this.clock.now();
 			this.markWanted = false;
 			this.markAgain = false;
-			this.told = Math.max(this.told, n);
+			this.tells(n);
 			this.markingHttp = this.api
 				.mark(n)
 				.then(() => {
@@ -1698,7 +1729,7 @@ export class NoteDocs {
 		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
 			this.markOnSocket = true;
 			this.markSent = this.made;
-			this.told = Math.max(this.told, this.made);
+			this.tells(this.made);
 			this.markAt = this.clock.now();
 			this.markWanted = false;
 			this.markAgain = false;

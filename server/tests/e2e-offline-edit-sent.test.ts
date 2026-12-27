@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { LIMITS } from '@oxidian/protocol';
-import { EDITED_NOTES } from '../../packages/sync-client/src/live-notes';
+import { EDITED_NOTES, TOLD_MARK } from '../../packages/sync-client/src/live-notes';
 import { online, until, World, type TestDevice } from './harness';
 import { killedAtEveryStep, pairingOf, startFrom, stateOf, type DeviceState, type KillPoint, type Pairing, type Run } from './kill-at-every-step';
 
@@ -403,6 +403,75 @@ describe('what a start and a pass ask for', () => {
 		await run.engine.syncNow();
 		await run.engine.idle();
 		expect(await theirs(['Note.md', 'Other.md'])).toEqual({ 'Note.md': HERS['Note.md'], 'Other.md': 'two\n4\n' });
+	});
+
+	describe('an older copy of the device is put back, and she writes on offline, more than the server counted since', () => {
+		/** Her device goes on from `state` for a while, so that the server counts five more edits than that knows of. */
+		async function goesOnFrom(state: DeviceState): Promise<void> {
+			const run = startFrom(state, pairing);
+			runs.push(run);
+			await run.engine.start();
+			await until(() => run.engine.connected, 20_000);
+			for (let i = 0; i < 5; i++) {
+				run.fs.put('Other.md', `two\n${i}\n`);
+				run.engine.fileChanged('Other.md');
+				await run.engine.idle();
+			}
+			await Bun.sleep(300);
+			await run.engine.stop();
+		}
+
+		/** The copy with `edits` in it, and then eight more to her drawing, a start of Obsidian for each; and what her device is once it's connected. */
+		async function writesOnIn(copy: DeviceState, edits: Record<string, string>): Promise<Run> {
+			let state = await wrote(edits, true, copy);
+			for (let x = 41; x < 49; x++) state = await wrote({ 'Drawing.md': START['Drawing.md'].replace('"x":40', `"x":${x}`) }, true, state);
+			// The welcome comes before the first pass gets anywhere.
+			let open = () => {};
+			const welcome = new Promise<void>((resolve) => (open = resolve));
+			const request = (async (url: string, init?: RequestInit) => {
+				if (!/\/(ticket|session)$/.test(new URL(url).pathname)) await welcome;
+				return fetch(url, init);
+			}) as typeof fetch;
+			const run = startFrom(state, pairing, { ports: { fetch: request } });
+			runs.push(run);
+			await run.engine.start();
+			await until(() => run.engine.connected, 20_000);
+			await Bun.sleep(50);
+			open();
+			await run.engine.syncNow();
+			await run.engine.idle();
+			return run;
+		}
+		const moved = START['Drawing.md'].replace('"x":40', '"x":48');
+
+		for (const kept of [true, false])
+			test(`all of it goes up${kept ? '' : ', also from a copy of a version that did not keep what the server was told, when this one wrote it'}`, async () => {
+				const copy = structuredClone({ files: before.files, data: before.data }) as DeviceState;
+				expect(copy.data.has(TOLD_MARK)).toBe(true);
+				if (!kept) copy.data.delete(TOLD_MARK);
+				await goesOnFrom(before);
+				await writesOnIn(copy, { 'Note.md': HERS['Note.md'] });
+				expect(await theirs(['Note.md', 'Drawing.md'])).toEqual({ 'Note.md': HERS['Note.md'], 'Drawing.md': moved });
+			});
+
+		test('a note of hers that is Private: it goes up for her phone, and nobody else has it', async () => {
+			await online(basia);
+			const phone = await world.join(await basia.engine.api.invite('device'), 'Basia', "Basia's phone");
+			await online(phone);
+			const own = '---\nprivate: true\n---\nmine\n';
+			basia.fs.put('Diary.md', own);
+			basia.engine.fileChanged('Diary.md');
+			await world.settle();
+			expect(phone.fs.text('Diary.md')).toBe(own);
+			await leave();
+			const copy = structuredClone({ files: before.files, data: before.data }) as DeviceState;
+			await goesOnFrom(before);
+			await writesOnIn(copy, { 'Diary.md': `${own}hers\n` });
+			await phone.engine.syncNow();
+			expect(phone.fs.text('Diary.md')).toBe(`${own}hers\n`);
+			expect(await theirs(['Diary.md', 'Drawing.md'])).toEqual({ 'Diary.md': undefined, 'Drawing.md': moved });
+			expect([...arthur.fs.files.keys()].filter((path) => arthur.fs.text(path)?.includes('mine'))).toEqual([]);
+		});
 	});
 
 	test('written in again between the start and the welcome, and in a pane open since the start: all of it goes up', async () => {

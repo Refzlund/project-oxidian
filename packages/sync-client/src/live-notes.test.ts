@@ -4,7 +4,7 @@ import { joinTexts, textOf, Y } from '@oxidian/notes';
 import { decodeFrame, FRAME, fromBase64, LIMITS, SyncError, toBase64 } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Connection } from './connection';
-import { EDITED_NOTES, NoteDocs, REMOTE } from './live-notes';
+import { EDITED_NOTES, NoteDocs, REMOTE, TOLD_MARK } from './live-notes';
 import { MemoryStore } from './memory';
 /**
  * A note's documents with no network: `hasState` reads only what this device holds.
@@ -201,6 +201,117 @@ describe('the count `confirm` tells the server itself', () => {
 		runTimers();
 		await notes.idle();
 		expect(asked).toEqual([]);
+	});
+});
+
+describe('the count the server was told, kept by itself', () => {
+	/** A device's next start, on what `s` has in its store. */
+	async function startedOn(s: ReturnType<typeof overHttp>): Promise<ReturnType<typeof overHttp>> {
+		const next = overHttp();
+		for (const [key, value] of s.store.data) next.store.data.set(key, value);
+		await next.notes.load();
+		return next;
+	}
+	/** Has the store say what it's given to keep, and refuse a key while `full` has it. */
+	function watched(s: ReturnType<typeof overHttp>) {
+		const [writes, full] = [[] as string[], new Set<string>()];
+		const set = s.store.set.bind(s.store);
+		s.store.set = async (key, value) => {
+			writes.push(key);
+			if (full.has(key)) throw new Error('no room');
+			return set(key, value);
+		};
+		return { writes, full };
+	}
+
+	test("edits made offline aren't among it: a server that counted more than it says so, however many there are", async () => {
+		const s = overHttp();
+		await s.notes.load();
+		const doc = await s.notes.doc('n1');
+		textOf(doc).insert(0, 'a');
+		await s.notes.idle();
+		await s.notes.stop();
+		expect(await s.store.get<number>(TOLD_MARK)).toBe(1);
+		// Offline: two notes, the first of them within what the server has counted since, the second beyond.
+		const later = await startedOn(s);
+		textOf(await later.notes.doc('n2')).insert(0, 'hers');
+		for (let i = 0; i < 9; i++) textOf(await later.notes.doc('n3')).insert(0, 'x');
+		await later.notes.saved();
+
+		const online = await startedOn(later);
+		online.notes.welcomed(6);
+		await online.notes.flush();
+		expect([online.text('n2'), online.text('n3')]).toEqual(['hers', 'xxxxxxxxx']);
+	});
+
+	test("a store from before it was kept: what was made up to then counts as told, what is made offline from then on doesn't", async () => {
+		const s = overHttp();
+		await s.store.set('edit-mark', 3);
+		await s.notes.load();
+		textOf(await s.notes.doc('n1')).insert(0, 'hers');
+		await s.notes.saved();
+		const next = await startedOn(s);
+		next.notes.welcomed(4);
+		await next.notes.flush();
+		expect(next.text('n1')).toBe('hers');
+	});
+
+	test('a server that has fewer by now, put back from a copy of its own, makes it no lower', async () => {
+		const s = overHttp();
+		await s.store.set(TOLD_MARK, 7);
+		await s.notes.load();
+		s.notes.welcomed(3);
+		await s.notes.saved();
+		expect(await s.store.get<number>(TOLD_MARK)).toBe(7);
+	});
+
+	test("the count of edits made wasn't kept, this one was: what is made from here on is counted beyond it", async () => {
+		const s = overHttp();
+		await s.store.set('edit-mark', 2);
+		await s.store.set(TOLD_MARK, 7);
+		await s.notes.load();
+		textOf(await s.notes.doc('n1')).insert(0, 'hers');
+		await s.notes.saved();
+		const next = await startedOn(s);
+		next.notes.welcomed(7);
+		await next.notes.flush();
+		expect(next.text('n1')).toBe('hers');
+	});
+
+	test('it is kept once a mark, not once an edit; no room for it is nothing to tell of, and loses nothing', async () => {
+		const s = overHttp();
+		await s.notes.load();
+		const { writes, full } = watched(s);
+		const said: unknown[] = [];
+		s.notes.unkept = (fileId) => said.push(fileId);
+		const doc = await s.notes.doc('n1');
+		for (let i = 0; i < 20; i++) textOf(doc).insert(0, 'x');
+		await s.notes.saved();
+		expect(writes).not.toContain(TOLD_MARK);
+		full.add(TOLD_MARK);
+		await s.notes.idle();
+		await s.notes.stop();
+		expect(s.marks).toEqual([20]);
+		expect(writes.filter((key) => key === TOLD_MARK)).toHaveLength(1);
+		expect(said).toEqual([]);
+
+		// The next start remembers less than it told: what is on its list then is compared once more.
+		const next = await startedOn(s);
+		textOf(await next.notes.doc('n1')).insert(0, 'y');
+		next.notes.welcomed(20);
+		await next.notes.flush();
+		expect(next.text('n1')).toBe(`y${'x'.repeat(20)}`);
+	});
+
+	test('never ahead of a list of edited notes that the store refuses', async () => {
+		const s = overHttp();
+		await s.store.set(EDITED_NOTES, [['n1', 1], ['n2', 9]]);
+		await s.store.set(TOLD_MARK, 0);
+		await s.notes.load();
+		watched(s).full.add(EDITED_NOTES);
+		s.notes.welcomed(5);
+		await s.notes.saved().catch(() => {});
+		expect(await s.store.get<number>(TOLD_MARK)).toBe(0);
 	});
 });
 
