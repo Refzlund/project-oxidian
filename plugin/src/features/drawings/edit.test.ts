@@ -510,6 +510,11 @@ describe("the editor's pin filters, each in one tested place (Drawing.svelte cal
 		expect(others).toEqual([{ x: 300, y: 0, w: 100, h: 50 }])
 	})
 
+	test('a move doesn’t line up with a line that comes along with what moves', () => {
+		const lines = [arrow('from', 'a', 'b'), arrow('to', 'b', 'a'), arrow('other', 'b')]
+		expect(moveSnapping([rect('a'), rect('b', 300), ...lines], new Set(['a'])).others).toEqual([{ x: 300, y: 0, w: 100, h: 50 }, { x: 0, y: 0, w: 1, h: 1 }])
+	})
+
 	test('the eraser never takes a pin, even one under it', () => {
 		const els: DrawingElement[] = [rect('a'), pin('p'), rect('b')]
 		const offered: string[] = []

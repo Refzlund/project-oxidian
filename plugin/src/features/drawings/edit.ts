@@ -65,12 +65,14 @@ export const copiedElements = (elements: readonly DrawingElement[], ids: Readonl
 
 /**
  * @description What a move snaps with: the boxes of the shapes moving, and those of the shapes standing still
- *   to line up with. Pins are neither (a pin carried in a frame, or one standing still, is no edge).
+ *   to line up with. Pins are neither (a pin carried in a frame, or one standing still, is no edge). Nor is a line on
+ *   something that moves: it comes along, and a shape brought back to where it was would be drawn to its own arrow's end beside it.
  * @param ids - what's moving (`movingIds`)
  */
 export function moveSnapping(before: readonly DrawingElement[], ids: ReadonlySet<string>): { moving: DrawingElement[]; others: Rect[] } {
 	const shapes = canvasElements(before)
-	return { moving: shapes.filter((el) => ids.has(el.id)), others: shapes.filter((el) => !ids.has(el.id)).map(boundsOf) }
+	const comesAlong = (el: DrawingElement) => isPath(el) && [el.start, el.end].some((on) => on && ids.has(on.id))
+	return { moving: shapes.filter((el) => ids.has(el.id)), others: shapes.filter((el) => !ids.has(el.id) && !comesAlong(el)).map(boundsOf) }
 }
 
 /**
