@@ -9,7 +9,8 @@ import org.json.JSONObject
 
 	→ KEY: what the phone doesn't say, Obsidian rings itself. So a view is named only when its rules are sure to ring here.
 	→ KEY: and what it has said, Obsidian goes by until it hears otherwise, up to a day. So the phone goes on ringing a
-	  view it named until a report without that view is accepted (`Told`, `planRings`).
+	  view it named until a report without that view is accepted (`Told`, `planRings`). One whose answer never came
+	  (`sendingReport`) may have been taken as well.
 	→ An older server drops `ruleViews` and takes the rest; Obsidian then rings every rule's reminder, as before.
 */
 
@@ -58,9 +59,22 @@ class Told(private val views: Set<RuleView>, private val left: Set<RuleView>, pr
     companion object {
         /** @description What the last accepted report told; nothing when there is none. */
         fun from(last: JSONObject?): Told =
-            Told(ruleViewsFrom(last?.optJSONArray("ruleViews")).toSet(), ruleViewsFrom(last?.optJSONArray("left")).toSet(), last?.long("at") ?: 0L)
+            Told(named(last).toSet(), ruleViewsFrom(last?.optJSONArray("left")).toSet(), last?.long("at") ?: 0L)
+
+        /** @description The views the server may know this phone to ring: the last accepted report's, and those of one sent since. */
+        fun named(last: JSONObject?): List<RuleView> = ruleViewsFrom(last?.optJSONArray("ruleViews")) + ruleViewsFrom(last?.optJSONArray(SENDING))
     }
 }
+
+/** Under this, the views of a report that is on its way, or whose answer never came. */
+private const val SENDING = "sending"
+
+/**
+ * @description The last accepted report as stored while the next is on its way.
+ * @param last - as stored; null for none
+ */
+fun sendingReport(last: JSONObject?, report: JSONObject): JSONObject =
+    JSONObject(last?.toString() ?: "{}").put(SENDING, ruleViewsJson((ruleViewsFrom(last?.optJSONArray(SENDING)) + ruleViewsFrom(report.optJSONArray("ruleViews"))).distinct()))
 
 /**
  * @description An accepted report as stored: with when, and the views the one before it named and it doesn't.
@@ -69,13 +83,13 @@ class Told(private val views: Set<RuleView>, private val left: Set<RuleView>, pr
 fun acceptedReport(last: JSONObject?, report: JSONObject, now: Long): JSONObject {
     val named = ruleViewsFrom(report.optJSONArray("ruleViews"))
     val before = Told.from(last)
-    val left = (ruleViewsFrom(last?.optJSONArray("ruleViews")) + ruleViewsFrom(last?.optJSONArray("left"))).distinct()
+    val left = (Told.named(last) + ruleViewsFrom(last?.optJSONArray("left"))).distinct()
     return JSONObject(report.toString()).put("at", now).put("left", ruleViewsJson(left.filter { it !in named && before.quietFor(it, now) }))
 }
 
 /**
- * @description Whether a report says what the last one did.
+ * @description Whether a report says what the last one did, and no other was sent since whose answer never came.
  * @param last - the last one, as stored; null for none
  */
 fun sameReport(last: JSONObject?, report: JSONObject): Boolean =
-    last != null && sameSpec(JSONObject(SAID.associateWith { last.opt(it) }), JSONObject(SAID.associateWith { report.opt(it) }))
+    last != null && !last.has(SENDING) && sameSpec(JSONObject(SAID.associateWith { last.opt(it) }), JSONObject(SAID.associateWith { report.opt(it) }))

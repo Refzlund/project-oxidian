@@ -58,6 +58,24 @@ class ReminderReportTest {
     }
 
     @Test
+    fun aReportWhoseAnswerNeverCameMayHaveBeenTaken() {
+        val nameDays = birthdays.copy(view = "Name days")
+        val first = acceptedReport(null, reminderReport(true, 100, listOf(birthdays)), 1_000_000)
+        val sent = JSONObject(sendingReport(first, reminderReport(true, 100, listOf(nameDays))).toString())
+        assertTrue(Told.from(sent).quietFor(birthdays, 90_000_000) && Told.from(sent).quietFor(nameDays, 90_000_000))
+        // What the server has isn't known, so also what was accepted last is said anew.
+        assertFalse(sameReport(sent, reminderReport(true, 100, listOf(birthdays))))
+        // The very first one, too.
+        assertTrue(Told.from(sendingReport(null, reminderReport(true, 100, listOf(birthdays)))).quietFor(birthdays, 5))
+
+        // The next that is accepted settles it.
+        val settled = acceptedReport(sendingReport(sent, reminderReport(true, 100, listOf(birthdays))), reminderReport(true, 100, listOf(birthdays)), 2_000_000)
+        assertTrue(sameReport(settled, reminderReport(true, 100, listOf(birthdays))))
+        assertTrue(Told.from(settled).quietFor(nameDays, 2_300_000))
+        assertFalse(Told.from(settled).quietFor(nameDays, 2_300_001))
+    }
+
+    @Test
     fun itIsSentAgainWhenAnythingItSaysChanged() {
         val report = reminderReport(true, 100, listOf(birthdays))
         assertTrue(sameReport(sent(report), report))

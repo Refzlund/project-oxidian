@@ -296,6 +296,14 @@ class CalendarViewsTest {
     }
 
     @Test
+    fun anOrdinaryCalendarsRulesAreCertain() {
+        // Nothing repeated for it and no Limit: the phone asks for a window of dates, which is none of the view's own filter.
+        val (plan, source) = birthdays("repeatAll" to "", filters = "file.inFolder(\"Calendar\")")
+        assertTrue(source.spec("UTC").getJSONObject("filter").toString().contains("today()"))
+        assertTrue(certain(plan, source, answered(source, bo)))
+    }
+
+    @Test
     fun aFilterThatGoesByTheDateIsNotCertain() {
         // Its notes are those of the last fetch: another day has others.
         for (filter in listOf("date(Start) == today()", "file.mtime > now () - \"7d\"", "formula.isDue", "note.Start.isEmpty() || TODAY() > date(Start)")) {

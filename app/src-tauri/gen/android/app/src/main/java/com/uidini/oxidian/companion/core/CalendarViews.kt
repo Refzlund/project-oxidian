@@ -293,7 +293,8 @@ object CalendarViews {
         if (listOf("filter", "props").any { !sameSpec(JSONObject().put(it, spec.opt(it)), JSONObject().put(it, wanted.opt(it))) }) return false
         if (((stored.opt(UNREAD_KEY) as? Number)?.toInt() ?: 0) > 0 || viewProps(source.subscription).cut.isNotEmpty()) return false
         if (source.subscription.limit?.let { notes.size > it } == true) return false
-        val filter = HashSet<String>().also { collectTexts(spec.opt("filter"), it) }
+        // The view's own, not the one registered: the phone's window of dates (`viewSpec`) has `today()` in it.
+        val filter = HashSet<String>().also { collectTexts(jsonValue(source.subscription.filter), it) }
         return filter.none(CHANGES_WITH_TIME::containsMatchIn) && compared.none { isFormulaId(it) || it in source.subscription.unsupported }
     }
 

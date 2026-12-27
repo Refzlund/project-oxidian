@@ -33,7 +33,8 @@ private data class Reminding(
      * When on its days it is. A note's own date and its date in a calendar view can differ in this alone, and a reminder's
      * key (`reminderKey`) then says it for all but the note's first.
      * → GOTCHA: two rings with one key share an alarm and a place in `RangLog`: the second would replace the first, or
-     *   count as the first one moved. It goes by the note, never by what else is planned, or a key would change with the hour.
+     *   count as the first one moved. It goes by what the calendar has of the note, never by which of it is still to come,
+     *   or a key would change with the hour.
      */
     val hours: String get() = "${event.startMinutes}|${event.zone}|${event.changes}"
 }
@@ -61,8 +62,9 @@ fun planRings(model: CalendarModel, rang: RangLog, now: Instant, zone: ZoneId, s
     val (due, coming) = rings.map { it.copy(code = codes.getValue(it.key)) }.partition { it.at < nowMs }
 
     // A rule's reminder is late only when it was this phone's to ring, and not Obsidian's alone.
-    val set = scheduled.map { it.key to it.at }.toSet()
-    val (late, past) = due.partition { ring -> ring.ruledBy.isEmpty() || (ring.key to ring.at) in set || ring.ruledBy.any { told.quietFor(it, ring.at) } }
+    // (By its key alone: in another time zone, the reminder that was set has another moment.)
+    val set = scheduled.map { it.key }.toSet()
+    val (late, past) = due.partition { ring -> ring.ruledBy.isEmpty() || ring.key in set || ring.ruledBy.any { told.quietFor(it, ring.at) } }
 
     val future = coming.take(ReminderPlanner.LIMIT)
     return PlannedRings(

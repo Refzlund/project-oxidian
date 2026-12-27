@@ -192,6 +192,16 @@ class PlannedRingsTest {
     }
 
     @Test
+    fun aReminderThatWasSetIsShownLateAlsoAfterAFlight() {
+        val rule = view(listOf(person("Bo", "1990-12-21")), listOf("1 day before at 09:00"))
+        val before = plan(emptyList(), rule, at = moment("2026-12-20T08:30")).future
+        val east = ZoneId.of("Europe/Helsinki")
+        // 09:00 there was half an hour ago.
+        val there = planRings(CalendarModel.from(null, emptyList(), listOf(rule)), RangLog(JSONObject()), moment("2026-12-20T08:30"), east, before, Told.from(null))
+        assertEquals(listOf(moment("2026-12-20T08:00").toEpochMilli()), there.late.map { it.at })
+    }
+
+    @Test
     fun aViewObsidianIsQuietForRingsUntilItKnowsBetter() {
         val rule = view(listOf(person("Bo", "1990-12-23")), listOf("1 day before at 09:00")).copy(rulesCertain = true)
         val before = plan(emptyList(), rule, told = told(rule)).future
