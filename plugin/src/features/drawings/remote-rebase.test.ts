@@ -197,6 +197,18 @@ describe('letGo', () => {
 		expect(end({ arcSweep: 90 })).toEqual({ elements: [{ ...theirs, arcSweep: 90 }], before: [theirs] })
 	})
 
+	test('where it is and its shape are one side’s as a whole: how it is turned, its crop, a line’s bends and ends', () => {
+		const end = (was: DrawingElement, mine: object, theirs: object) => letGo({ elements: [{ ...was, ...mine } as DrawingElement], before: [was] }, new Set([was.id]), [{ ...was, stroke: 'red', ...theirs } as DrawingElement]).elements
+		expect(end(a, { x: 50 }, { angle: 30, y: 9 })).toEqual([{ ...a, x: 50, stroke: 'red' }])
+		expect(end({ ...a, angle: 10 }, { x: 50 }, { angle: 30 })).toEqual([{ ...a, angle: 10, x: 50, stroke: 'red' }])
+		expect(end({ ...a, crop: [0, 0, 1, 1] }, { x: 50 }, { crop: [0, 0, 0.5, 1] })).toEqual([{ ...a, crop: [0, 0, 1, 1], x: 50, stroke: 'red' }])
+		const line = { id: 'l', type: 'line', x: 0, y: 0, w: 90, h: 0, points: [[0, 0], [90, 0]], start: { id: 'a' }, end: { id: 'b' } } as unknown as DrawingElement
+		expect(end(line, { x: 50 }, { h: 30, points: [[0, 0], [40, 30], [90, 0]] })).toEqual([{ ...line, x: 50, stroke: 'red' } as DrawingElement])
+		const mine = { w: 70, points: [[0, 0], [70, 0]] }
+		expect(end(line, mine, { x: 40, start: { id: 'c' } })).toEqual([{ ...line, ...mine, stroke: 'red' } as DrawingElement])
+		expect(end(line, mine, { x: 40, end: { id: 'c' } })).toEqual([{ ...line, ...mine, stroke: 'red' } as DrawingElement])
+	})
+
 	test('a text’s size goes with its words, whoever has it in hand; a width set by hand stays', () => {
 		const words = { ...rect('t'), type: 'text', text: 'Words', fontSize: 20, autoSize: true } as BoxElement
 		const { autoSize: _, ...fixed } = words
