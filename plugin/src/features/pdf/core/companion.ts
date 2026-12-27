@@ -1,8 +1,8 @@
 import { foldThreads } from '@oxidian/comments/fold'
 import { readLines } from '@oxidian/comments/section'
+import { longestRising } from '@oxidian/content'
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
-import { longestRising } from '@oxidian/drawing/record-lines'
 import { escapeQuoted, noteJson } from './markdown-escape'
 import { isCommentMark, isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
 

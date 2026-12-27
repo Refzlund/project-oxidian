@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { newDrawingNote, otherVersions, readDrawingNote, writeDrawingNote, type ParsedDrawing } from './format';
 import type { DrawingElement } from './model';
-import { longestRising } from './record-lines';
 
 const line = (id: string, x: number, more = {}) => JSON.stringify({ id, type: 'rectangle', x, y: 0, w: 10, h: 10, ...more });
 const note = (...lines: string[]) => newDrawingNote().replace('{"version":1}', ['{"version":1}', ...lines].join('\n'));
@@ -52,9 +51,4 @@ describe('a shape with a line of each of those who changed it at the same moment
 		expect(writeDrawingNote(note(b), drawing, note(a, a3, b))).toBe(note(a, a3, b));
 		expect(writeDrawingNote(note(a, a3, b), drawing, '')).toBe(note(a, b));
 	});
-});
-
-test('the most numbers that rise', () => {
-	expect([...longestRising([5, 1, 2, 9, 3, 4])]).toEqual([4, 3, 2, 1]);
-	expect([...longestRising([])]).toEqual([]);
 });

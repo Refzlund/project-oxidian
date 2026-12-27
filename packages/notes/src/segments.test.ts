@@ -332,6 +332,18 @@ describe('a record with several lines, after people changed it at the same momen
 		}
 	});
 
+	test('two people who each change very many records leave the lines of all others alone, and lose none put in', () => {
+		// (Too many for the diff that finds the least: 501 of 1,600 each, all over the text.)
+		const records = Array.from({ length: 1600 }, (_, i) => `r${i}=0\n`);
+		const writes = [0, 1].map((who) => records.map((line, i) => (i % 3 === who && i < 1503 ? `r${i}=${who + 1}\n` : line)).join('') + `new${who}=0\n`);
+		const text = together(records.join(''), writes);
+		const lines = text.trimEnd().split('\n');
+		expect(new Set(lines).size).toBe(1602);
+		expect(lines).toHaveLength(1602);
+		expect(lines.filter((line) => line.endsWith('=1'))).toHaveLength(501);
+		expect(lines.filter((line) => line.endsWith('=2'))).toHaveLength(501);
+	});
+
 	test('ordinary text around records is written as it always was', () => {
 		// (Lines that look like a record's, but aren't among those written whole.)
 		const from = 'x=1 is so\nx=2\nsome text\n```\ny=1\ny=2\n```\n';

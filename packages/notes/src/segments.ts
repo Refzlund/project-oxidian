@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { matchLines, splitLines } from '@oxidian/content';
+import { matchAlike, matchLines, splitLines } from '@oxidian/content';
 import { frontmatterBlock } from '@oxidian/metadata';
 
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
@@ -174,7 +174,8 @@ export interface TextChange {
 /**
  * How many line edits (a changed line is two: out and in) the line diff may cost before a whole-text change
  * falls back to one replacement. The diff keeps an array of 2 × this numbers per edit, so this bounds it to
- * about 8 MB; a write that changes more than about 500 separate lines gets the single replacement.
+ * about 8 MB; a write that changes more than about 500 separate lines gets the single replacement. But for lines that are
+ * records (`lineChanges`).
  */
 const MAX_LINE_EDITS = 1000;
 
@@ -191,7 +192,7 @@ const MAX_LINE_EDITS = 1000;
  * @param recordOf - for text that has a line for each record: a record that loses one gets one (`writtenAnew`)
  */
 export function changesBetween(from: string, to: string, wholeLines: boolean | ((change: TextChange) => boolean) = false, recordOf?: RecordOf): TextChange[] {
-	const changes = lineChanges(from, to);
+	const changes = lineChanges(from, to, recordOf !== undefined);
 	if (!wholeLines) return changes;
 	const widened = changes.map((c) => (wholeLines === true || wholeLines(c) ? toWholeLines(from, c) : c));
 	if (!recordOf) return widened;
@@ -309,8 +310,13 @@ function toWholeLines(from: string, c: TextChange): TextChange {
 	return { at: start, remove: stop - start, insert: from.slice(start, c.at) + c.insert + from.slice(end, stop) };
 }
 
-/** `changesBetween` without widening: each change trimmed to the characters that differ. */
-function lineChanges(from: string, to: string): TextChange[] {
+/**
+ * `changesBetween` without widening: each change trimmed to the characters that differ.
+ * @param records - the text has a line for each record. However many of them change, a line that doesn't is left where it is
+ *   (`matchAlike`). Replaced as one stretch, every line in it was put in anew: by each of two people who changed many shapes at once,
+ *   so that each shape between had twice as many lines after every such moment.
+ */
+function lineChanges(from: string, to: string, records: boolean): TextChange[] {
 	const whole = changeBetween(from, to);
 	if (!whole) return [];
 
@@ -324,7 +330,7 @@ function lineChanges(from: string, to: string): TextChange[] {
 	const endTo = to.length - (from.length - endFrom);
 	const oldLines = splitLines(from.slice(start, endFrom));
 	const newLines = splitLines(to.slice(start, endTo));
-	const matched = matchLines(oldLines, newLines, MAX_LINE_EDITS);
+	const matched = matchLines(oldLines, newLines, MAX_LINE_EDITS) ?? (records ? matchAlike(oldLines, newLines) : null);
 	if (!matched) return [whole];
 
 	const changes: TextChange[] = [];

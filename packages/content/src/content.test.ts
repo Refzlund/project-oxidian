@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { checkStructured, chunkStream, contentHash, createChunker, merge3, rebaseLines, rebaseOver, rebaseWords, sha256 } from './index';
+import { checkStructured, chunkStream, contentHash, createChunker, longestRising, matchAlike, merge3, rebaseLines, rebaseOver, rebaseWords, sha256 } from './index';
 
 const small = { min: 64, avg: 256, max: 1024 };
 
@@ -285,4 +285,17 @@ test('structured checks', () => {
 	expect(checkStructured('a.json', '{"a":1}')).toBe(true);
 	expect(checkStructured('a.canvas', '{"a":')).toBe(false);
 	expect(checkStructured('a.txt', '{')).toBe(true);
+});
+
+test('the most numbers that rise', () => {
+	expect([...longestRising([5, 1, 2, 9, 3, 4])]).toEqual([4, 3, 2, 1]);
+	expect([...longestRising([])]).toEqual([]);
+});
+
+test('lines that are the same are matched however many differ, the most that stand in one order', () => {
+	expect([...matchAlike(['a', 'b', 'c', 'd'], ['d', 'a', 'x', 'c'])]).toEqual([1, -1, 3, -1]);
+	// (Two alike: the first with the first.)
+	expect([...matchAlike(['a', 'a', 'b'], ['b', 'a', 'a'])]).toEqual([1, 2, -1]);
+	expect([...matchAlike([], ['a'])]).toEqual([]);
+	expect([...matchAlike(['a'], [])]).toEqual([-1]);
 });

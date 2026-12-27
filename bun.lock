@@ -84,6 +84,7 @@
       "name": "@oxidian/drawing",
       "version": "0.2.14",
       "dependencies": {
+        "@oxidian/content": "workspace:*",
         "@oxidian/metadata": "workspace:*",
         "perfect-freehand": "^1.2.3",
       },
