@@ -1,5 +1,25 @@
 # @oxidian/plugin
 
+## 0.17.7
+
+### Patch Changes
+
+- b4f9a6a: A file that waits because it keeps clashing asks you, and stops asking when it's settled.
+  
+  - The notice has a button: "Keep both versions". Before, it only sent you to the settings. It comes once a day for one file.
+  - On a computer the status bar says in words that a file waits for you, also after the notice is clicked away.
+  - When the two versions become the same by themselves, the question goes. Before, it stood in the settings until you answered it or Obsidian started again.
+- a56929e: A program that asks whether anybody else sees a folder, or whether a file is synced, gets its first answer within a few seconds again, also while other programs wait for files that are still on their way. Their questions are asked again and again, and used up what Oxidian allows itself, so a new one could wait for minutes. When the first answer isn't the last, the next one can still take a minute while many ask.
+- af8ed34: What you and others type in an open note mostly stays there while another program keeps saving that note.
+  
+  - A program reads a note and saves it whole a moment later, so its text lacks what was typed in between. Oxidian puts that back. When it happened twice in a row, some seconds of everybody's typing could still go, without a word.
+  - Now it stays in nearly all of these cases. It can still go when a program takes more than a second between reading and saving, adds its text exactly where you type, or adds the very same line each time, if that happens twice in a row while nobody types.
+  - The price: when a program takes out what was typed a moment ago, you may see that come back a few times within some seconds. What the program wrote for it may then be there more than once. Then the program gets its way.
+  - A line that such a program adds could come in twice when it saved again within a moment. That is rarer now.
+- Updated dependencies [b4f9a6a]
+- Updated dependencies [af8ed34]
+  - @oxidian/sync-client@0.6.13
+
 ## 0.17.6
 
 ### Patch Changes
