@@ -140,6 +140,35 @@ describe('elements as items', () => {
 	})
 })
 
+describe('a picture that shows a part of its file', () => {
+	const image = (more: object) => ({ id: 'p', page: 2, map: 0, type: 'image', x: 10, y: 20, w: 30, h: 40, src: 'Scans/a.png', opacity: 0.5, angle: 30, ...more }) as unknown as PlacedElement
+	const whole = async () => new Uint8Array([1])
+	const never = async () => {
+		throw new Error('This isn’t asked for')
+	}
+
+	test('has that part’s bytes, and its box, turn and opacity as any', async () => {
+		const asked: unknown[] = []
+		const deps_ = { ...deps, imageBytes: never, croppedImage: async (...args: unknown[]) => (asked.push(args), new Uint8Array([2])) }
+		const { items } = await drawingItems(image({ crop: [0.25, 0, 0.5, 1] }), deps_)
+		expect(asked).toEqual([['Scans/a.png', [0.25, 0, 0.5, 1]]])
+		expect(items).toEqual([{ ...(await drawingItems(image({}), { ...deps, imageBytes: whole })).items[0], bytes: new Uint8Array([2]) } as ExportItem])
+		// (A placed snippet as well.)
+		expect((await drawingItems(image({ crop: [0, 0, 0.5, 1], snippet: 's' }), deps_)).items).toHaveLength(1)
+	})
+
+	test('is left out with a note when that part can’t be made', async () => {
+		const note = 'Page 2: a picture (a.png) is left out: its file isn\'t in the vault, or can\'t be read'
+		for (const croppedImage of [undefined, async () => undefined]) expect(await drawingItems(image({ crop: [0, 0, 0.5, 1] }), { ...deps, imageBytes: never, croppedImage })).toEqual({ items: [], notes: [note] })
+	})
+
+	test('a crop of the whole, or one that makes no sense, is the file as it is', async () => {
+		for (const crop of [[0, 0, 1, 1], [0, 0, 0, 1], [0, 0, -1, 1], [0, 0, Number.NaN, 1], [0, 0, 1], 'half', null]) {
+			expect((await drawingItems(image({ crop }), { ...deps, imageBytes: whole, croppedImage: never })).items).toMatchObject([{ bytes: new Uint8Array([1]) }])
+		}
+	})
+})
+
 describe('plain text', () => {
 	test('Markdown marks go, the words stay', () => {
 		expect(plainText('## Title\n> quoted *word* and `code`, ~~gone~~ ==marked== [site](https://x.y) [[A]] {{date}}')).toBe('Title\nquoted word and code, gone marked site A {{date}}')

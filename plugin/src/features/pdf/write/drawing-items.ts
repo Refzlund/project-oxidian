@@ -19,6 +19,7 @@ import type { BoxElement, DrawingElement, HeadType, PathElement, StrokeElement }
 import { leftOutNote } from '../core/left-out'
 import type { PageNumber, UserPoint, UserRect } from '../core/types'
 import { parseColor } from '../../../shared/colors'
+import { cropOf, isCropped } from '../../drawings/crop'
 import { isArc, sliceOf } from '../../drawings/ellipse-arc'
 import { dashArray } from '../../drawings/line-style'
 import { defaultTextSize } from '../../drawings/selection-look'
@@ -44,6 +45,11 @@ export interface DrawingItemDeps {
 	strokeShades?: (stroke: StrokeElement) => { outline: [number, number][][]; opacity: number }[] | null
 	/** A picture's file (`src`), as PNG or JPEG bytes; undefined when it can't be read. */
 	imageBytes?: (src: string) => Promise<Uint8Array | undefined>
+	/**
+	 * The part of a picture's file an image shows (`cropOf`), as PNG or JPEG bytes with nothing else of it; undefined when it
+	 * can't be made. An image that shows a part is never written from `imageBytes`.
+	 */
+	croppedImage?: (src: string, crop: [number, number, number, number]) => Promise<Uint8Array | undefined>
 	/** A text box's or shape label's text as shown, plain (variables worked out: `SaveContext.shownTexts`); `plainText` of it as typed by default. */
 	plainText?: (element: BoxElement) => string
 	/** A picture (PNG) of an element the copy can't draw itself (a chart, plot, icon, frame, PDF region, quote). */
@@ -316,9 +322,15 @@ function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps
 	return { items: [shape, label], notes: labelNote ? [...notes, labelNote] : notes, ...(labelNote ? { labelNote } : {}) }
 }
 
+/** An image's picture: its file, or the part of it that shows. */
+async function imageBytes(el: BoxElement, deps: DrawingItemDeps): Promise<Uint8Array | undefined> {
+	if (!el.src) return undefined
+	return isCropped(el) ? deps.croppedImage?.(el.src, cropOf(el)) : deps.imageBytes?.(el.src)
+}
+
 /** A picture: its file, or a picture the caller draws of an element the copy can't draw itself. */
 async function pictureItem(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, notes: string[]): Promise<ExportItem | undefined> {
-	const bytes = el.type === 'image' ? (el.src ? await deps.imageBytes?.(el.src) : undefined) : await deps.picture?.(el)
+	const bytes = el.type === 'image' ? await imageBytes(el, deps) : await deps.picture?.(el)
 	if (!bytes) {
 		const name = el.type === 'image' && el.src ? ` (${el.src.slice(el.src.lastIndexOf('/') + 1)})` : ''
 		notes.push(leftOutNote(`${describe(el)}${name}`, el.type === 'image' ? "its file isn't in the vault, or can't be read" : "the copy can't draw it"))

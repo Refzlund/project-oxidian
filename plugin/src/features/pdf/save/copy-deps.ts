@@ -1,5 +1,6 @@
 import type { BoxElement } from '@oxidian/drawing/model'
 import type { App } from 'obsidian'
+import { wholePicture } from '../../drawings/crop'
 import { imageFile } from '../../drawings/media'
 import { loadPdfLib, readLiberationSans } from '../render/pdfjs'
 import type { CopyDeps } from '../write/copy'
@@ -59,26 +60,62 @@ function domCanvas(width: number, height: number): { canvas: HTMLCanvasElement; 
 /** The redaction's renderer's canvases. */
 const makeCanvas = (width: number, height: number): CanvasAndContext => domCanvas(width, height)
 
-/** A canvas as PNG bytes. */
-async function pngOf(canvas: HTMLCanvasElement): Promise<Uint8Array> {
-	const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+/** A canvas as a picture file's bytes: a PNG, or a JPEG hardly different from it. */
+async function fileOf(canvas: HTMLCanvasElement, type: 'image/png' | 'image/jpeg' = 'image/png'): Promise<Uint8Array> {
+	const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.95))
 	if (!blob) throw new Error('A picture couldn’t be made')
 	return new Uint8Array(await blob.arrayBuffer())
 }
 
-/** Whether bytes are a PNG or JPEG, the two kinds a PDF takes as they are. */
-const embeddable = (bytes: Uint8Array) => (bytes[0] === 0x89 && bytes[1] === 0x50) || (bytes[0] === 0xff && bytes[1] === 0xd8)
+/** The type of bytes that are a PNG or JPEG, the two kinds a PDF takes as they are. */
+function embeddableType(bytes: Uint8Array): 'image/png' | 'image/jpeg' | undefined {
+	if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png'
+	if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg'
+	return undefined
+}
 
-/** A picture of another kind (WebP, GIF, SVG…) as PNG, through the browser's own decoder. */
-async function asPng(bytes: Uint8Array, type: string): Promise<Uint8Array | undefined> {
+/**
+ * The most pixels a canvas may have (as many as a page is drawn with, `render/page-layer.ts`), and the most along a side:
+ * a larger one can come out blank.
+ */
+const largestPicture = { pixels: 16_777_216, side: 16_384 }
+
+/** The pixels a crop shows along a side `size` long: those it shows more than half of, and one at least. */
+function pixelsShown(from: number, share: number, size: number): [first: number, end: number] {
+	const first = Math.min(Math.round(from * size), Math.ceil((from + share) * size) - 1)
+	return [first, Math.max(first + 1, Math.round((from + share) * size))]
+}
+
+/**
+ * A picture, or the part of it a crop shows, drawn anew through the browser's own decoder, seen as the view shows it (a photo
+ * turned as it says it is). As large as it is in its file, or as a canvas can hold. A part of a JPEG is a JPEG, anything else
+ * a PNG; where a crop goes past its picture, nothing is drawn.
+ */
+async function drawnPicture(bytes: Uint8Array, type: string, crop: readonly [number, number, number, number]): Promise<Uint8Array | undefined> {
 	const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type }))
 	try {
 		const image = new Image()
 		image.src = url
 		await image.decode()
-		const { canvas, context } = domCanvas(image.naturalWidth || 1, image.naturalHeight || 1)
-		context.drawImage(image, 0, 0)
-		return await pngOf(canvas)
+		const [wide, high] = [image.naturalWidth || 1, image.naturalHeight || 1]
+		const [left, right] = pixelsShown(crop[0], crop[2], wide)
+		const [top, bottom] = pixelsShown(crop[1], crop[3], high)
+		const [width, height] = [right - left, bottom - top]
+		const scale = Math.min(1, largestPicture.side / Math.max(width, height), Math.sqrt(largestPicture.pixels / (width * height)))
+		const { canvas, context } = domCanvas(Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale)))
+		const [across, down] = [canvas.width / width, canvas.height / height]
+
+		// What there is of the picture in it.
+		const [l, t, r, b] = [Math.max(0, left), Math.max(0, top), Math.min(wide, right), Math.min(high, bottom)]
+		const isFull = l === left && t === top && r === right && b === bottom
+		context.imageSmoothingQuality = 'high'
+		if (scale < 1 && type !== 'image/svg+xml' && r > l && b > t) {
+			// (Cut out before it's made smaller: a canvas mixes what is beside a part into its edges.)
+			const part = await createImageBitmap(image, l, t, r - l, b - t)
+			context.drawImage(part, (l - left) * across, (t - top) * down, part.width * across, part.height * down)
+			part.close()
+		} else context.drawImage(image, -left * across, -top * down, wide * across, high * down)
+		return await fileOf(canvas, type === 'image/jpeg' && isFull ? 'image/jpeg' : 'image/png')
 	} catch {
 		// A picture the browser can't decode is left out of the copy, which says so (`drawing-items.ts`).
 		return undefined
@@ -94,22 +131,18 @@ const imageTypes: Record<string, string> = { webp: 'image/webp', gif: 'image/gif
  * A placed picture's bytes, as a PDF takes them (PNG or JPEG). Its file is found as the view finds it, so a picture
  * shown on the page (a signature whose folder was moved since) is in the copy too.
  * @param pdfPath - the PDF it's placed in
+ * @param crop - the part of it that is shown (`cropOf`), and all that comes back; the whole when not given
  * @returns undefined when its file isn't in the vault or can't be decoded; the copy then says so
  */
-export async function pictureBytes(app: App, src: string, pdfPath: string): Promise<Uint8Array | undefined> {
+export async function pictureBytes(app: App, src: string, pdfPath: string, crop?: [number, number, number, number]): Promise<Uint8Array | undefined> {
 	const file = imageFile(app, src, pdfPath)
 	if (!file) return undefined
 	const bytes = new Uint8Array(await app.vault.readBinary(file))
-	if (embeddable(bytes)) return bytes
-	const type = imageTypes[file.extension.toLowerCase()]
-	return type ? asPng(bytes, type) : undefined
+	const embeddable = embeddableType(bytes)
+	if (embeddable && !crop) return bytes
+	const type = embeddable ?? imageTypes[file.extension.toLowerCase()]
+	return type ? drawnPicture(bytes, type, crop ?? wholePicture) : undefined
 }
-
-/**
- * The most pixels a picture of text may have (as many as a page is drawn with, `render/page-layer.ts`), and the most
- * along a side: a larger canvas can come out blank.
- */
-const largestPicture = { pixels: 16_777_216, side: 16_384 }
 
 /**
  * A picture of text in a colour, wrapped to a width, at twice its size (for print): the copy's fallback
@@ -140,7 +173,7 @@ async function textPicture(item: Parameters<NonNullable<CopyDeps['textPicture']>
 	const room = grows ? width : Math.min(width, Math.max(...widths))
 	const share = { left: 0, center: 0.5, right: 1 }[item.align ?? 'left']
 	lines.forEach((line, i) => ctx.fillText(line, (room - widths[i]) * share, i * lineHeight))
-	return pngOf(canvas)
+	return fileOf(canvas)
 }
 
 /**
@@ -174,6 +207,7 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 			strokeShades,
 			...(shown ? { plainText } : {}),
 			imageBytes: (src) => pictureBytes(ctx.app, src, ctx.pdfFile.path),
+			croppedImage: (src, crop) => pictureBytes(ctx.app, src, ctx.pdfFile.path, crop),
 			font,
 			textPicture,
 			renderPage: renderer?.renderPage,
