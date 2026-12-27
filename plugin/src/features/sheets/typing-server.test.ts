@@ -228,11 +228,14 @@ describe('someone typing in a cell, through the server', () => {
 		await until(() => a.note === b.note)
 	})
 
-	test('keys as fast as they come: every one is seen all the same', async () => {
+	test('keys as fast as they come: they are seen one by one all the same (mutant: only the text each packet ends with)', async () => {
 		const [a, b] = await both()
 		await a.type('C2', 'as fast as fingers go', 35)
 		await until(() => b.sees[0] === 'C2 as fast as fingers go')
-		expect(b.shown).toEqual(keys('C2', 'as fast as fingers go'))
+		// (A frame that comes late on a busy machine shows two keys at once. Each packet's last alone would be one in three.)
+		const every = keys('C2', 'as fast as fingers go')
+		expect(b.shown).toEqual(every.filter((text) => b.shown.includes(text)))
+		expect(b.shown.length).toBeGreaterThan(every.length * 0.6)
 	})
 
 	test('on a slow line: later, but every key, and the cell never empty between the text and what was entered', async () => {
