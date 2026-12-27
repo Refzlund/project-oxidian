@@ -25,7 +25,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint,
+    BeginPaint, ClientToScreen, CreateSolidBrush, DT_CALCRECT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, EndPaint,
     HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::UI::Accessibility::{MSAA_MENU_SIG, MSAAMENUINFO, NotifyWinEvent};
@@ -43,7 +43,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_SIZE, WM_VSCROLL, WNDCLASSEXW,
 };
 
-use super::{GdiMeasure, State, blit, colorref, with};
+use super::{GdiMeasure, State, blit, colorref, draw_text, with};
 use crate::folder_tree::{FolderTree, Key};
 use crate::join_choices::Mode;
 use crate::paint::{Canvas, Icon, Palette, Rect, Rgb};
@@ -113,6 +113,8 @@ thread_local! {
     pub(super) static MENU_AT: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     /** Keys a test presses in the next menu once it is open (after the window's own). */
     pub(super) static MENU_KEYS: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
+    /** Every node whose row was drawn to the end since the test began. */
+    pub(super) static DRAWN: std::cell::RefCell<std::collections::BTreeSet<usize>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
 }
 
 /** @description Registers the tree's window class (once per run; again is harmless). */
@@ -508,7 +510,7 @@ fn draw_item(item: &DRAWITEMSTRUCT) {
         let old = SelectObject(item.hDC, font as HGDIOBJ);
         SetBkMode(item.hDC, TRANSPARENT as i32);
         SetTextColor(item.hDC, colorref(ink));
-        DrawTextW(item.hDC, text.as_ptr(), text.len() as i32, &mut text_rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        draw_text(item.hDC, &text, &mut text_rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         SelectObject(item.hDC, old);
     }
 }
@@ -567,6 +569,8 @@ fn menu_shown(hwnd: HWND, popup: HWND) {
 
 /** One row as it is drawn. */
 struct Drawn {
+    #[cfg(test)]
+    node: usize,
     slot: usize,
     depth: usize,
     /** Has subfolders or files, and whether they are shown. */
@@ -602,6 +606,8 @@ fn paint(hwnd: HWND) {
             .map(|(slot, node)| {
                 let (name, facts) = screens::tree_row_words(tree.node(node));
                 Drawn {
+                    #[cfg(test)]
+                    node,
                     slot,
                     depth: tree.node(node).depth,
                     children: tree.node(node).has_children(node),
@@ -619,6 +625,8 @@ fn paint(hwnd: HWND) {
     });
     if let Some((rows, palette, scale, body, small)) = look {
         draw_rows(dc, client, &rows, &palette, scale, (body, small));
+        #[cfg(test)]
+        DRAWN.with(|drawn| drawn.borrow_mut().extend(rows.iter().map(|row| row.node)));
     }
     // SAFETY: the pair to BeginPaint above.
     unsafe { EndPaint(hwnd, &ps) };
@@ -682,19 +690,19 @@ fn draw_rows(dc: HDC, client: RECT, rows: &[Drawn], palette: &Palette, scale: f3
             let gap = (8.0 * scale).round() as i32;
             let mut measured = RECT { left: 0, top: 0, right: 0, bottom: 0 };
             SelectObject(dc, small as HGDIOBJ);
-            DrawTextW(dc, row.facts.as_ptr(), row.facts.len() as i32, &mut measured, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            draw_text(dc, &row.facts, &mut measured, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
             // The facts give way to the name when the row is too narrow for both.
             let facts_fit = parts.text.width() - measured.right - gap >= (60.0 * scale) as i32;
             let mut name_rect = RECT { left: parts.text.left, top: parts.text.top, right: parts.text.right, bottom: parts.text.bottom };
             if facts_fit {
                 let mut facts_rect = RECT { left: parts.text.right - measured.right, ..name_rect };
                 SetTextColor(dc, colorref(facts_ink));
-                DrawTextW(dc, row.facts.as_ptr(), row.facts.len() as i32, &mut facts_rect, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+                draw_text(dc, &row.facts, &mut facts_rect, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
                 name_rect.right -= measured.right + gap;
             }
             SelectObject(dc, body as HGDIOBJ);
             SetTextColor(dc, colorref(name_ink));
-            DrawTextW(dc, row.name.as_ptr(), row.name.len() as i32, &mut name_rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            draw_text(dc, &row.name, &mut name_rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         }
         SelectObject(dc, old);
     }

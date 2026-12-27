@@ -581,7 +581,7 @@ impl Measure for GdiMeasure<'_> {
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             let old = SelectObject(dc, handle as HGDIOBJ);
-            DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut rect, flags);
+            draw_text(dc, &text, &mut rect, flags);
             SelectObject(dc, old);
             DeleteDC(dc);
         }
@@ -1419,6 +1419,28 @@ unsafe fn blit(dc: HDC, canvas: &Canvas, x: i32, y: i32) {
     }
 }
 
+/**
+ * @description `DrawTextW` for our words: draws `text` in `rect`, or with DT_CALCRECT sets `rect` to its size. Every
+ *   text we draw ourselves goes through here (Windows draws the labels' and the edit boxes').
+ *
+ *   → GOTCHA: an empty text never reaches Windows, which may read the first letter before it looks at the length (Wine
+ *     does). An empty `Vec` has no memory behind it, so that read ends the program (an access violation, which no panic
+ *     hook sees). A note in the folder tree has such a text: the server knows no size to show for it.
+ *
+ * # Safety
+ * `dc` is a device context that may be drawn into, with the font to use selected.
+ */
+unsafe fn draw_text(dc: HDC, text: &[u16], rect: &mut RECT, flags: u32) {
+    if text.is_empty() {
+        if flags & DT_CALCRECT != 0 {
+            (rect.right, rect.bottom) = (rect.left, rect.top);
+        }
+        return;
+    }
+    // SAFETY: the text has at least one letter and is as long as said; without DT_MODIFYSTRING it is only read.
+    unsafe { DrawTextW(dc, text.as_ptr(), text.len() as i32, rect, flags) };
+}
+
 /** What the shapes are drawn with: the colours and scale, the animations' clock, and the moment's state. */
 struct Look<'a> {
     palette: &'a Palette,
@@ -1554,7 +1576,7 @@ fn draw_button(item: &DRAWITEMSTRUCT) {
         let old = SelectObject(item.hDC, font as HGDIOBJ);
         SetBkMode(item.hDC, TRANSPARENT as i32);
         SetTextColor(item.hDC, colorref(text));
-        DrawTextW(item.hDC, label.as_ptr(), label.len() as i32, &mut text_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        draw_text(item.hDC, &label, &mut text_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(item.hDC, old);
     }
 }
@@ -1601,7 +1623,7 @@ fn draw_check(draw: &NMCUSTOMDRAW) {
         let old = SelectObject(draw.hdc, font as HGDIOBJ);
         SetBkMode(draw.hdc, TRANSPARENT as i32);
         SetTextColor(draw.hdc, colorref(palette.text));
-        DrawTextW(draw.hdc, text.as_ptr(), text.len() as i32, &mut text_rect, DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+        draw_text(draw.hdc, &text, &mut text_rect, DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
         SelectObject(draw.hdc, old);
     }
 }
@@ -1656,7 +1678,7 @@ fn paint_list(hwnd: HWND) {
             let old = SelectObject(dc, font as HGDIOBJ);
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, colorref(palette.text));
-            DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut text_rect, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            draw_text(dc, &text, &mut text_rect, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
             SelectObject(dc, old);
         }
     }
@@ -2329,6 +2351,86 @@ mod tests {
         assert!(tree_control::MENU_KEYS.with(|keys| keys.borrow().is_empty()), "Shift+F10 opens it");
         assert_eq!(chosen(), [("F13".to_string(), Mode::Skip)], "Esc chose nothing");
         unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// A vault as people have them: folders in folders, long names, names in other alphabets, notes (which have no size
+    /// to show) between attachments, and notes of the top level after every folder. `per_folder` files in each folder.
+    fn grown_vault(folders: usize, per_folder: usize) -> FolderTree {
+        let names = ["Zażółć gęślą jaźń", "日本語のとても長いフォルダー名です", "Семейный архив", "👩‍👩‍👧‍👦 família", "العائلة", "e\u{301}te\u{301} with a name that is far too long for any row of this list to show", "2024"];
+        let mut paths: Vec<String> = Vec::new();
+        for index in 0..folders {
+            // Chains twelve deep: each folder in the one before it, every twelfth at the top level.
+            let own = format!("{index:03} {}", names[index % names.len()]);
+            let path = if index % 12 == 0 { own } else { format!("{}/{own}", paths[index - 1]) };
+            paths.push(path);
+        }
+        let file = |path: String, index: usize| crate::join_choices::VaultFile { path, size: if index.is_multiple_of(3) { 1_000 * index as u64 } else { 0 } };
+        let mut files: Vec<_> = paths.iter().flat_map(|path| (0..per_folder).map(move |index| (path, index))).map(|(path, index)| file(format!("{path}/{} {index}.md", names[index % names.len()]), index)).collect();
+        files.extend((0..12).map(|index| file(format!("{} at the top {index}.md", names[index % names.len()]), index)));
+        let folders: Vec<Folder> = paths.iter().map(|path| Folder { path: path.clone(), files: 3, bytes: 0, more: false }).collect();
+        let mut tree = FolderTree::with_files(&folders, &files);
+        for index in 0..tree.len() {
+            tree.set_open(index, true);
+        }
+        tree
+    }
+
+    /// This process's (GDI, USER) objects: Windows ends at about 10,000 of each.
+    fn drawing_objects() -> (u32, u32) {
+        use windows_sys::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources};
+        unsafe { (GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS)) }
+    }
+
+    /// The whole list can be scrolled through, wheel notch by wheel notch, with the mouse over it and a choice changed
+    /// on the way: every row is drawn, a note's without a size too, at 100% and at 150%.
+    #[test]
+    fn a_grown_vaults_list_is_scrolled_to_its_end_and_every_row_drawn() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SB_PAGEUP, WM_MOUSEWHEEL, WM_VSCROLL};
+        let _menus = MENUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        on_hidden_desktop();
+        for dpi in [96, 144] {
+            let (replies_tx, _replies_rx) = channel();
+            let hwnd = open(replies_tx, Inbox::default(), Arc::new(Progress::default()), Some((false, dpi)));
+            let form = FoldersForm { vault: "V".into(), tree: grown_vault(14, 4), quiet_days: 7 };
+            let rows = form.tree.len();
+            assert!((0..rows).any(|node| screens::tree_row_words(form.tree.node(node)).1.is_empty()), "premise: some rows have no size to show");
+            apply(Update::Show { ask: 1, screen: Screen::Folders(form) });
+            let mut tree = input(Field::Folders);
+            tree_control::DRAWN.with(|drawn| drawn.borrow_mut().clear());
+            let last = rows - screens::TREE_ROWS_MAX;
+            let mut chosen_on_the_way = false;
+            // Drawn by the message itself: on a desktop nobody sees, Windows needn't ask for it.
+            let draw = |tree: HWND| unsafe { SendMessageW(tree, WM_PAINT, 0, 0) };
+            draw(tree);
+            let before = drawing_objects();
+            while tree_now().scroll < last {
+                let scrolled = tree_now().scroll;
+                unsafe {
+                    SendMessageW(tree, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, 0);
+                    SendMessageW(tree, WM_MOUSEMOVE, 0, (100 << 16) | 100);
+                }
+                draw(tree);
+                assert!(tree_now().scroll > scrolled, "a notch scrolls on");
+                if !chosen_on_the_way && tree_now().scroll > last / 2 {
+                    menu_keys(&[VK_DOWN, VK_DOWN, VK_RETURN]);
+                    click_mode(tree, 3);
+                    chosen_on_the_way = true;
+                    // Something is on demand now: the quiet period is asked too, and the list is made again.
+                    let kept = tree_now().scroll;
+                    tree = settle(hwnd);
+                    assert_eq!(tree_now().scroll, kept, "the list stays where it was");
+                }
+            }
+            assert_eq!(chosen().len(), 1, "premise: a choice was made on the way");
+            let drawn = tree_control::DRAWN.with(|drawn| drawn.borrow().len());
+            assert_eq!(drawn, rows, "every row was drawn");
+            unsafe { SendMessageW(tree, WM_VSCROLL, SB_PAGEUP as usize, 0) };
+            draw(tree);
+            let after = drawing_objects();
+            // Other tests' windows come and go meanwhile; a leak would be one or more a row.
+            assert!(after.0 < before.0 + rows as u32 / 2 && after.1 < before.1 + rows as u32 / 2, "drawing uses nothing up: {before:?}, then {after:?}");
+            unsafe { DestroyWindow(hwnd) };
+        }
     }
 
     /// The chevron opens and closes a folder without selecting it; a double click on a row does both; where a
