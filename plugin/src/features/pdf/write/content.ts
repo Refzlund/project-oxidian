@@ -374,6 +374,8 @@ interface FontInfo {
 	blank: (code: number) => boolean
 	/** Set when the walker had to guess: positions of its glyphs can't be trusted. */
 	uncertain?: string
+	/** The widths are the widest there could be, so where its letters are is a guess. */
+	isGuessed?: boolean
 }
 
 /** A standard-14 font's metrics, as pdf-lib keeps them (its `@cantoo/pdf-lib/standard-fonts` export would
@@ -583,7 +585,8 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 			// (Where the code lengths aren't known, the codes themselves are a guess.)
 			isKnown: (code) => !uncertain && saysLetter(toUnicode?.get(code)),
 			blank: (code) => /^\s+$/.test(toUnicode?.get(code) ?? ''),
-			uncertain
+			uncertain,
+			isGuessed: !!uncertain || !(encodingName ?? '').startsWith('Identity')
 		}
 	}
 
@@ -670,7 +673,8 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 			const name = glyphName(c)
 			return name === 'space' || name === 'nbspace' || name === 'uni00A0'
 		},
-		uncertain
+		uncertain,
+		isGuessed: !!uncertain
 	}
 }
 
@@ -710,6 +714,8 @@ export type ContentEvent =
 			blank: boolean
 			/** Where a point of its type is: how far along it (0 to 1), and up from its line in shares of the type's size (upright type: from a quarter below to 1). */
 			place(along: number, up: number): UserPoint
+			/** Whether `box` is a guess, as its font doesn't say how wide its glyphs are. */
+			isGuessed: boolean
 	  }
 	| {
 			kind: 'image'
@@ -729,6 +735,8 @@ export type ContentEvent =
 			rectangle?: UserRect
 			/** Filled with a pattern, which can draw anything (text, pictures) inside the path. */
 			pattern: boolean
+			/** What a pattern of drawn tiles fills of it, within the clip; null where none does. (The other patterns are gradients.) */
+			tiled: UserRect | null
 			/** What's seen of it has another shape: a pattern's, or that of what it's clipped by or masked with (`core/drawn-shapes.ts` `Painted`). */
 			shaped: boolean
 			/** Its outlines by themselves, and how thick the line around them is, in user space (0 without one). */
@@ -761,6 +769,8 @@ interface GraphicsState {
 	lineJoin: number
 	/** The fill colour is a pattern (`/Pattern cs … scn`). */
 	fillPattern: boolean
+	/** That pattern draws tiles; it's no gradient. */
+	fillTiles: boolean
 	miterLimit: number
 	clip: UserRect | null
 	/** It's clipped by something else than one upright rectangle. */
@@ -877,7 +887,7 @@ export interface ContentHooks {
 export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDict: PDFDict | undefined, matrix: Matrix, visit: (event: ContentEvent) => void, seen = new Set<PDFObject>(), clip: UserRect | null = null, hooks: ContentHooks = {}, shaped = false) {
 	const fonts = new Map<PDFObject, FontInfo>()
 	const resources = resourcesOf(doc, resourcesDict)
-	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, fillPattern: false, miterLimit: 10, clip, clipShaped: shaped, masked: false, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
+	let gs: GraphicsState = { ctm: matrix, lineWidth: 1, lineJoin: 0, fillPattern: false, fillTiles: false, miterLimit: 10, clip, clipShaped: shaped, masked: false, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, leading: 0, rise: 0, render: 0 }
 	const saved: GraphicsState[] = []
 	/** Where each `q` still open is, and what it was in. */
 	const opened: { start: number; inText: boolean; marked: number }[] = []
@@ -945,7 +955,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			const type = font.vertical ? box : transformBox(toUser, [0, Math.min(font.descent, typeReach.below) * size + gs.rise, glyph[2], Math.max(font.ascent, typeReach.above) * size + gs.rise])
 			text += unicode
 			glyphs.push({ box, moves: size ? (-1000 * (font.vertical ? -size + spacing : width * size + spacing)) / size : 0 })
-			visit({ kind: 'glyph', box, type, font: font.name, code, unicode, isKnown: font.isKnown(code), invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code), place })
+			visit({ kind: 'glyph', box, type, font: font.name, code, unicode, isKnown: font.isKnown(code), invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code), place, isGuessed: guessed || !!font.isGuessed })
 			// (Text can be clipped by as well, from where its block ends.)
 			textClips ||= gs.render >= 4
 			const advance = font.vertical ? -size + spacing : (width * size + spacing) * scale
@@ -982,7 +992,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				box = [box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow]
 			}
 			const rectangle = fill && !stroke && pathShapes === 1 && onlyRectangle ? onlyRectangle : undefined
-			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern, shaped: gs.clipShaped || gs.masked || (fill && gs.fillPattern), outlines, line: stroke ? Math.max(gs.lineWidth, 0.5) * mostScale(gs.ctm) : 0 })
+			visit({ kind: 'path', box, fill, stroke, rectangle, pattern: fill && gs.fillPattern, tiled: fill && gs.fillPattern && gs.fillTiles ? (gs.clip ? (intersection(gs.clip, box) ?? null) : box) : null, shaped: gs.clipShaped || gs.masked || (fill && gs.fillPattern), outlines, line: stroke ? Math.max(gs.lineWidth, 0.5) * mostScale(gs.ctm) : 0 })
 			if (!pendingClip && pathStart >= 0) hooks.painted?.({ start: pathStart, end, box })
 		}
 		if (pendingClip && path.length) {
@@ -1091,7 +1101,11 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 				break
 			}
 			case 'scn':
-				if (isName(operands[operands.length - 1])) gs.fillPattern = true
+				if (isName(operands[operands.length - 1])) {
+					gs.fillPattern = true
+					// (Tiles are a content of their own, so a stream.)
+					gs.fillTiles = resources.get('Pattern', (operands[operands.length - 1] as { name: string }).name) instanceof PDFStream
+				}
 				break
 			case 'g':
 			case 'rg':

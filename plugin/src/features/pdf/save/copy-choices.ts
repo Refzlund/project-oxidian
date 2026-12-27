@@ -198,17 +198,44 @@ export const checkTitles: Record<CheckName, string> = {
 	'nothing-left-behind': 'Nothing left behind in the file'
 }
 
+/** What was seen of a copy beside its check: page numbers. */
+export interface SeenPages {
+	/** Those that show marked words in another place too. */
+	elsewhere: number[]
+	/** Those whose words may be in a picture or drawn as shapes, which only the person can read. */
+	pictured: number[]
+	/** The pages' text couldn't be searched, so words recognised in pictures weren't looked for. */
+	isUnsearched?: boolean
+}
+
+/** What to say of the pages that show marked words in another place too; null when none does. */
+export function elsewhereNote({ elsewhere }: SeenPages): string | null {
+	if (!elsewhere.length) return null
+	const pages = elsewhere.length === 1 ? `Page ${elsewhere[0]} shows` : `Pages ${pageListText(elsewhere)} show`
+	return `${pages} words you marked in another place too, where no mark covers them, and there they can still be read in the copy. Mark them there as well, or use Redact every match.`
+}
+
+/** What to say of the pages whose words may be in a picture; null when there are none. */
+export function picturedNote({ pictured, isUnsearched }: SeenPages): string | null {
+	if (isUnsearched) return 'The pages’ text couldn’t be searched for the words you marked. Read the copy yourself before you give it to anyone.'
+	if (!pictured.length) return null
+	const [pages, them] = pictured.length === 1 ? [`page ${pictured[0]}`, 'it'] : [`pages ${pageListText(pictured)}`, 'them']
+	return `On ${pages}, words may be in a picture or drawn as shapes, where the ones you marked can’t all be looked for. Read ${them} yourself before you give the copy to anyone.`
+}
+
 /** What to say of the pages the check couldn't read; null when it read all. */
 export function unreadNote({ unread }: RedactionCheck): string | null {
 	if (!unread.length) return null
 	const [pages, they, them] = unread.length === 1 ? [`Page ${unread[0]}`, 'it has', 'it'] : [`Pages ${pageListText(unread)}`, 'they have', 'them']
-	return `${pages} couldn’t be checked for the words you marked: ${they} letters whose font doesn’t say what they are. Read ${them} yourself before you give the copy to anyone.`
+	return `${pages} couldn’t be checked for the words you marked: ${they} letters that can’t be told, as their font doesn’t say what they are or their part of the file can’t be read. Read ${them} yourself before you give the copy to anyone.`
 }
 
 /** The parts of the check that passed (the dialog lists only these as done), and those that didn't, with why. */
-export function checkSummary(check: RedactionCheck): { passed: string[]; failed: { title: string; problems: string[] }[] } {
+export function checkSummary(check: RedactionCheck, seen: SeenPages): { passed: string[]; failed: { title: string; problems: string[] }[] } {
+	const done = check.checks.filter((c) => c.status === 'passed' && !(c.name === 'nothing-left-behind' && seen.elsewhere.length))
+	const isPartial = check.unread.length + seen.pictured.length > 0 || !!seen.isUnsearched
 	return {
-		passed: check.checks.filter((c) => c.status === 'passed').map((c) => (c.name === 'nothing-left-behind' && check.unread.length ? 'Nothing left behind in what could be read of the file' : checkTitles[c.name])),
+		passed: done.map((c) => (c.name === 'nothing-left-behind' && isPartial ? 'Nothing left behind in what could be read of the file' : checkTitles[c.name])),
 		failed: check.checks.filter((c) => c.status !== 'passed').map((c) => ({ title: checkTitles[c.name], problems: c.status === 'not-run' ? ['It couldn’t run.', ...c.problems] : c.problems }))
 	}
 }

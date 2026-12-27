@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { lookNote } from '../core/left-out'
 import type { RedactionCheck } from '../write/redact-check'
-import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, includeRows, passwordProblem, printNotice, unreadNote } from './copy-choices'
+import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, elsewhereNote, freePath, includeChoices, includeRows, passwordProblem, picturedNote, printNotice, unreadNote } from './copy-choices'
 
 describe('defaults', () => {
 	test('a copy includes everything but comments, as the design says', () => {
@@ -109,6 +109,9 @@ test('printing says what the pages won’t have, and nothing about how the rest 
 	expect(printNotice([missing, look])).toBe(`${look}\nNot on the printed pages:\n${missing}`)
 })
 
+/** A copy whose pages show no marked words elsewhere, and are no pictures. */
+const nothingSeen = { elsewhere: [], pictured: [] }
+
 test('the check report: only the parts that passed are listed as done; the rest with why', () => {
 	const check: RedactionCheck = {
 		passed: false,
@@ -120,7 +123,7 @@ test('the check report: only the parts that passed are listed as done; the rest 
 			{ name: 'nothing-left-behind', status: 'not-run', problems: ['No renderer'] }
 		]
 	}
-	expect(checkSummary(check)).toEqual({
+	expect(checkSummary(check, nothingSeen)).toEqual({
 		passed: ['Nothing visible under a mark'],
 		failed: [
 			{ title: 'Nothing hidden under a mark', problems: ['Page 1: text is still under the mark'] },
@@ -132,8 +135,28 @@ test('the check report: only the parts that passed are listed as done; the rest 
 
 test('pages the check couldn’t read are named, and not among what passed', () => {
 	const check = (...unread: number[]): RedactionCheck => ({ passed: true, unread, notes: [], checks: [{ name: 'nothing-hidden', status: 'passed', problems: [] }, { name: 'nothing-left-behind', status: 'passed', problems: [] }] })
-	expect(checkSummary(check()).passed).toEqual(['Nothing hidden under a mark', 'Nothing left behind in the file'])
-	expect(checkSummary(check(2)).passed).toEqual(['Nothing hidden under a mark', 'Nothing left behind in what could be read of the file'])
-	expect(unreadNote(check(2))).toBe('Page 2 couldn’t be checked for the words you marked: it has letters whose font doesn’t say what they are. Read it yourself before you give the copy to anyone.')
+	expect(checkSummary(check(), nothingSeen).passed).toEqual(['Nothing hidden under a mark', 'Nothing left behind in the file'])
+	expect(checkSummary(check(2), nothingSeen).passed).toEqual(['Nothing hidden under a mark', 'Nothing left behind in what could be read of the file'])
+	expect(unreadNote(check(2))).toBe('Page 2 couldn’t be checked for the words you marked: it has letters that can’t be told, as their font doesn’t say what they are or their part of the file can’t be read. Read it yourself before you give the copy to anyone.')
 	expect(unreadNote(check(2, 3, 7))).toStartWith('Pages 2–3 and 7 couldn’t be checked for the words you marked: they have letters')
+})
+
+test('pages that show marked words in another place too are named', () => {
+	const seen = (...elsewhere: number[]) => ({ elsewhere, pictured: [] })
+	const check: RedactionCheck = { passed: true, unread: [2], notes: [], checks: [{ name: 'nothing-hidden', status: 'passed', problems: [] }, { name: 'nothing-left-behind', status: 'passed', problems: [] }] }
+	expect(elsewhereNote(seen())).toBeNull()
+	expect(elsewhereNote(seen(1))).toBe('Page 1 shows words you marked in another place too, where no mark covers them, and there they can still be read in the copy. Mark them there as well, or use Redact every match.')
+	expect(elsewhereNote(seen(1, 3))).toStartWith('Pages 1 and 3 show words')
+	expect(checkSummary(check, seen(1)).passed).toEqual(['Nothing hidden under a mark'])
+})
+
+test('pages that are a picture are named, and not among what passed', () => {
+	const seen = (...pictured: number[]) => ({ elsewhere: [], pictured })
+	const check: RedactionCheck = { passed: true, unread: [], notes: [], checks: [{ name: 'nothing-left-behind', status: 'passed', problems: [] }] }
+	expect(picturedNote(seen())).toBeNull()
+	expect(picturedNote(seen(4))).toBe('On page 4, words may be in a picture or drawn as shapes, where the ones you marked can’t all be looked for. Read it yourself before you give the copy to anyone.')
+	expect(picturedNote(seen(4, 5))).toStartWith('On pages 4–5, words may be in a picture')
+	expect(checkSummary(check, seen(4)).passed).toEqual(['Nothing left behind in what could be read of the file'])
+	expect(picturedNote({ ...seen(4), isUnsearched: true })).toStartWith('The pages’ text couldn’t be searched')
+	expect(checkSummary(check, { ...seen(), isUnsearched: true }).passed).toEqual(['Nothing left behind in what could be read of the file'])
 })

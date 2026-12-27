@@ -26,6 +26,7 @@ import { isName, pageContentBytes, parseContent, safeDecode } from './content'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice } from './encrypt'
 import { openForWrite, type EncryptionInfo } from './load'
 import type { RenderPage } from './render'
+import { besideMarks, type Beside } from './beside-marks'
 import { checkRedaction, differsOnlyInside, strippedCatalogKeys, strippedPageKeys, type RedactionCheck, type RedactMark, type RenderArea } from './redact-check'
 import { cutPagesOutsideTree, dropUnreferenced, materializeInherited, pruneResources } from './objects'
 import { latin1 } from './streams'
@@ -63,6 +64,10 @@ export interface RedactResult {
 	/** The copy; only set when every check passed. */
 	bytes?: Uint8Array
 	check: RedactionCheck
+	/** All that was removed: the areas asked for, and `besides`. */
+	areas: RedactionArea[]
+	/** What was seen of the redacted words where nothing was removed; only with `bytes`. */
+	beside?: Beside
 	/** Problems found comparing the finished copy with the checked one (must be none). */
 	finishProblems: string[]
 	/** How the original was encrypted. */
@@ -393,7 +398,7 @@ export async function drawBoxes(bytes: Uint8Array, areas: RedactionArea[]): Prom
  * @returns the checked-to-be bytes, unencrypted, and how the original was encrypted
  * @throws {PasswordChoiceError} for a protected original without `keepPassword` or `dropPassword`
  */
-export async function prepareRedaction(original: Uint8Array, options: Pick<RedactOptions, 'areas' | 'besides' | 'engine' | 'password' | 'keepPassword' | 'dropPassword'>): Promise<{ checked: Uint8Array; areas: RedactionArea[]; encryption: EncryptionInfo }> {
+export async function prepareRedaction(original: Uint8Array, options: Pick<RedactOptions, 'areas' | 'besides' | 'engine' | 'password' | 'keepPassword' | 'dropPassword'>): Promise<{ stripped: Uint8Array; checked: Uint8Array; areas: RedactionArea[]; encryption: EncryptionInfo }> {
 	const { doc, encryption } = await openForWrite(original, options.password)
 	// Its output is open whatever the choice: a protected original still needs the choice said first.
 	requirePasswordChoice(encryption, options)
@@ -404,7 +409,7 @@ export async function prepareRedaction(original: Uint8Array, options: Pick<Redac
 	// The engine may add its own metadata or leave things behind: strip and rewrite once more.
 	const afterEngine = await PDFDocument.load(engineOutput, { updateMetadata: false })
 	stripDocument(afterEngine)
-	return { checked: await rewriteFromScratch(afterEngine), areas, encryption }
+	return { stripped, checked: await rewriteFromScratch(afterEngine), areas, encryption }
 }
 
 /**
@@ -417,13 +422,15 @@ export async function prepareRedaction(original: Uint8Array, options: Pick<Redac
  * if (result.bytes) await vault.createBinary(path, result.bytes)
  */
 export async function saveRedactedCopy(original: Uint8Array, options: RedactOptions): Promise<RedactResult> {
-	const { checked, areas, encryption } = await prepareRedaction(original, options)
+	const { stripped, checked, areas, encryption } = await prepareRedaction(original, options)
 	const check = await checkRedaction(checked, { marks: areas, phrases: options.phrases, renderArea: options.renderArea })
-	if (!check.passed) return { check, finishProblems: [], encryption }
+	if (!check.passed) return { check, areas, finishProblems: [], encryption }
+	const beside = await besideMarks(stripped, areas, options.phrases ?? [])
+	check.unread = [...new Set([...check.unread, ...beside.unread])].sort((a, b) => a - b)
 
 	const finished = await drawBoxes(checked, areas)
 	const finishProblems = await differsOnlyInside(checked, finished, areas)
-	if (finishProblems.length) return { check, finishProblems, encryption }
+	if (finishProblems.length) return { check, areas, finishProblems, encryption }
 
-	return { bytes: await applyPasswordChoice(original, finished, encryption, options), check, finishProblems, encryption }
+	return { bytes: await applyPasswordChoice(original, finished, encryption, options), check, areas, beside, finishProblems, encryption }
 }

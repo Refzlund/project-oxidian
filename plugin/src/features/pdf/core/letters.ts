@@ -124,6 +124,13 @@ export function lettersCut(letters: readonly Letter[], parts: readonly UserRect[
 	})
 }
 
+/** Whether the middle of each of these is under one of the others. */
+export const areUnder = (rects: readonly UserRect[], others: readonly UserRect[]): boolean =>
+	rects.every(([l, b, r, t]) => {
+		const [x, y] = [(l + r) / 2, (b + t) / 2]
+		return others.some((rect) => rect[0] <= x && x <= rect[2] && rect[1] <= y && y <= rect[3])
+	})
+
 /** Boxes of letters, those on one line that touch joined into one. */
 export function joined(boxes: readonly UserRect[]): UserRect[] {
 	const lines: UserRect[] = []

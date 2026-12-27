@@ -29,6 +29,7 @@ import { isPdfKind, isShownHighlight } from '../core/types'
 import { companionToExport, exportAnnotations, type ExportComment, type ExportItem, type ExportOptions } from './annotations'
 import { cutThrough, pagesOfPartsBeside } from './cut-through'
 import { drawingItems, labelId, type DrawingItemDeps } from './drawing-items'
+import type { Beside } from './beside-marks'
 import { applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type Passwords } from './encrypt'
 import { readEncryption } from './load'
 import { pieceItems } from './pieces'
@@ -112,8 +113,8 @@ export interface CopyResult {
 	bytes?: Uint8Array
 	/** What wasn't written as it is, in words for the person. */
 	notes: string[]
-	/** The redaction check's report and the finished copy's comparison, when something was redacted. */
-	redactionReport?: { check: RedactionCheck; finishProblems: string[] }
+	/** The redaction check's report, the areas removed, what was seen beside them and the finished copy's comparison, when something was redacted. */
+	redactionReport?: { check: RedactionCheck; areas: RedactionArea[]; beside?: Beside; finishProblems: string[] }
 	/** The items planned that aren't in the copy, by id. */
 	leftOut: string[]
 }
@@ -318,7 +319,7 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 			engine: deps.engine ?? pictureEngine(renderPage),
 			renderArea
 		})
-		redactionReport = { check: redacted.check, finishProblems: redacted.finishProblems }
+		redactionReport = { check: redacted.check, areas: redacted.areas, beside: redacted.beside, finishProblems: redacted.finishProblems }
 		if (!redacted.bytes) return refused()
 		base = redacted.bytes
 		basePassword = undefined

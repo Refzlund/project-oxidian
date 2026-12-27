@@ -11,9 +11,15 @@
 */
 
 import { findInPages, type FindMatch } from '../core/find'
+import { areUnder } from '../core/letters'
+import { preparePages } from '../core/normalize'
+import { shared, type PieceAnnotation } from '../core/pieces'
 import type { Annotation, RedactionAnnotation } from '../core/types'
-import type { PageText, PageTexts } from '../render/page-text'
-import { findPattern, PatternError, redactionsFromMatches, textMatchRects, type MarkOptions } from '../write/redaction-marks'
+import { coverRects, type PageText, type PageTexts } from '../render/page-text'
+import type { FoundWords } from '../write/beside-marks'
+import type { RedactMark } from '../write/redact-check'
+import { findPattern, PatternError, redactionsFromMatches, textMatchRects, type MarkOptions, type TextMatchRects } from '../write/redaction-marks'
+import { comparedWith } from '../write/same-words'
 
 /** What the person searches for. */
 export interface RedactSearch {
@@ -92,6 +98,53 @@ async function locate(matches: readonly FindMatch[], pages: readonly PageText[],
 		placed.set(number, page?.text === searched.text ? page : searched)
 	}
 	return matches.flatMap((match) => (placed.has(match.page) ? [{ match, page: placed.get(match.page)! }] : []))
+}
+
+/** Whether the middle of every letter of a match is under one of the areas. */
+function isUnder({ page: number, start, end }: FindMatch, page: PageText, areas: readonly RedactMark[]): boolean {
+	const rects = areas.flatMap((area) => (area.page === number ? [area.rect] : []))
+	for (let at = start; at < end; at++) {
+		if (!page.text[at].trim()) continue
+		if (!areUnder(coverRects(page, at, at + 1), rects)) return false
+	}
+	return true
+}
+
+/**
+ * The words marked for redaction, wherever else they stand (as *Redact every match* finds them) without a mark over all
+ * of them. Words too short to compare are looked for nowhere: those are marked by their place alone.
+ *
+ * @param marked - the companion's annotations
+ * @param areas - what is removed from the pages
+ */
+export async function unmarkedWords(texts: SearchedTexts, marked: readonly Annotation[], areas: readonly RedactMark[]): Promise<TextMatchRects[]> {
+	const words = new Set(marked.flatMap((a) => (a.type === 'redaction' && !a.unplaced && a.text && comparedWith(a.text) ? [a.text] : [])))
+	if (!words.size) return []
+	const pages = await texts.pages()
+	const prepared = preparePages(pages.map((page) => page.text))
+	const found: TextMatchRects[] = []
+	for (const query of words) {
+		for (const { match, page } of await locate(findInPages(prepared, query, { limit: matchLimit }), pages, texts)) {
+			// (A name found as part of a longer one is marked with that.)
+			if (!isUnder(match, page, [...areas, ...found.flatMap(({ page, rects }) => rects.map((rect) => ({ page, rect })))])) found.push(textMatchRects(page, match))
+		}
+	}
+	return found
+}
+
+/**
+ * The pages of a copy that have words found on the PDF's own pages: a part that was moved shows them where it is now, and
+ * the page it's from still has them, painted over.
+ *
+ * @param pieces - the moved parts that are in the copy
+ */
+export function pagesShowing(found: readonly FoundWords[], pieces: readonly PieceAnnotation[]): number[] {
+	const pages = new Set<number>()
+	for (const { page, rects } of found) {
+		pages.add(page)
+		for (const { from, page: on } of pieces) if (from.page === page && rects.some((rect) => shared(from.rect, rect))) pages.add(on)
+	}
+	return [...pages].sort((a, b) => a - b)
 }
 
 /**

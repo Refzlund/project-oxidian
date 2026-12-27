@@ -20,7 +20,8 @@ import { letterSpans } from './text-fit'
 	  run's `edges`, `glyph-edges.ts`), and across it from the font's descent to its ascent (`box`): the glyphs'
 	  own box, which the text layer's selection covers too (`text-fit.ts`). A page's edges come with its text where
 	  PDF.js gives its glyphs' boxes (Obsidian's), else are read from its drawing only when asked for
-	  (`PageTexts.placed`); until then, and for runs they can't place, a run's width is spread evenly.
+	  (`PageTexts.placed`); until then, and for runs they can't place, a run's width is spread evenly
+	  for all but a redaction (`coverRects`).
 	→ NOTE: `selection=` counts the text layer's spans, one per text run (markers aren't runs); runs with
 	  no characters count too, as PDF.js's text layer gives them a span. Only the PDF's own runs have numbers another
 	  reader knows (`isNumbered`).
@@ -91,15 +92,21 @@ export const typeBox: RunBox = { ascent: 1, descent: -0.25 }
  * redaction may not.
  *
  * → KEY: rather too much than too little. Of a run whose characters have no edges nobody can tell where one is, so all
- *   of it is hidden: text at an angle, in both directions, or written top to bottom, and any on a page that isn't
- *   placed (`PageTexts.placed`).
+ *   of it is hidden: text at an angle, or written top to bottom, and any on a page that isn't placed (`PageTexts.placed`).
+ *   So it is where words read from the right stand beside numbers or words read from the left: such a run may have edges,
+ *   but where letters repeat, they can be another's.
  */
 export const coverRects = (page: PageText, start: number, end: number): UserRect[] =>
 	page.runs.flatMap((run) => {
 		if (run.end <= start || run.start >= end || !run.item.str.length) return []
-		const isPlaced = !run.vertical && run.edges?.length === run.item.str.length + 1
+		const { str } = run.item
+		const isPlaced = !run.vertical && run.edges?.length === str.length + 1 && !(fromRight.test(str) && fromLeft.test(str))
 		return isPlaced ? rectsAcross({ text: '', runs: [run] }, start, end, typeOf) : wholeRun(run)
 	})
+
+/** A letter read from the right, and a letter or digit read from the left. */
+const fromRight = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u
+const fromLeft = /[\p{Nd}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u
 
 /** How far letters written top to bottom reach to either side of their line, and past its two ends, in shares of their size. */
 const besideColumn = 0.6
@@ -149,7 +156,7 @@ export function coverStretches(number: PageNumber, page: PageText, start: number
 		if (last <= first) continue
 		const from = run.item.movedFrom
 		// (The PDF's own run, as a page's whole text, its characters counted from its start.)
-		const own: PageRun = from ? { start: 0, end: from.run.str.length, item: from.run, box: run.box, edges: from.edges ?? undefined } : run
+		const own: PageRun = from ? { start: 0, end: from.run.str.length, item: from.run, box: run.box, edges: from.edges ?? undefined, vertical: run.vertical } : run
 		const shift = from ? from.from - run.start : 0
 		const rects = coverRects({ text: '', runs: [own] }, first + shift, last + shift)
 		const before = stretches.at(-1)
@@ -296,7 +303,7 @@ export class PageTexts {
 	 * One page's text (1-based) with its characters placed on their glyphs (its runs' `edges`), for marks made
 	 * from it: placed once and kept, a different object from `text`'s (which never gets edges).
 	 * @throws what reading the page's text throws. Edges that can't be read are reported, and the text comes
-	 *   back without them (marks then spread runs evenly, as before edges), to be tried again next time.
+	 *   back without them (marks then spread runs evenly, and a redaction hides the whole of them), to be tried again next time.
 	 */
 	placed(page: number): Promise<PageText> {
 		let placed = this.#placed.get(page)

@@ -1,3 +1,47 @@
+import type { UserRect } from '../core/types'
+
+/** A glyph as it's read to look for words. */
+export interface ReadGlyph {
+	/** What it says; null when its font doesn't tell. */
+	says: string | null
+	/** Whether a mark covers it. */
+	isCovered?: boolean
+	box?: UserRect
+	/** The box its whole type fills (`content.ts` `ContentEvent`). */
+	type?: UserRect
+	/** Its box as it would be were its line level, for one on a line that isn't, and by how many degrees that is turned. */
+	level?: UserRect
+	turn?: number
+	/** Whether it's outside the visible page. */
+	isOutside?: boolean
+	/** Whether it's a space. */
+	isBlank?: boolean
+	/** Whether its place is a guess, as its font doesn't say how wide its letters are. */
+	isGuessed?: boolean
+}
+
+/** Whether what one glyph says is one letter with what the one before says: an accent, or a part of a syllable (`한`), drawn by itself. */
+function isOneLetter(before: string, after: string): boolean {
+	if (after < '\u0300') return false
+	const [one, both] = [before.normalize('NFKC') + after.normalize('NFKC'), (before + after).normalize('NFKC')]
+	return one !== both
+}
+
+/**
+ * Glyphs as they're compared, one drawn in parts as one: it counts as covered when all its parts are.
+ *
+ * @param squeeze - makes what one says into the letters compared
+ */
+export function readLetters(glyphs: readonly ReadGlyph[], squeeze: (text: string) => string): ReadGlyph[] {
+	const letters: ReadGlyph[] = []
+	for (const glyph of glyphs) {
+		const before = letters.at(-1)
+		if (before?.says && glyph.says && isOneLetter(before.says, glyph.says)) letters[letters.length - 1] = { ...before, says: before.says + glyph.says, isCovered: before.isCovered && glyph.isCovered }
+		else letters.push(glyph)
+	}
+	return letters.map((letter) => ({ ...letter, says: letter.says && squeeze(letter.says) }))
+}
+
 /** The most of a phrase compared: where so much of it could stand, all of it could. */
 const mostCompared = 200
 

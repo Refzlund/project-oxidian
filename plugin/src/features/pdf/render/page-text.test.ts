@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { findInPages } from '../core/find'
-import type { TextItem } from './pdfjs-types'
-import { coverRects, matchRects, pageText, PageTexts, selectionRange } from './page-text'
+import type { TextContent, TextItem } from './pdfjs-types'
+import { coverRects, coverStretches, matchRects, pageText, PageTexts, selectionRange } from './page-text'
 
 /** A horizontal run at (x, y), 12 pt type, 6 pt per character. */
 const run = (str: string, x: number, y: number, hasEOL = false): TextItem => ({ str, dir: 'ltr', transform: [12, 0, 0, 12, x, y], width: str.length * 6, height: 12, fontName: 'f', hasEOL })
@@ -45,6 +45,15 @@ test("what a redaction hides reaches the whole type: a quarter below the baselin
 	const [far] = coverRects(tall, 0, 3)
 	expect(far[1]).toBeCloseTo(500 - 0.3 * 12)
 	expect(far[3]).toBeCloseTo(500 + 1.1 * 12)
+})
+
+test('words from top to bottom on a moved part are hidden where the PDF has them', () => {
+	const own = { str: '東京都山田', dir: 'ttb', transform: [12, 0, 0, 12, 300, 700], width: 12, height: 60, fontName: 'v', hasEOL: false }
+	const shown = { ...own, transform: [12, 0, 0, 12, 400, 700], movedFrom: { page: 1, run: own, edges: null, from: 0 } }
+	const text = pageText({ items: [shown], styles: { v: { vertical: true } } } as unknown as TextContent)
+	const [{ rects }] = coverStretches(1, text, 3, 5)
+	expect(Math.min(...rects.map(([, bottom]) => bottom))).toBeLessThanOrEqual(640)
+	expect(rects.every(([left, , right]) => left < 295 && right > 305 && right < 320)).toBe(true)
 })
 
 test("a run's edges place a match on its glyphs; edges of the wrong length are ignored", () => {

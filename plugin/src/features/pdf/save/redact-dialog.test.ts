@@ -76,6 +76,41 @@ describe('Redact every match: how its boxes look', () => {
 	})
 })
 
+describe('Redact every match, while it marks', () => {
+	/** The dialog whose page's letters are placed only when `go` is called. */
+	const waiting = () => {
+		const { store, model } = pane()
+		let go = () => {}
+		;(store as { texts: unknown }).texts = { pages: async () => [page], placed: () => new Promise((resolve) => (go = () => resolve(page))) }
+		return { store, model, go: () => go() }
+	}
+
+	test('pressed twice, it marks once', async () => {
+		const { store, model, go } = waiting()
+		const both = [model.mark(), model.mark()]
+		expect(model.blocked).toBe('Marking…')
+		go()
+		await Promise.all(both)
+		expect(store.companion.annotations).toHaveLength(1)
+		expect(model.marking).toBe(false)
+	})
+
+	test('closed meanwhile, or its PDF’s pages changed, it marks nothing', async () => {
+		const closed = waiting()
+		const marking = closed.model.mark()
+		closed.model.dispose()
+		closed.go()
+		await marking
+		const changed = waiting()
+		const other = changed.model.mark()
+		changed.store.companion = { ...changed.store.companion, header: { ...changed.store.companion.header, pageMap: 7 } }
+		changed.go()
+		await other
+		expect([closed.store.companion.annotations, changed.store.companion.annotations]).toEqual([[], []])
+		expect(changed.model.problem).toContain('pages changed meanwhile')
+	})
+})
+
 describe('Redact every match: one undo step in the pane', () => {
 	test('the marks go through the pane’s undo (`saveContext`’s `changeMarks`), and Ctrl+Z takes them all back', async () => {
 		const { History } = await import('../../drawings/edit')

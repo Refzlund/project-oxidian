@@ -95,6 +95,8 @@ export class RedactDialogModel {
 
 	/** Changes the search, and searches again a moment later. */
 	set(patch: Partial<RedactSearch>) {
+		// (What kept the last marks from being made needn't keep the next: only without the pages nothing can be searched.)
+		if (this.pages) this.problem = null
 		this.search = { ...this.search, ...patch }
 		if (this.#timer !== null) clearTimeout(this.#timer)
 		this.#timer = setTimeout(() => this.#run(), searchDelay)
@@ -156,9 +158,10 @@ export class RedactDialogModel {
 		if (this.blocked || !this.pages) return
 		const { store } = this.ctx
 		let marks: RedactionAnnotation[]
+		const map = store.companion.header.pageMap
 		this.marking = true
 		try {
-			marks = await marksFor(this.result.matches, this.pages, store.texts, store.companion.annotations, { map: store.companion.header.pageMap, newId, color: this.color, label: this.label.trim() || undefined })
+			marks = await marksFor(this.result.matches, this.pages, store.texts, store.companion.annotations, { map, newId, color: this.color, label: this.label.trim() || undefined })
 		} catch (error) {
 			console.error('[Oxidian] PDFs: marking every match failed', error)
 			this.problem = `The matches couldn’t be marked: ${error instanceof Error ? error.message : String(error)}`
@@ -167,6 +170,10 @@ export class RedactDialogModel {
 			this.marking = false
 		}
 		if (this.#closed) return
+		if (store.companion.header.pageMap !== map) {
+			this.problem = 'The PDF’s pages changed meanwhile. Close this, and search again.'
+			return
+		}
 		// (One undo step in the pane, when it has one.)
 		const change = this.ctx.changeMarks ?? ((edit: (companion: Companion) => Companion) => store.change(edit))
 		if (marks.length && !change((c) => ({ ...c, annotations: [...c.annotations, ...marks] }))) {

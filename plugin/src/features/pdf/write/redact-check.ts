@@ -39,7 +39,7 @@ import type { UserRect } from '../core/types'
 import { apply, contains, invert, isName, isString, pageContentBytes, parseContent, walkContent, walkPage, type ContentEvent, type Matrix, type Operand } from './content'
 import { drawnGroups, reachableRefs, resourceUses } from './objects'
 import { decodeStream, filtersOf, latin1 } from './streams'
-import { couldStand, type Drawn } from './unread-letters'
+import { couldStand, readLetters, type Drawn, type ReadGlyph } from './unread-letters'
 
 /** One redacted area: a page (1-based) and a rectangle in its user space. */
 export interface RedactMark {
@@ -331,7 +331,7 @@ const strippedTypes = new Set(['Filespec', 'EmbeddedFile', 'StructElem', 'Struct
 export const textProperties = new Set(['ActualText', 'Alt', 'E'])
 
 /** A phrase squeezed to letters and digits, lower case: how the leak search compares text. */
-export const squeeze = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+export const squeeze = (text: string) => text.normalize('NFKC').toLowerCase().replace(/ς/g, 'σ').replace(/[^\p{L}\p{N}]/gu, '')
 
 /** Text an object holds directly: strings and names. */
 function textsIn(value: PDFObject | undefined, out: string[]) {
@@ -410,10 +410,10 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 	const contentTexts: string[] = []
 	const wanted = phrases.map((p) => ({ phrase: p, squeezed: squeeze(p) }))
 	const unread = new Set<number>()
-	const contentEvents = (where: string, drawn: Drawn) => (event: ContentEvent) => {
+	const contentEvents = (where: string, drawn: ReadGlyph[]) => (event: ContentEvent) => {
 		if (event.kind === 'marked' && event.keys.some((k) => textProperties.has(k))) problems.push(`Marked content still carries ${event.keys.filter((k) => textProperties.has(k)).join(' and ')}`)
 		if (event.kind === 'text') contentTexts.push(event.text)
-		if (event.kind === 'glyph' && !(event.blank && event.isKnown)) drawn.push(event.isKnown ? squeeze(event.unicode) : null)
+		if (event.kind === 'glyph') drawn.push({ says: event.isKnown ? event.unicode : null })
 		if (event.kind === 'problem' && !event.measuring) problems.push(`${where} can't be read to search it: ${event.message}`)
 	}
 
@@ -432,9 +432,10 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 			}
 		}
 		/** Walks one content, and looks whether a phrase could stand in what it draws. */
-		const read = (walk: (drawn: Drawn) => void) => {
-			const drawn: Drawn = []
-			walk(drawn)
+		const read = (walk: (drawn: ReadGlyph[]) => void) => {
+			const glyphs: ReadGlyph[] = []
+			walk(glyphs)
+			const drawn: Drawn = readLetters(glyphs, squeeze).map(({ says }) => says)
 			if (wanted.some(({ squeezed }) => squeezed.length >= 3 && couldStand(drawn, squeezed))) unread.add(i + 1)
 		}
 		read((drawn) => walkPage(page, contentEvents(where, drawn)))

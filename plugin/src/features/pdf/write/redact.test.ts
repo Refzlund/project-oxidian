@@ -33,6 +33,8 @@ describe('a redacted copy of every corpus file', () => {
 		})
 		expect(result.check.checks.flatMap((c) => c.problems)).toEqual([])
 		expect(result.check.passed).toBe(true)
+		expect(result.check.unread).toEqual([])
+		expect(result.beside).toMatchObject({ elsewhere: [], unread: [], pictured: [] })
 		expect(result.bytes).toBeDefined()
 		const pdf = await readWithPdfjs(result.bytes!, file.password?.user)
 		expect(pdf.numPages).toBe(file.pages)
@@ -56,6 +58,17 @@ describe('saveRedactedCopy', () => {
 		const result = await saveRedactedCopy(file.bytes, { areas: areasFor(file), engine: async (bytes) => bytes, renderArea: renderer.renderArea })
 		expect(result.check.passed).toBe(false)
 		expect(result.bytes).toBeUndefined()
+	})
+
+	test('the marked words in another place of the page: the copy is written, and the page named', async () => {
+		const doc = await PDFDocument.create()
+		const page = doc.addPage([612, 792])
+		page.drawText('Jane Doe', { x: 72, y: 700, size: 12 })
+		page.drawText('Ask Jane Doe', { x: 72, y: 600, size: 12 })
+		const result = await saveRedactedCopy(await doc.save(), { areas: [{ page: 1, rect: [70, 695, 140, 714] }], phrases: ['Jane Doe'], engine: pictureEngine(renderer.renderPage), renderArea: renderer.renderArea })
+		expect(result.bytes).toBeDefined()
+		expect(result.check).toMatchObject({ passed: true, unread: [] })
+		expect(result.beside).toMatchObject({ elsewhere: [{ page: 1 }] })
 	})
 
 	test('a protected original: the copy keeps its open password, and its limits with the owner password', async () => {

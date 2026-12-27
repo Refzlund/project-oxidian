@@ -27,7 +27,7 @@ export interface Compared {
 }
 
 /** Letters that are written as others (an apostrophe that counts as a letter, as nothing), and don't come apart into a letter and its accent. */
-const spelled: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ı: 'i', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ʼ: '' }
+const spelled: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ı: 'i', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ς: 'σ', ʼ: '' }
 
 /** A digit of any script as 0 to 9: each script has its ten side by side, in order. */
 function digitOf(digit: string): string {
@@ -38,10 +38,10 @@ function digitOf(digit: string): string {
 }
 
 /** Words without what may differ in the same ones: case, accents (also typed beside the letter), a script's own digits. */
-const folded = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFC').toLowerCase().replace(/[ßæœøıłđðþʼ]/g, (letter) => spelled[letter]).replace(/\p{Nd}/gu, digitOf)
+const folded = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '').normalize('NFC').toLowerCase().replace(/[ßæœøıłđðþςʼ]/g, (letter) => spelled[letter]).replace(/\p{Nd}/gu, digitOf)
 
 /** Letters and digits alone. */
-const squeezed = (text: string) => folded(text).replace(/[^\p{L}\p{N}]/gu, '')
+export const squeezed = (text: string) => folded(text).replace(/[^\p{L}\p{N}]/gu, '')
 
 /**
  * The numbers a row of pieces makes: all of it as one, and from each piece on as many as make a part.

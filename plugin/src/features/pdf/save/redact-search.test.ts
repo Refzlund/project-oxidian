@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import type { Annotation } from '../core/types'
+import { PDFDocument, StandardFonts } from '@cantoo/pdf-lib'
+import type { Annotation, UserRect } from '../core/types'
 import type { PageText } from '../render/page-text'
-import { countsByPage, marksFor, matchLimit, previewLine, searchPages } from './redact-search'
+import { pageTextsOf } from '../write/pdfjs-in-tests'
+import { countsByPage, marksFor, matchLimit, pagesShowing, previewLine, searchPages, unmarkedWords } from './redact-search'
 
 const texts = ['Jane Doe wrote to\nJANE DOE.', 'Nothing here', 'Account 1234-5678, jane doe']
 
@@ -60,4 +62,62 @@ test('marks cover their matches, and the same search twice adds nothing', async 
 	const across = async (text: string) => (await marksFor([match], [page], texts(text), [], { ...options, pad: 0 }))[0].rects.map(([l, , r]) => [l, r])
 	expect(await across(page.text)).toEqual([[134, 210]])
 	expect(await across('Other words\n')).toEqual([[100, 210]])
+})
+
+describe('the letters of what is marked', () => {
+	/** Lines at 12 points, a page each, as the view reads them. */
+	const read = async (...lines: string[]) => {
+		const pdf = await PDFDocument.create()
+		const font = await pdf.embedFont(StandardFonts.TimesRoman)
+		for (const line of lines) pdf.addPage([612, 792]).drawText(line, { x: 72, y: 600, size: 12, font })
+		/** Where some words of a line begin and end. */
+		const across = (line: string, words: string) => [line.slice(0, line.indexOf(words)), line.slice(0, line.indexOf(words) + words.length)].map((text) => 72 + font.widthOfTextAtSize(text, 12))
+		return { texts: await pageTextsOf(await pdf.save()), across }
+	}
+	const long = 'The following witnesses were heard on Monday morning: Jane Doe, Bill Hill, Jill Little.'
+	const marked = (text: string) => ({ id: text, type: 'redaction', page: 9, map: 0, rects: [[0, 0, 1, 1]], text }) as unknown as Annotation
+
+	test('are covered where they’re drawn, however wide the others of their line are', async () => {
+		const { texts, across } = await read(long)
+		const pages = await texts.pages()
+		const [mark] = await marksFor(searchPages(pages.map((page) => page.text), { query: 'jane doe', mode: 'words', ignoreCase: true }).matches, pages, texts, [], { map: 0, newId: () => 'n' })
+		const [from, to] = across(long, 'Jane Doe')
+		expect(mark.rects).toHaveLength(1)
+		// (A mark reaches a little past its words.)
+		for (const [edge, letter] of [[mark.rects[0][0], from], [mark.rects[0][2], to]]) expect(Math.abs(edge - letter)).toBeLessThan(4)
+		expect(mark.rects[0][0]).toBeLessThan(from)
+		expect(mark.rects[0][2]).toBeGreaterThan(to)
+	})
+
+	test('a text read anew since it was searched: the match is where it was found', async () => {
+		const { texts } = await read(long)
+		const pages = await texts.pages()
+		const other = { pages: () => texts.pages(), placed: async () => ({ text: 'Other words', runs: [] }) }
+		expect(await marksFor([{ page: 1, start: 0, end: 3 }], pages, other, [], { map: 0, newId: () => 'n' })).toMatchObject([{ text: 'The' }])
+	})
+
+	test('marked words are found on every page, but where all their letters are under an area', async () => {
+		const { texts, across } = await read(long, 'Dear Jane Doe,', 'Jane')
+		const found = async (areas: Parameters<typeof unmarkedWords>[2], ...words: string[]) => (await unmarkedWords(texts, words.map(marked), areas)).map(({ page, text }) => [page, text])
+		expect(await found([], 'Jane Doe')).toEqual([[1, 'Jane Doe'], [2, 'Jane Doe']])
+		const [from, to] = across(long, 'Jane Doe')
+		expect(await found([{ page: 1, rect: [from, 595, to, 612] }], 'Jane Doe')).toEqual([[2, 'Jane Doe']])
+		expect(await found([{ page: 1, rect: [from, 595, to - 14, 612] }], 'Jane Doe')).toEqual([[1, 'Jane Doe'], [2, 'Jane Doe']])
+		// (A part of what is found already isn't a place of its own.)
+		expect(await found([], 'Jane Doe', 'Doe')).toEqual([[1, 'Jane Doe'], [2, 'Jane Doe']])
+	})
+
+	test('words too short to compare are marked by their place alone', async () => {
+		const { texts } = await read(long)
+		expect(await unmarkedWords(texts, [marked('M'), marked('an')], [])).toEqual([])
+	})
+})
+
+test('a moved part shows words on the page it is on now, and the page it is from has them too', () => {
+	const piece = () => ({ id: 'p', type: 'piece', page: 2, map: 0, x: 72, y: 400, w: 100, h: 24, from: { page: 1, map: 0, rect: [70, 592, 170, 616] } }) as never
+	const words = { page: 1, rects: [[74, 597, 124, 611] as UserRect], text: 'Jane Doe' }
+	expect(pagesShowing([words, { ...words, page: 4, rects: [] }], [])).toEqual([1, 4])
+	expect(pagesShowing([words], [piece()])).toEqual([1, 2])
+	expect(pagesShowing([{ ...words, rects: [[74, 297, 124, 311]] }], [piece()])).toEqual([1])
+	expect(pagesShowing([{ ...words, page: 3 }], [piece()])).toEqual([3])
 })

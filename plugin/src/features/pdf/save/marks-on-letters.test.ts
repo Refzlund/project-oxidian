@@ -24,6 +24,8 @@ type Font = string | { says: string[]; vertical?: boolean }
 interface Line {
 	/** Operators that set the type, its place first. */
 	set: string
+	/** What it's all scaled by, when it is. */
+	scaled?: string
 	parts: [before: string, words: string, after: string]
 	font?: Font
 }
@@ -36,7 +38,7 @@ async function pdfOf(lines: Line[], isAlone = false, inForm = false): Promise<Ui
 	const { context } = pdf
 	const page = pdf.addPage([612, 792])
 	const fonts: Record<string, unknown> = {}
-	const content = lines.map(({ set, parts, font = 'Times-Roman' }, i) => {
+	const content = lines.map(({ set, scaled, parts, font = 'Times-Roman' }, i) => {
 		if (typeof font === 'string') fonts[`F${i}`] = context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: font, Encoding: 'WinAnsiEncoding' })
 		else if (font.vertical) {
 			const map = `1 begincodespacerange <0000> <ffff> endcodespacerange ${font.says.length} beginbfchar ${font.says.map((text, code) => `<${(code + 1).toString(16).padStart(4, '0')}> <${hex(text)}>`).join(' ')} endbfchar`
@@ -47,7 +49,7 @@ async function pdfOf(lines: Line[], isAlone = false, inForm = false): Promise<Ui
 			fonts[`F${i}`] = context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', ToUnicode: context.register(context.stream(map)) })
 		}
 		const [before, words, after] = parts
-		return `BT /F${i} 12 Tf ${set} ${isAlone ? `3 Tr ${before} TJ 0 Tr ${words} TJ` : `${before} TJ ${words} TJ ${after} TJ`} ET`
+		return `q ${scaled ? `${scaled} cm` : ''} BT /F${i} 12 Tf ${set} ${isAlone ? `3 Tr ${before} TJ 0 Tr ${words} TJ` : `${before} TJ ${words} TJ ${after} TJ`} ET Q`
 	}).join('\n')
 	const resources = context.obj({ Font: fonts } as never)
 	if (inForm) {
@@ -62,7 +64,7 @@ async function pdfOf(lines: Line[], isAlone = false, inForm = false): Promise<Ui
 }
 
 /** What marks leave of the words, and of the rest: dots of the words in another colour than the marks', and the text. */
-async function outcome(lines: Line[], query: string, by: 'search' | 'selection' = 'search', { inForm = false, isPlaced = true } = {}) {
+async function outcome(lines: Line[], query: string, by: 'search' | 'selection' = 'search', { inForm = false, isPlaced = true, isAsked = false } = {}) {
 	const bytes = await pdfOf(lines, false, inForm)
 	const read = await pageTextsOf(bytes)
 	const texts = isPlaced ? read : new PageTexts(1, (page) => read.text(page))
@@ -79,7 +81,15 @@ async function outcome(lines: Line[], query: string, by: 'search' | 'selection' 
 	}
 	const marks = by === 'search' ? await marksFor(matches, pages, texts, [], options) : matches.flatMap(({ start, end }) => redactionsFromSelection(selected(start, end), 0, () => 'r', { color: '#ff0000' }))
 	const areas = marks.flatMap(({ page, rects }) => rects.map((rect) => ({ page, rect, color: '#ff0000' })))
-	const copy = await saveRedactedCopy(bytes, { areas, engine: pictureEngine(renderer.renderPage), renderArea: renderer.renderArea })
+	const save = () => saveRedactedCopy(bytes, { areas, phrases: marks.flatMap(({ text }) => (text ? [text] : [])), engine: pictureEngine(renderer.renderPage), renderArea: renderer.renderArea })
+	let copy = await save()
+	if (isAsked) {
+		// (As the dialog does when it's answered: they're marked where they're drawn.)
+		expect(copy.beside!.elsewhere.length).toBeGreaterThan(0)
+		areas.push(...copy.beside!.elsewhere.flatMap(({ page, rects }) => rects.map((rect) => ({ page, rect, color: '#ff0000' }))))
+		copy = await save()
+	}
+	expect(copy.beside!.elsewhere).toEqual([])
 
 	const dpi = 144
 	const [alone, after] = [await renderer.renderPage(await pdfOf(lines, true, inForm), 1, dpi), await renderer.renderPage(copy.bytes!, 1, dpi)]
@@ -113,6 +123,7 @@ describe('marks on the letters of their words', () => {
 		// (Drawn from the left, as every line is: the words read from the right.)
 		['right to left', [{ set: at(40, 700), font: { says: [...'אבגדהוזיל '] }, parts: ['[(ABCJDEFJ)]', '[(HGIJAED)]', '[(JCBAJFED)]'] }], 'דהא לזי'],
 		['right to left, with a number', [{ set: at(40, 700), font: { says: [...'אבגדהוזיל 1234'] }, parts: ['[(ABCJDEFJ)]', '[(KLMN)]', '[(JCBAJFED)]'] }], '1234'],
+		['a number like the one before it, right to left', [{ set: at(40, 700), font: { says: [...'אבגדabc01'] }, parts: ['[(F) -300 (H) -300]', '[(HIHH)]', '[(AAAB)]'] }], '0100'],
 		['top to bottom', [{ set: at(300, 700), font: { says: [...'東京都港区山田花子様'], vertical: true }, parts: ['[<00010002000300040005>]', '[<0006000700080009>]', '[<000a>]'] }], '山田花子'],
 		['text in a form', [{ set: at(40, 700), parts: ['[(MINUTES OF THE MEETING OF THE WWW COMMITTEE, )]', '[(Jill Little)]', '[( and Bill)]'] }], 'jill little', { inForm: true }]
 	]
@@ -148,4 +159,21 @@ describe('marks on the letters of their words', () => {
 		const down = { says: [...'東京都港区山田花子様'], vertical: true }
 		expect(await share({ set: at(300, 760), font: down, parts: [`[<${'00010002000300040005'.repeat(9)}>]`, '[<0006000700080009>]', '[<000a>]'] }, '山田花子')).toBeLessThan(0.04)
 	}, 30_000)
+
+	describe('that PDF.js places elsewhere than they are drawn: the copy asks about them, and marks what is left', () => {
+		// (Its text counts a glyph that says an accent as well, or a soft hyphen, as nothing wide.)
+		const accents = { says: ['J', 'a', 'n', 'e', ' ', 'D', 'o', 'e\u0301', 'Z', 'r', 'i', 's'] }
+		for (const [what, line, query] of [
+			['after letters with their accents', { set: at(40, 700), font: accents, parts: ['[(DHJKJHDEIFGHEEJHCHDEEEIGHEE)]', '[(ABCDEFGD)]', '[(EBCF)]'] }, 'jane doe'],
+			['with accents of their own', { set: at(40, 700), font: { says: ['J', 'o', 's', 'e\u0301', ' ', 'G', 'a', 'r', 'c', 'i\u0301'] }, parts: ['[]', '[(ABCDEFGHIJG)]', '[]'] }, 'jose\u0301 garci\u0301a'],
+			['with hyphens that say they are soft', { set: at(40, 700), font: { says: [...'01234\u00ad56789'] }, parts: ['[]', '[(GGGFBCDEFHIJK)]', '[]'] }, '55512346789'],
+			['up a page scaled more one way', { set: '0 1 -1 0 0 0 Tm', scaled: '1 0 0 2 300 100', parts: ['[(The clerk: )]', '[(Jill Little)]', '[]'] }, 'jill little']
+		] as [string, Line, string][]) {
+			test(what, async () => {
+				const result = await outcome([line], query, 'search', { isAsked: true })
+				expect(result.ink).toBeGreaterThan(20)
+				expect(result).toMatchObject(ended)
+			}, 30_000)
+		}
+	})
 })

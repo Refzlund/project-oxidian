@@ -4,12 +4,13 @@
 	state and the work are `copy-dialog.svelte.ts`.
 -->
 <script lang="ts">
-	import { onMount } from 'svelte'
+	import { onDestroy, onMount } from 'svelte'
 	import Dropdown from '../../../ui/Dropdown.svelte'
 	import SettingItem from '../../../ui/SettingItem.svelte'
 	import TextInput from '../../../ui/TextInput.svelte'
 	import Toggle from '../../../ui/Toggle.svelte'
 	import { saysLook } from '../core/left-out'
+	import { pagesInWords } from '../core/link'
 	import { includeRows } from './copy-choices'
 	import type { CopyDialogModel } from './copy-dialog.svelte'
 
@@ -21,18 +22,27 @@
 	let { model, cancel }: Props = $props()
 
 	onMount(() => void model.load())
+	onDestroy(() => model.dispose())
 
 	const choices = $derived(model.choices)
 	const protection = $derived(model.protection)
 	const action = $derived(model.kind === 'print' ? 'Print' : 'Save')
 	const rows = $derived(includeRows(model.kind))
+
+	/** Puts the keyboard on the answer that saves nothing unasked. */
+	const focus = (button: HTMLButtonElement) => button.focus()
 </script>
+
+<!-- (A held Enter presses nothing: what it was held for may have given way to a question.) -->
+<svelte:window onkeydowncapture={(event) => event.repeat && event.key === 'Enter' && event.preventDefault()} />
 
 <div class="oxidian-pdf-copy">
 	{#if model.phase === 'done' && model.outcome}
 		{@const outcome = model.outcome}
-		{#if outcome.path && outcome.unread}
-			<p class="mod-warning">{outcome.unread}</p>
+		{#if outcome.path}
+			{#each outcome.toRead as note (note)}
+				<p class="mod-warning">{note}</p>
+			{/each}
 		{/if}
 		{#if outcome.path}
 			<p>Saved <strong>{outcome.path}</strong>.</p>
@@ -65,6 +75,20 @@
 		{/if}
 		<div class="modal-button-container">
 			<button class="mod-cta" onclick={cancel}>Close</button>
+		</div>
+	{:else if model.phase === 'elsewhere'}
+		<p class="mod-warning">The words you marked also stand unmarked on {pagesInWords(model.elsewhere)}. There they can be read in the copy. No copy is saved yet.</p>
+		{#if model.unmarkable}
+			<p class="mod-warning">{model.unmarkable}</p>
+		{/if}
+		<div class="modal-button-container">
+			<button onclick={() => void model.saveAsItIs()}>Save as it is</button>
+			{#if model.unmarkable}
+				<button class="mod-cta" onclick={cancel} {@attach focus}>Cancel</button>
+			{:else}
+				<button onclick={cancel}>Cancel</button>
+				<button class="mod-cta" onclick={() => void model.markElsewhere()} {@attach focus}>Mark them too</button>
+			{/if}
 		</div>
 	{:else}
 		{#if model.kind === 'redacted'}
@@ -122,13 +146,13 @@
 				</SettingItem>
 			{/if}
 		{/if}
+		{#if model.unappliedNote}
+			<p class="mod-warning">{model.unappliedNote}</p>
+		{/if}
 		{#if model.areaNote}
 			<p>{model.areaNote}</p>
 		{/if}
 
-		{#if model.unappliedNote}
-			<p class="mod-warning">{model.unappliedNote}</p>
-		{/if}
 		{#if protection.encrypted}
 			<SettingItem name="Password" heading />
 			{#if protection.needsOpenPassword}
