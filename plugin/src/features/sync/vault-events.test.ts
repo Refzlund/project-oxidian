@@ -1,6 +1,7 @@
 import type { DeletedBy } from '@oxidian/sync-client'
 import { expect, spyOn, test } from 'bun:test'
 import { Platform, TFile } from 'obsidian'
+import { personColor } from '../../shared/person-color'
 import { PRIORITY_EVERY_MS } from './own-priority'
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
@@ -37,7 +38,7 @@ function obsidianPlugin() {
 	const plugin = {
 		app,
 		manifest: { id: 'project-oxidian', version: '0.1.0' },
-		settings: { data: { sync: { displayName: '', color: '#f00', exclusions: '', deviceFiles: '' } }, onChange: () => () => {} },
+		settings: { data: { sync: { displayName: '', color: '#ff0000', exclusions: '', deviceFiles: '' } }, onChange: () => () => {} },
 		register: () => {},
 		addStatusBarItem: () => statusEl,
 		registerEditorExtension: () => {},
@@ -118,6 +119,21 @@ test('Obsidian closing tells the engine, by its own event and by its window goin
 	} finally {
 		if (!hadDocument) delete world.document
 	}
+})
+
+test('a cursor colour taken back reaches the others as the one that is this person’s own', async () => {
+	const { plugin } = obsidianPlugin()
+	const settings = { data: { sync: { ...plugin.settings.data.sync, color: '#123abc' } }, onChange: (fn: () => void) => ((changed = fn), () => {}) }
+	let changed = () => {}
+	const sent: string[] = []
+	const paired = { ...plugin.app, loadLocalStorage: () => ({ device: { deviceId: 'd1', personId: 'p1' }, keys: { publicKey: 'k' } }) }
+	await listening({ ...plugin, settings, app: paired }, () => ({ setColor: (color: string) => void sent.push(color) }), async () => {
+		settings.data.sync.color = ''
+		changed()
+		// (Sent once the colour picker has settled, a second later.)
+		await Bun.sleep(1100)
+	})
+	expect(sent).toEqual([personColor('', 'p1')])
 })
 
 test('as a delete is told of, it’s known whether Obsidian does it or another program, or that nobody can say', async () => {

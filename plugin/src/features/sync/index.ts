@@ -68,6 +68,7 @@ import { heldNotice, mayGoOn, standOf, triedAgain, type Held, type SyncStand } f
 import { ObsidianVaultFs, syncRenames } from './vault-fs'
 import { registerSharing, type SharingFeature } from './sharing/register'
 import { registerAgents, type AgentsFeature } from './agents/register'
+import { personColor } from '../../shared/person-color'
 import { offerSelfUpdates } from './self-update'
 import { desktopPorts, removeSetupBackup, type SetupBackupPorts } from './setup-backup'
 import { OnDemand } from './on-demand'
@@ -262,7 +263,7 @@ export class SyncController {
 				if (colorTimer !== null) window.clearTimeout(colorTimer)
 				colorTimer = window.setTimeout(() => {
 					colorTimer = null
-					this.engine?.setColor(plugin.settings.data.sync.color)
+					this.engine?.setColor(this.color() ?? '')
 				}, 1000)
 			})
 		)
@@ -1254,6 +1255,12 @@ export class SyncController {
 		const state = this.device
 		if (!state) return null
 		return { personId: state.device.personId, name: this.plugin.settings.data.sync.displayName || state.deviceName }
+	}
+
+	/** This person's cursor colour, as chosen or worked out for them; null when this device hasn't joined a vault. */
+	color(): string | null {
+		const personId = this.device?.device.personId
+		return personId === undefined ? null : personColor(this.plugin.settings.data.sync.color, personId)
 	}
 
 	/** What sync is doing now, or null when it's off. */
