@@ -517,7 +517,7 @@ describe('a PDF’s pages under the editor', () => {
 describe('what somebody else changes while it is in hand here', () => {
 	const box = (id: string, x: number, extra: object = {}) => ({ id, type: 'rectangle', x, y: 100, w: 100, h: 60, ...extra }) as unknown as DrawingElement
 	const words = (id: string, extra: object = {}) => ({ id, type: 'text', x: 100, y: 100, w: 100, h: 30, text: 'Old words', fontSize: 20, ...extra }) as unknown as DrawingElement
-	const line = (id: string) => ({ id, type: 'line', x: 100, y: 100, w: 200, h: 0, points: [[0, 0], [200, 0]] }) as unknown as DrawingElement
+	const line = (id: string, y = 100) => ({ id, type: 'line', x: 100, y, w: 200, h: 0, points: [[0, 0], [200, 0]] }) as unknown as DrawingElement
 
 	/** The editor on a drawing somebody else changes too, with no grid. */
 	async function shared(elements: DrawingElement[]) {
@@ -608,6 +608,48 @@ describe('what somebody else changes while it is in hand here', () => {
 		await settle()
 		await next()
 		expect(get('t')).toMatchObject({ x: 400, text: typed ? 'My words' : 'Old words' })
+		done()
+	})
+
+	test('a line’s label opened and left empty: gone with the line they delete, and else nothing to save or undo', async () => {
+		const { session, press, target, deletes, changes, ids, get, saved, next, undo, done } = await shared([line('l'), line('m', 300)])
+		/** Opens the empty label of the line at `y`, and leaves it so; `meanwhile` happens with it open. */
+		const looked = async (y: number, meanwhile: () => Promise<void>) => {
+			session.setTool!('text')
+			press('pointerdown', 150, y)
+			press('pointerup', 150, y)
+			await settle()
+			const field = target.querySelector<HTMLTextAreaElement>('textarea.oxidian-drawing-textarea')
+			expect(field?.value).toBe('')
+			await meanwhile()
+			pressKey(field!, 'Escape')
+			await settle()
+		}
+		await looked(100, () => deletes('l'))
+		await looked(300, () => changes('m', { stroke: 'red' }))
+		expect(saved).toHaveLength(0)
+		await next()
+		expect(ids()).toEqual(['m', 'next'])
+		expect(get('m')).toEqual({ ...line('m', 300), stroke: 'red' })
+		await undo()
+		await undo()
+		expect(ids()).toEqual(['m'])
+		done()
+	})
+
+	test('a line’s label typed is on it where it was clicked, and one undo takes it away', async () => {
+		const { session, press, target, get, undo, done } = await shared([line('l')])
+		session.setTool!('text')
+		press('pointerdown', 150, 100)
+		press('pointerup', 150, 100)
+		await settle()
+		const field = target.querySelector<HTMLTextAreaElement>('textarea.oxidian-drawing-textarea')!
+		typeIn(field, 'Label')
+		pressKey(field, 'Escape')
+		await settle()
+		expect(get('l')).toMatchObject({ text: 'Label', labelAt: 0.25 })
+		await undo()
+		expect(get('l')).toEqual(line('l'))
 		done()
 	})
 

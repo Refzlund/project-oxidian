@@ -2850,10 +2850,12 @@
 			startEditing(line.id, false, clicked)
 			return
 		}
-		remember()
+		const before = elements
 		const at = Math.round(nearestAlong(lineOf(line), world) * 1000) / 1000
 		elements = elements.map((x) => (x.id === line.id ? { ...x, labelAt: at } : x))
-		startEditing(line.id, true)
+		startEditing(line.id)
+		// (Its undo step is the line without the place, taken once the label has words.)
+		textStep.begin(line.id, before)
 	}
 
 	function finishEditing() {
@@ -2877,11 +2879,14 @@
 		// (An existing text left as it was: no undo step, nothing to save. One that becomes an embed changed.)
 		const unchanged = !typedEmbed && (el.text ?? '').replace(/\s+$/, '') === text && !emptied
 		const end = textStep.end(id, emptied ? 'emptied' : unchanged ? 'same' : 'changed')
-		// (Deleted elsewhere while it was open, and left as it was: gone here too.)
-		if (end.untouched && newTextId !== id && !lastSaved.elements.some((x) => x.id === id)) {
-			elements = elements.filter((x) => x.id !== id)
-			selected = new Set()
-			return
+		if (end.untouched) {
+			// (Deleted elsewhere while it was open: gone here too. A line is as it was saved, without the place its label was to have.)
+			const now = lastSaved.elements.find((x) => x.id === id)
+			if (!now || isPath(el)) {
+				elements = elements.flatMap((x) => (x.id === id ? (now ?? []) : [x]))
+				if (!now) selected = new Set()
+				return
+			}
 		}
 		const mind = mindOf(el)
 		if (emptied) {
