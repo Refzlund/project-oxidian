@@ -41,7 +41,7 @@ const RENEW_MS = 4_000
 const HALF_WRITTEN_MS = 3_000
 /** What isn't there yet is asked about again after a second, then two, and so on up to this. */
 const AGAIN_AT_MOST_MS = 15_000
-/** That nobody else sees a file is told only this soon after sync looked at everything: a folder may be moved outside Obsidian at any time. */
+/** What a look at everything found is told only this soon after it: a folder may be moved outside Obsidian at any time. */
 const LOOK_HOLDS_MS = 20_000
 /** A file's time may be this much before it was written, by the clock that looks go by. */
 const FILE_TIME_MS = 100
@@ -123,6 +123,8 @@ interface Asked {
 	look: Look | null
 	/** Something of this device waited when the server was asked last. */
 	waits: boolean
+	/** That nobody else sees any of it may still come out without a look at everything: nothing but this device was in the way so far. */
+	mayBeClosed: boolean
 	/** `Answer.looked`: sync looked at everything for it, and the server was asked about each path since. */
 	looked: boolean
 	/** How often the server was asked for it since, and no sooner than when it's asked again. */
@@ -272,7 +274,7 @@ export class Asks {
 		const others = ask?.others ? new Map<string, OthersSee>() : null
 		const agents = ask?.agents ? new Map<string, AgentsGet>() : null
 		const says: Asked['says'] = ask ? { files: shown({ files, others, agents }) } : { error: 'bad-ask' }
-		this.asked.set(id, { from, paths, files, others, sought: new Set(), agents, look: null, waits: false, looked: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
+		this.asked.set(id, { from, paths, files, others, sought: new Set(), agents, look: null, waits: false, mayBeClosed: true, looked: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
 	}
 
 	/**
@@ -390,7 +392,8 @@ export class Asks {
 	 * @description Finds whether anybody else sees what is at each path, or a new file there, and whether an AI access gets it, as was asked. What stays out
 	 *   of either can't be told.
 	 * → KEY: that somebody sees a file is said as soon as that file has settled, whatever the others wait for. That nobody does is said at the end alone:
-	 *   all have settled, sync looked at everything just now, and nothing at all of this device waits.
+	 *   all have settled. It needs no look at everything, which can take minutes while much is being sent: sync looks at the folders themselves as it's asked
+	 *   (`SyncEngine.othersSee`), and says it of none that isn't certainly where the server has it.
 	 * → KEY: with the last word, and as often as it's asked for, each path is asked about again: what was said before may have changed.
 	 * @returns what the question waits for: `files`, those that haven't settled; `look`, one at everything; `device`, something here that is still to be
 	 *   sent, moved or decided; or `nothing`: this was the last word
@@ -410,9 +413,17 @@ export class Asks {
 		const fresh = new Set<string>()
 		// (Of any other the server knows only what the last look brought it: a folder may have been moved here since.)
 		const isSynced = (path: string) => files.get(path)!.state === 'synced'
+		/** The server said it of every path just now: nobody else sees what is there, but where a file is that somebody sees. (All have settled then.) */
+		let isSaid = false
 		const seeEarly = async (some: string[]) => {
 			for (const path of some) sought.add(path)
 			const says = await sync.othersSee(await this.itself(some, files))
+			isSaid = paths.every((path) => says.get(path) === false || (says.get(path) === true && isSynced(path)))
+			if (isSaid) {
+				for (const path of paths) others!.set(path, says.get(path)!)
+				return false
+			}
+			if (settled) asked.mayBeClosed = paths.every((path) => says.has(path) && (says.get(path) !== true || isSynced(path)))
 			for (const path of some) {
 				// (A folder never settles: that somebody sees it was said after a look, and is only confirmed here.)
 				const isSeen = says.get(path) === true && (isSynced(path) || others!.get(path) === true)
@@ -424,12 +435,14 @@ export class Asks {
 
 		if (!settled || !isRecent) {
 			// (Another look says no more while something waits here: first it's asked whether that is over.)
-			const early = settled && asked.waits ? (others ? paths : []) : unseen().filter((path) => isSynced(path) && !sought.has(path))
+			const early = settled ? (others && (asked.waits || asked.mayBeClosed) ? paths : []) : unseen().filter((path) => isSynced(path) && !sought.has(path))
 			const waits = early.length > 0 && this.requests.mayGo(now()) && (await seeEarly(early))
 			if (!settled) return 'files'
-			if (unseen().length) return asked.waits && waits ? 'device' : 'look'
+			if (isSaid && !agents) return 'nothing'
+			if (!isSaid && unseen().length) return asked.waits && waits ? 'device' : 'look'
 		}
 
+		const isKnown = isRecent || isSaid
 		const rest = others ? paths.filter((path) => !fresh.has(path)) : []
 		const all = await this.itself(agents ? paths : rest, files)
 		if (!all.length) {
@@ -440,14 +453,14 @@ export class Asks {
 		// (Asked for both, in one request.)
 		const says = agents && rest.length ? await sync.othersAndAgents(all) : { others: rest.length ? await sync.othersSee(all) : [], agents: agents ? await sync.agentsGet(all) : [] }
 		const seen = new Map(says.others)
-		asked.waits = isRecent && rest.some((path) => seen.get(path) === 'unknown')
+		asked.waits = isKnown && rest.some((path) => seen.get(path) === 'unknown')
 		for (const path of rest) {
 			const is = seen.get(path) ?? 'unknown'
-			others!.set(path, is === false && (asked.waits || !isRecent) ? 'unknown' : is)
+			others!.set(path, is === false && (asked.waits || !isKnown) ? 'unknown' : is)
 		}
 		if (asked.waits) return 'device'
 		// (Somebody saw it before, and nobody may by now: that is said after a look alone.)
-		if (!isRecent && unseen().length) return 'look'
+		if (!isKnown && unseen().length) return 'look'
 		for (const [path, get] of says.agents) agents!.set(path, get)
 		return 'nothing'
 	}

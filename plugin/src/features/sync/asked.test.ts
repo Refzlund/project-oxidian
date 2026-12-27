@@ -611,7 +611,7 @@ test('while something of this device waits it is not known that nobody sees a fi
 	expect(await untilDone('q1')).toBeLessThan(25_000)
 	expect((await answer('q1'))!.files).toMatchObject({ 'Journal/': { others: false }, 'mine.md': { others: false }, 'open.md': { others: true } })
 	expect((await answer('q1'))!.looked).toBeUndefined()
-	expect(looks).toBe(2)
+	expect(looks).toBe(1)
 })
 
 test('while something waits, that somebody sees a folder stands as long as the server says it; and nothing said before is the last word once sync is off', async () => {
@@ -649,8 +649,8 @@ test('many paths in one question cost no more than one', async () => {
 		await fs.rm(join(folder(), `q${paths.length}.ask.json`))
 	}
 	expect(costs).toEqual([
-		[1, 1, 2],
-		[1, 1, 2]
+		[0, 1, 1],
+		[0, 1, 1]
 	])
 })
 
@@ -706,23 +706,64 @@ test('a name that Windows changes is not itself there', async () => {
 	for (const path of ['Shared', '.scratch/x.md', 'a.b/c d.md']) expect([path, await disk.isItself(path)]).toEqual([path, true])
 })
 
-test('who sees a folder is said right after a look at everything, and never after an old one', async () => {
+test('that nobody else sees a folder is said at once, also while sync has not got through a look at everything', async () => {
+	await fs.mkdir(join(vault, 'Journal'))
+	held = new Promise(() => {})
+	at = () => ({ state: 'waiting' })
+	await ask('other', { paths: ['film.mp4'] })
+	await tick()
+	await ask('q1', { paths: ['Journal/', 'Journal/2027/'], others: true })
+	expect(await untilDone('q1')).toBeLessThan(3000)
+	expect((await answer('q1'))!.files).toEqual({ 'Journal/': { state: 'folder', others: false }, 'Journal/2027/': { state: 'missing', others: false } })
+	// With what an AI access gets there, too.
+	await ask('q2', { paths: ['Journal/'], others: true, agents: true })
+	expect(await untilDone('q2')).toBeLessThan(3000)
+	expect((await answer('q2'))!.files).toEqual({ 'Journal/': { state: 'folder', others: false, agents: true } })
+	expect(looks).toBe(1)
+	// Not where one of the files hasn't settled: who sees that is another question.
+	await ask('q3', { paths: ['Journal/', 'film.mp4'], others: true })
+	await tick(5000)
+	expect((await answer('q3'))!).toMatchObject({ done: false, files: { 'Journal/': { others: 'unknown' } } })
+})
+
+test('while a look at everything takes long, the server is asked about a folder that somebody sees, or may see, once and not at every turn', async () => {
+	for (const says of [true, undefined, 'unknown'] as const) {
+		others = () => says
+		await fs.mkdir(join(vault, `Work ${says}`))
+		held = new Promise(() => {})
+		began = Date.now()
+		later = 0
+		asks = new Asks(ports())
+		const before = seen.length
+		await ask(`q${says}`, { paths: [`Work ${says}/`], others: true })
+		const from = later
+		while (later - from < 5 * 60_000) await tick()
+		expect((await answer(`q${says}`))!.done).toBe(false)
+		// (Unknown for this device's own sake alone: that may be over any moment.)
+		if (says === 'unknown') expect(seen.length - before).toBeLessThan(25)
+		else expect(seen.length - before).toBe(1)
+		await fs.rm(join(folder(), `q${says}.ask.json`))
+	}
+})
+
+test('that somebody sees a folder is said right after a look at everything, and never after an old one', async () => {
+	others = () => true
 	await fs.mkdir(join(vault, 'Work'))
 	let look!: () => void
 	held = new Promise((resolve) => (look = resolve))
 	await ask('q1', { paths: ['Work/'], others: true })
 	for (let i = 0; i < 3; i++) await tick()
 	expect((await answer('q1'))!).toMatchObject({ done: false, files: { 'Work/': { state: 'folder', others: 'unknown' } } })
-	expect([looks, seen.length]).toEqual([1, 0])
+	expect(looks).toBe(1)
 	look()
 	await Bun.sleep(1)
 	// The next turn comes late: the look is an old one by then.
 	held = Promise.resolve()
 	await tick(60_000)
-	expect([looks, seen.length]).toEqual([2, 0])
+	expect([looks, (await answer('q1'))!.done]).toEqual([2, false])
 	await Bun.sleep(1)
 	await tick()
-	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'Work/': { state: 'folder', others: false } } })
+	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'Work/': { state: 'folder', others: true } } })
 
 	on = false
 	await ask('q2', { paths: ['Work/'], others: true })
@@ -730,17 +771,18 @@ test('who sees a folder is said right after a look at everything, and never afte
 	expect((await answer('q2'))!).toMatchObject({ done: true, files: { 'Work/': { state: 'unknown', reason: 'sync-off', others: 'unknown' } } })
 })
 
-test('100 files that are slow to read: one reading, one look, and no rest in between', async () => {
+test('100 files that are slow to read: one reading, and no rest in between', async () => {
 	at = () => synced()
 	readTakes = () => 300
 	lookTakes = 6000
 	await ask('q1', { paths: HUNDRED, others: true })
 	expect(await untilDone('q1')).toBeLessThan(30_000 + 6000 + 5000)
-	expect([reads.length, looks]).toEqual([100, 1])
+	expect([reads.length, looks]).toEqual([100, 0])
 	expect(Object.values((await answer('q1'))!.files!)).toEqual(HUNDRED.map(() => ({ ...synced(), others: false })))
 })
 
 test('folders that the disk is slow to tell of: nothing was read, so nothing rests, and one look is enough', async () => {
+	others = () => true
 	const real = ports()
 	asks = new Asks({ ...real, disk: { ...real.disk, isFolder: async () => ((later += 150), true) } })
 	lookTakes = 10_000
@@ -793,14 +835,15 @@ test('many files that are asked about while offline rest together, not each by i
 	expect((reads.length * 300) / (later - from)).toBeLessThan(0.25)
 })
 
-test('that nobody else sees it is never said on a look older than 20 seconds, however long reading takes after it', async () => {
+test('that somebody sees a folder is never said on a look older than 20 seconds, however long reading takes after it', async () => {
 	const ages: number[] = []
-	others = () => (ages.push(later - lookEnded), false)
+	others = ({ path }) => (ages.push(later - lookEnded), path === 'Open/')
+	await fs.mkdir(join(vault, 'Open'))
 	at = () => (looks ? synced() : { state: 'waiting' })
 	// Not read before they were sent; then for longer than a look holds.
 	readTakes = () => (looks ? 300 : 0)
 	lookTakes = 6000
-	await ask('q1', { paths: HUNDRED, others: true })
+	await ask('q1', { paths: ['Open/', ...HUNDRED], others: true })
 	expect(await untilDone('q1')).toBeLessThan(6000 + 30_000 + 6000 + 5000)
 	expect([reads.length, looks]).toEqual([100, 2])
 	// (The last time that the server was asked. Before that it was to say who does see them.)

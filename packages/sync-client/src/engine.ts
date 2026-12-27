@@ -20,6 +20,7 @@ import { AsPut } from './as-put';
 import { MadeEmpty } from './made-empty';
 import { movedBy, movedByAll, movedOnce, type Move } from './moved-by';
 import { sameStat } from './landing';
+import { foldersInPlace, type AtItsPlace } from './where-it-was';
 import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-data';
 import { OutgoingGate, type HeldFileHere } from './outgoing';
 import { MayBe } from './may-be';
@@ -54,6 +55,10 @@ const FOLDER_MOVES = 'folder-moves';
  * still known at the next start what went where.
  */
 const MOVE_COMING = 'move-coming:';
+/** So many pages of the server's log are read for `movedThere`: what this device sent itself is in it too, thousands of files maybe. */
+const LOG_PAGES_FOR_MOVES = 10;
+/** Store key: files (ids) that another device moved to where this one syncs nothing: their records stay where they were (`movedOut`). */
+const MOVED_OUT = 'moved-out';
 /** Store key: what this device keeps of the vault (see `device-modes.ts`). Never sent anywhere. */
 const DEVICE_MODES = 'device-modes';
 /**
@@ -349,6 +354,11 @@ const MOVES_FAILED_MOST = 20;
 /** What the server is told of a move that nothing told this device of. */
 const unseen = ({ unseen, joined }: { unseen?: boolean; joined?: OwedRename['joined'] }): Pick<OwedRename, 'unseen' | 'joined'> => (unseen ? { unseen, ...(joined ? { joined } : {}) } : {});
 
+/** A file that isn't, or isn't for the server, where it is or was here: `there` null, that isn't known, or it's nowhere. */
+interface Elsewhere {
+	here: string;
+	there: string | null;
+}
 /** Whether a move put something at `path`: the file itself, or a folder it's in. */
 const putAt = (move: OwedRename, path: string): boolean => (move.file ? move.to === path : path.startsWith(`${move.to}/`));
 /** Whether one of two moves has a name of the other's, or one inside or around it: then they are only right one after the other. */
@@ -976,6 +986,7 @@ export class SyncEngine {
 			await this.gone?.load();
 			this.heldDeletes = new Set((await this.ports.store.get<string[]>(HELD_DELETES)) ?? []);
 			for (const fileId of await this.listed(TAKE_BACK)) this.takingBack.add(fileId);
+			for (const fileId of (await this.ports.store.get<string[]>(MOVED_OUT)) ?? []) this.movedOut.add(fileId);
 			const gone = (await this.ports.store.get<KeptGone[]>(TOLD_GONE)) ?? [];
 			this.goneKept = JSON.stringify(gone);
 			const names = (await this.ports.store.get<string[]>(NAMES_LEFT)) ?? [];
@@ -1706,20 +1717,43 @@ export class SyncEngine {
 	/**
 	 * @description Whether anybody else in the vault sees what is at some paths, or a new file there, by the server's word now
 	 *   (others-see.ts): never who, nor how many. What isn't sure is `unknown` or missing.
-	 * → KEY: "nobody" only while nothing at all of this device waits: a mark moves along with a folder that was moved here, and the
-	 *   server doesn't know yet. What was moved outside Obsidian is found by a whole look, so call `flush` first.
+	 * → KEY: "nobody" only where the folder and its files are certainly those the server means, before it's asked and after: here (`areInPlace`), and
+	 *   there (`movedThere`). What waits in other folders, to be sent, deleted or answered, says nothing about it.
 	 */
 	async othersSee(asked: readonly AskedPath[]): Promise<Map<string, OthersSee>> {
 		if (!(await this.loaded())) return new Map();
-		const before = await this.nothingWaits();
-		const seen = await othersSee(this.api, asked, (path) => willSync(this.ctx, path) && this.deviceModeOf(path) !== 'skip');
-		await this.keepSure(seen, before);
+		const before = await this.asItIs(asked);
+		const seen = await this.othersSeeNow(asked);
+		await this.keepSure(seen, asked, before);
 		return seen;
 	}
 
-	/** Takes back that nobody sees a file, when something of this device waited before the server was asked, or waits now. */
-	private async keepSure(seen: Map<string, OthersSee>, before: boolean): Promise<void> {
-		if (!before || !(await this.nothingWaits())) for (const [path, others] of seen) if (!others) seen.set(path, 'unknown');
+	private othersSeeNow(asked: readonly AskedPath[]): Promise<Map<string, OthersSee>> {
+		return othersSee(this.api, asked, (path) => willSync(this.ctx, path) && this.deviceModeOf(path) !== 'skip');
+	}
+
+	/** What is so before the server is asked: where each known file is, how many moves were told of, and which of the paths have their folder in its place. */
+	private async asItIs(asked: readonly AskedPath[]) {
+		const [places, moves] = [new Map(this.tree.all().map((rec) => [rec.fileId, rec.path])), this.movesTold];
+		return { places, moves, inPlace: await this.areInPlace(asked) };
+	}
+
+	/**
+	 * Takes back that nobody sees a file, where its folder wasn't certainly in its place before the server was asked, or isn't now, or where a file of it got
+	 * another place in between, whoever moved it: that is over by now, and isn't seen any more.
+	 */
+	private async keepSure(seen: Map<string, OthersSee>, asked: readonly AskedPath[], before: Awaited<ReturnType<SyncEngine['asItIs']>>): Promise<void> {
+		const closed = asked.filter(({ path }) => seen.get(path) === false);
+		if (!closed.length) return;
+		// (The log says where files are, the server's word where folders are. Asked for between two readings of the log with no move from one to the other, both are
+		// of the same moment.)
+		const first = await this.movedThere();
+		const read = this.renamesRead;
+		const again = first ? await this.othersSeeNow(closed) : null;
+		const there = again && (await this.movedThere());
+		const since = [...before.places].flatMap(([fileId, was]): Elsewhere[] => ((is) => (is !== undefined && foldPath(is) === foldPath(was) ? [] : [{ here: was, there: is ?? null }]))(this.tree.byFile(fileId)?.path));
+		const now = there && this.renamesRead === read && this.movesTold === before.moves ? await this.areInPlace(closed, [...there, ...since]) : new Set();
+		for (const { path } of closed) if (!before.inPlace.has(path) || !now.has(path) || again?.get(path) !== false) seen.set(path, 'unknown');
 	}
 
 	/**
@@ -1733,19 +1767,86 @@ export class SyncEngine {
 	/** `othersSee` and `agentsGet` of the same paths, in one request. */
 	async othersAndAgents(asked: readonly AskedPath[]): Promise<{ others: Map<string, OthersSee>; agents: Map<string, AgentsGet> }> {
 		if (!(await this.loaded())) return { others: new Map(), agents: new Map() };
-		const before = await this.nothingWaits();
+		const before = await this.asItIs(asked);
 		const both = await othersAndAgents(this.api, asked, (path) => willSync(this.ctx, path) && this.deviceModeOf(path) !== 'skip');
-		await this.keepSure(both.others, before);
+		await this.keepSure(both.others, asked, before);
 		return both;
 	}
 
-	/** Whether the last look at everything was a whole one, and nothing waits since: to be sent, moved or deleted, or for the person. */
-	private async nothingWaits(): Promise<boolean> {
-		const { whole, stopped } = this.lastPass;
-		if (!whole || stopped !== null || this.signedOut || this.busy()) return false;
-		if (this.progressOf.paused || this.toldGone.size || this.ctx.deletesHeld || this.progressOf.conflictCap || this.notSent().waiting.length) return false;
-		if (!this.owed.empty || this.movesTo.size) return false;
-		return !(await this.folderMoves()).length && !(await this.placeholderMoves()).length;
+	/**
+	 * @description Those of some paths whose folder the server has where it is here, with every folder above it: none of these was moved, by a move that
+	 *   waits or by one that nothing told of yet (where-it-was.ts), and none is being moved into them.
+	 * → NOTE: nothing is known before the first look at everything: what was moved while Obsidian was closed is found by that.
+	 * @param elsewhere - files that aren't where they were or where the server has them: they count for the folders that they are in no more
+	 */
+	private async areInPlace(asked: readonly AskedPath[], elsewhere: readonly Elsewhere[] = []): Promise<Set<string>> {
+		if (this.signedOut || !this.absentThen) return new Set();
+		const folderOf = ({ path, folder }: AskedPath) => (folder ? path.replace(/\/$/, '') : path.slice(0, Math.max(0, path.lastIndexOf('/'))));
+		const standIns = (await this.placeholderMoves()).map(({ fileId, from }) => ({ from, to: this.tree.byFile(fileId)?.path ?? from }));
+		const moves = [...this.owedNow, ...(await this.folderMoves()), ...standIns];
+		// (Those that wait for their turn last: one that came meanwhile is among them.)
+		const ends = [...[...moves, ...this.moving].flatMap(({ from, to }) => [from, to]), ...this.movesTo.keys(), ...this.movesFrom.keys()].map((path) => path.replace(/\/$/, ''));
+		const isMoving = (folder: string) =>
+			ends.some((end) => within(end, folder) || within(folder, end)) || elsewhere.some(({ here, there }) => within(here, folder) && !(there !== null && within(there, folder)));
+
+		const isMissing = ({ fileId }: TreeRecord) => this.toldGone.has(fileId) || this.heldDeletes.has(fileId) || this.absentThen!.has(fileId);
+		const files = this.keptRecords().map((rec) => ({ path: rec.path, rec, missing: isMissing(rec) }));
+		const isInPlace = await foldersInPlace(asked.map(folderOf), files, async ({ rec }): Promise<AtItsPlace> => {
+			// (RECOVER: one that the disk says nothing of proves nothing, and isn't known to be gone.)
+			const stat = await this.ports.fs.stat(rec.path).catch(() => undefined);
+			if (!stat) return stat === null ? 'nothing' : 'other';
+			return sameStat(stat, rec) || (await this.isOpenNote(rec)) ? 'same' : 'other';
+		});
+		return new Set(asked.flatMap((one) => (!isMoving(folderOf(one)) && isInPlace(folderOf(one)) ? [one.path] : [])));
+	}
+
+	/** Told by the log, also of files that aren't known here: a folder may have been moved with them. */
+	private countRenames(entries: readonly LogEntry[]): void {
+		this.renamesRead += entries.filter(({ action }) => action === 'rename').length;
+	}
+
+	/** Whether the note at a place is the one open in an editor: its record keeps the time from before it was opened. */
+	private async isOpenNote({ fileId, path }: TreeRecord): Promise<boolean> {
+		if (!this.ctx.held.has(fileId)) return false;
+		// (RECOVER: one that can't be read isn't known to be it.)
+		const [there, open] = await Promise.all([this.ports.fs.readText(path), this.notes.text(fileId)]).catch(() => [null, undefined]);
+		return there === open;
+	}
+
+	/**
+	 * @description Where the files are here that the server has somewhere else by now, moved by another device: read from its log for that alone, and nothing is
+	 *   done with it. So it doesn't matter how long this device is busy before it reads the log itself.
+	 * @returns null: it can't be said, or too much has happened since
+	 */
+	private async movedThere(): Promise<Elsewhere[] | null> {
+		// (What was read, and couldn't be done here yet or never will be, is behind this device's place in the log.)
+		const behind = () =>
+			[...this.retryRemote, ...[...this.movedOut].map((fileId) => [fileId, null] as const)].flatMap(([fileId, path]): Elsewhere[] => {
+				const here = this.tree.byFile(fileId)?.path;
+				return here === undefined ? [] : [{ here, there: path?.startsWith('hidden:') ? null : path }];
+			});
+		const left = behind();
+		try {
+			for (let pages = 0; pages < LOG_PAGES_FOR_MOVES; pages++) {
+				// (Read on from where the last question got to, unless the device itself is past that by now.)
+				if (this.readAhead.to < this.position) this.readAhead = { to: this.position, places: new Map() };
+				const { places } = this.readAhead;
+				const page = await this.api.changes(this.readAhead.to);
+				this.countRenames(page.entries);
+				for (const entry of page.entries) if (entry.action !== 'hidden') places.set(entry.file.fileId, entry.file.path);
+				if (places === this.readAhead.places) this.readAhead.to = Math.max(this.readAhead.to, page.next);
+				if (page.more) continue;
+				const moved = [...places].flatMap(([fileId, path]): Elsewhere[] => {
+					const here = this.tree.byFile(fileId)?.path;
+					return here !== undefined && foldPath(here) !== foldPath(path) ? [{ here, there: path }] : [];
+				});
+				return [...left, ...behind(), ...moved];
+			}
+		} catch (e) {
+			// RECOVER: out of reach, so nobody can say it.
+			if (!(e instanceof SyncError)) throw e;
+		}
+		return null;
 	}
 
 	/**
@@ -2664,6 +2765,12 @@ export class SyncEngine {
 	private lookedAt = -Infinity;
 	/** Which files (ids) weren't at their places then. Null: there was no scan since the start. */
 	private absentThen: Set<string> | null = null;
+	/** `MOVED_OUT`. */
+	private readonly movedOut = new Set<string>();
+	/** How many renames the log told of, however often it was read (`countRenames`). */
+	private renamesRead = 0;
+	/** How far the server's log was read by `movedThere`, ahead of this device's own place in it, and where it has the files met there. */
+	private readAhead: { to: number; places: Map<string, string> } = { to: -1, places: new Map() };
 
 	/** Both, for `sendUnseenMoves`. */
 	private get lastLook(): LastLook | null {
@@ -8100,6 +8207,7 @@ export class SyncEngine {
 				const from = this.position;
 				this.trace('pull', { from });
 				const page = await this.api.changes(from);
+				this.countRenames(page.entries);
 				// More than a page to read on a first sync (or one a restart cut short): the whole list says how much.
 				// (Not on an agent's machine: it keeps next to nothing of it, and shows no count.)
 				if (first && page.more && !this.api.forAgent && !this.wholeListAsked && (await this.firstSyncRead(from))) {
@@ -8194,6 +8302,14 @@ export class SyncEngine {
 		if (this.ignoredChanges.get(file.fileId) === file.path) return;
 		this.ignoredChanges.set(file.fileId, file.path);
 		this.ignoredChanged = true;
+	}
+
+	/** Before the position moves past them, and kept: nothing tells of it again (`movedThere`). */
+	private async isMovedOut(fileId: string, is: boolean): Promise<void> {
+		if (is === this.movedOut.has(fileId)) return;
+		if (is) this.movedOut.add(fileId);
+		else this.movedOut.delete(fileId);
+		await this.ports.store.set(MOVED_OUT, [...this.movedOut].filter((id) => this.tree.byFile(id)));
 	}
 
 	/** Before the position moves past them: a restart still knows which files it left alone. */
@@ -8779,7 +8895,9 @@ export class SyncEngine {
 		if (file.deleted) await this.deletedSince(file.fileId);
 		else if (comes) await this.makeRoomFor(file);
 		if (had && withGit && !this.api.forAgent && file.deleted) return this.leaveWithGit(had, 'deleted');
-		if (!syncs(classify(this.ctx, file.path))) return this.leaveIgnored(file);
+		const isOut = !syncs(classify(this.ctx, file.path));
+		await this.isMovedOut(file.fileId, isOut && !!had && !file.deleted && had.path !== file.path);
+		if (isOut) return this.leaveIgnored(file);
 		// Moved out of the repository's folder elsewhere: Git's copy stays, and the vault's comes down where it is now.
 		if (had && withGit && !this.api.forAgent) await this.leaveWithGit(had, 'moved');
 		if (!file.deleted) await this.learnLevel(file.fileId, file.level);
