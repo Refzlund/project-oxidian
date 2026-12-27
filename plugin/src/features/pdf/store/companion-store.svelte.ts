@@ -20,6 +20,7 @@ import type { PdfFingerprint } from './fingerprint'
 import { conflictCopyPath, outsideChange, type OutsideChange } from './outside'
 import { confirmPlaced, placeAgain, placeOneAgain, problemsOf, type FoundPlace, type PlaceAgainOutcome } from './refind'
 import type { LiveLink } from '../../../shared/live-view'
+import { saveOnQuit } from '../../../shared/quit-saves'
 import { reported } from '../../../shared/reported'
 
 /*
@@ -226,6 +227,8 @@ export class CompanionStore {
 	/** Changes not yet written. */
 	#pending = false
 	#timer: ReturnType<typeof setTimeout> | null = null
+	/** Ends its saving as Obsidian quits, when the store closes. */
+	#notOnQuit = saveOnQuit(() => this.flush())
 	#queue: Promise<void> = Promise.resolve()
 	/** The local PDF's SHA-256 once worked out (to pick a side of a conflict); null before, or for a placeholder. */
 	#sha: string | null = null
@@ -405,6 +408,7 @@ export class CompanionStore {
 		if (this.#timer !== null) clearTimeout(this.#timer)
 		this.#timer = null
 		if (open.get(this.pdf) === this) open.delete(this.pdf)
+		this.#notOnQuit()
 		for (const ref of this.#events) this.app.vault.offref(ref)
 		this.#stopReconnect()
 		this.#events = []

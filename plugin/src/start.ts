@@ -32,6 +32,7 @@ import { registerUpdates } from './features/updates'
 import { registerVariables } from './features/variables'
 import type OxidianPlugin from './main'
 import { registerOwnTouches } from './shared/own-touches'
+import { registerQuitSaves } from './shared/quit-saves'
 import { sweepPropertyEditors, unmountPropertyEditors } from './shared/property-editors'
 import { OxidianSettingTab } from './settings/setting-tab'
 import { SettingsStore } from './settings/settings-store.svelte'
@@ -64,6 +65,7 @@ export async function startOxidian(plugin: OxidianPlugin): Promise<void> {
 	plugin.settings.onChange(() => applyCssVariables(plugin))
 	plugin.registerEvent(plugin.app.workspace.on('window-open', (_, win) => applyCssVariables(plugin, win.document)))
 
+	registerQuitSaves(plugin)
 	const variables = registerVariables(plugin)
 	const images = registerImageProperties(plugin, variables)
 	const locations = registerLocations(plugin, variables)

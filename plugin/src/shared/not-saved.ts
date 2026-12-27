@@ -23,6 +23,14 @@ export const toldAfter = 5000
  */
 export const copyOffer = (behind: boolean): string => `Copy gives the note’s text with them in${behind ? ', but it may lack what others changed since' : ''}.`
 
+/**
+ * What is said of something edited in the middle of a note that went without its latest changes.
+ * @param what - what it is
+ * @param note - the note it stands in, or an embed's own
+ * @param copy - whether it is offered to copy: as its whole block, which pasted into a note is that thing again
+ */
+export const lostInNote = (what: 'drawing' | 'spreadsheet', note: string, copy: boolean): string => `Oxidian: the ${what} you were editing in “${note}” couldn’t be saved, so your latest changes aren’t in the note.${copy ? ` Copy gives the ${what} with them in, to paste into a note.` : ''}`
+
 /** What the person has done in the view, for the notice: what they are to copy. */
 export type Done = 'typed' | 'drawn' | 'changed'
 

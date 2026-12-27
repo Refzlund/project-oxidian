@@ -29,7 +29,7 @@
 	  draws anew goes on editing with the card open (`comments/hosts/block-redraw.ts`).
 */
 
-import { Component, debounce, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Menu, Notice, Scope, setIcon, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
+import { Component, debounce, MarkdownRenderChild, MarkdownRenderer, Menu, Notice, Scope, setIcon, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
 import { sheetNotice } from './sheet-notice'
 import { mount, unmount, flushSync } from 'svelte'
 import type OxidianPlugin from '../../main'
@@ -52,7 +52,11 @@ import { registerShortcuts, SheetSession, type RenderedMarkdown, type SheetHost 
 import { vaultLinkTargets } from './link-suggest'
 import { propertySources } from '../variables/brace-suggest'
 import { appLocale, sheetOptionsFrom } from './sheet-options'
+import { BlockGone, BlockNote, savedAsItGoes } from '../../shared/block-note'
+import { lostInNote } from '../../shared/not-saved'
+import { reported } from '../../shared/reported'
 import { isModifierAlone } from '../../shared/modifier-keys'
+import { saveOnQuit } from '../../shared/quit-saves'
 import { openLink } from '../../shared/open-link'
 import { pluginColorHost } from '../../shared/color-host'
 import { anchorCell } from './sheet-charts'
@@ -77,6 +81,8 @@ import { openCommentsPanel } from '../comments/components/open-panel'
 interface SheetSource {
 	/** The note whose text holds the spreadsheet. */
 	path: string
+	/** That note's name now, or the last it had. */
+	name(): string
 	/**
 	 * Reads the note's text; `blockFrom` is where the block starts in it. `key` is the spreadsheet's own
 	 * text (the same key: the same spreadsheet), and `spreadsheet()` parses it, only when the key changed.
@@ -125,6 +131,8 @@ export class InlineSheet {
 	#session: SheetSession
 	#unmount: (() => void) | null = null
 	#editing = false
+	/** While editing: ends its saving as Obsidian quits (`saveOnQuit`). */
+	#notOnQuit: (() => void) | null = null
 	#saving = false
 	/** Counts saves started, so a reload can tell its read overlapped one. */
 	#saves = 0
@@ -389,6 +397,7 @@ export class InlineSheet {
 		}
 		const target = this.#target()
 		this.#editing = true
+		this.#notOnQuit = saveOnQuit(() => this.#saveNow())
 		if (target.kind === 'cells') {
 			this.#session.showSheet(target.sheetId)
 			const range = target.range ? shownArea(target.range, this.#session.usedSize(target.sheetId)) : null
@@ -402,12 +411,17 @@ export class InlineSheet {
 	/** Saves (when anything changed) and goes back to the table. */
 	async done() {
 		if (!this.#editing) return
-		this.#session.commitEdit(null)
-		this.#saveSoon.cancel()
-		await this.#save(false)
+		await this.#saveNow()
 		this.#stopEditing()
 		// Saving a block makes Live Preview draw it anew, which removes this one from the page.
 		if (this.container.isConnected) this.#show()
+	}
+
+	/** Saves what was made here, a cell still being typed in included. */
+	async #saveNow() {
+		this.#session.commitEdit(null)
+		this.#saveSoon.cancel()
+		await this.#save(false)
 	}
 
 	destroy() {
@@ -470,6 +484,8 @@ export class InlineSheet {
 
 	#stopEditing() {
 		this.#editing = false
+		this.#notOnQuit?.()
+		this.#notOnQuit = null
 		this.#popScope()
 		this.#showTarget()
 	}
@@ -522,7 +538,8 @@ export class InlineSheet {
 		this.#saving = true
 		const spreadsheet = this.#session.spreadsheet
 		try {
-			const saved = await this.source.save(spreadsheet, this.#base ?? spreadsheet, this.#session.workbook, final)
+			const save = (leaving: boolean) => this.source.save(spreadsheet, this.#base ?? spreadsheet, this.#session.workbook, leaving)
+			const saved = await (final ? savedAsItGoes(save) : save(false))
 			// Changes from elsewhere came in with the save: show them, unless more was typed meanwhile. Then the
 			// base stays what the session started from, so the next save merges them in again rather than
 			// reading the session's older cells as changes back.
@@ -532,10 +549,17 @@ export class InlineSheet {
 		} catch (error) {
 			this.#dirty = true
 			console.error('[Oxidian] Could not save the spreadsheet', error)
-			new Notice('Oxidian: the spreadsheet could not be saved. It is kept here; press Done to try again.')
+			if (final) this.#tellLost(spreadsheet)
+			else new Notice('Oxidian: the spreadsheet could not be saved. It is kept here; press Done to try again.')
 		} finally {
 			this.#saving = false
 		}
+	}
+
+	/** It went without its latest changes: said, with its block to copy. */
+	#tellLost(spreadsheet: Spreadsheet) {
+		const copy = reported('Spreadsheet: what couldn’t be saved could not be written out to copy.', () => sheetBlock(spreadsheet))
+		sheetNotice(lostInNote('spreadsheet', this.source.name(), copy !== undefined), { copy })
 	}
 
 	async #moveToNote() {
@@ -644,6 +668,7 @@ export class SheetEmbed extends Component {
 			this.containerEl.createDiv(),
 			{
 				path,
+				name: () => this.file.basename,
 				saveWhileEditing: true,
 				ownNote: true,
 				load: async () => {
@@ -771,6 +796,7 @@ async function renderNoteSection(plugin: OxidianPlugin, el: HTMLElement, file: T
 export class BlockSheet extends MarkdownRenderChild {
 	#inline: InlineSheet
 	#source: string
+	#note: BlockNote
 
 	constructor(
 		private plugin: OxidianPlugin,
@@ -784,14 +810,16 @@ export class BlockSheet extends MarkdownRenderChild {
 		super(el)
 		this.#source = source
 		const path = ctx.sourcePath
+		this.#note = new BlockNote(plugin.app, path, el)
 		this.#inline = new InlineSheet(
 			plugin,
 			el.createDiv(),
 			{
 				path,
+				name: () => this.#note.name,
 				saveWhileEditing: false,
 				load: async () => {
-					const text = await this.#noteText()
+					const text = await this.#note.text()
 					const source = this.#source
 					const spreadsheet = () => parseSheet(source)
 					if (text === null) return { key: source, spreadsheet, noteText: sheetBlock(spreadsheet()) }
@@ -800,7 +828,7 @@ export class BlockSheet extends MarkdownRenderChild {
 				external: (noteText, blockFrom) => (this.#isNotesOwnSheet() ? cells.resolver(path) : cells.resolverAt(path, noteText, blockFrom ?? this.#sectionOffset(noteText) ?? 0)),
 				save: (spreadsheet, _base, workbook, final) => this.#write(spreadsheet, workbook, final),
 				canEdit: async () => {
-					const text = await this.#noteText()
+					const text = await this.#note.text()
 					if (text !== null && this.#locate(text)) return null
 					return 'this spreadsheet is inside a callout, quote or list, so it can’t be saved back here. Move it out of there (or into a spreadsheet note) to edit it.'
 				},
@@ -808,7 +836,7 @@ export class BlockSheet extends MarkdownRenderChild {
 				toTable: (spreadsheet, workbook) => this.#toTable(spreadsheet, workbook),
 				// A spreadsheet note's own sheet, edited from its Markdown: other notes name its tabs.
 				sheetRenamed: (from, to) => {
-					const file = plugin.app.vault.getFileByPath(path)
+					const { file } = this.#note
 					if (file && this.#isNotesOwnSheet()) void followSheetRename(plugin.app, file, from, to, renameNotice)
 				},
 				writeWithBlock: (spreadsheet, workbook, section, anchor) => this.#writeWithBlock(spreadsheet, workbook, section, anchor)
@@ -848,27 +876,11 @@ export class BlockSheet extends MarkdownRenderChild {
 
 	/** Whether this block is a spreadsheet note's own sheet (its first block), shown as Markdown. */
 	#isNotesOwnSheet(): boolean {
-		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
+		const { file } = this.#note
 		if (!file || !hasSheetFlag(this.plugin.app.metadataCache.getFileCache(file)?.frontmatter)) return false
 		const info = this.ctx.getSectionInfo(this.containerEl)
 		if (!info) return true
 		return isNotesOwnSheet(info.text, lineOffset(info.text, info.lineStart), true)
-	}
-
-	/** The note's current text: from its open editor if there is one (it may not be saved yet). */
-	async #noteText(): Promise<string | null> {
-		const editor = this.#editorView()
-		if (editor) return editor.editor.getValue()
-		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
-		return file ? this.plugin.app.vault.cachedRead(file) : null
-	}
-
-	#editorView(): MarkdownView | null {
-		for (const leaf of this.plugin.app.workspace.getLeavesOfType('markdown')) {
-			const view = leaf.view
-			if (view instanceof MarkdownView && view.file?.path === this.ctx.sourcePath && view.getMode() === 'source') return view
-		}
-		return null
 	}
 
 	/** Where Obsidian says this block's section starts, as an offset into `text`. */
@@ -879,35 +891,6 @@ export class BlockSheet extends MarkdownRenderChild {
 
 	#locate(text: string) {
 		return locateSheetBlock(text, this.#source, this.#sectionOffset(text))
-	}
-
-	/**
-	 * Changes the note: through its open editor (keeping cursor and undo), or on disk. `onDisk`: when the
-	 * block is going away with the note, whose editor may already have saved for the last time.
-	 */
-	async #replace(transform: (text: string, block: { from: number; to: number }) => string | null, onDisk = false): Promise<boolean> {
-		const view = onDisk ? null : this.#editorView()
-		if (view) {
-			const text = view.editor.getValue()
-			const block = this.#locate(text)
-			if (!block) return false
-			const next = transform(text, block)
-			if (next === null) return false
-			// Only what changed is replaced, so the editor keeps its cursor and undo history.
-			const { from, to, insert } = changedRange(text, next)
-			view.editor.replaceRange(insert, view.editor.offsetToPos(from), view.editor.offsetToPos(to))
-			return true
-		}
-		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
-		if (!file) return false
-		let done = false
-		await this.plugin.app.vault.process(file, (text) => {
-			const block = this.#locate(text)
-			const next = block ? transform(text, block) : null
-			done = next !== null
-			return next ?? text
-		})
-		return done
 	}
 
 	/** The note's text with this block holding `spreadsheet`, or null when the block isn't found (or isn't closed). */
@@ -924,8 +907,8 @@ export class BlockSheet extends MarkdownRenderChild {
 
 	async #write(spreadsheet: Spreadsheet, workbook: Workbook, final: boolean) {
 		const ownSheet = this.#isNotesOwnSheet()
-		const ok = await this.#replace((text) => this.#rewritten(text, spreadsheet, workbook, ownSheet), final)
-		if (!ok) throw new Error('The spreadsheet block was not found in the note any more')
+		const ok = await this.#note.change((text) => this.#rewritten(text, spreadsheet, workbook, ownSheet), final)
+		if (!ok) throw new BlockGone('The spreadsheet block was not found in the note any more')
 		this.#source = blockSource(spreadsheet)
 	}
 
@@ -958,7 +941,10 @@ export class BlockSheet extends MarkdownRenderChild {
 		// The embed only shows as a spreadsheet once Obsidian has read the new note's properties.
 		await waitForMetadata(this.plugin.app, file)
 		const link = this.plugin.app.fileManager.generateMarkdownLink(file, this.ctx.sourcePath)
-		const ok = await this.#replace((text, block) => text.slice(0, block.from) + `!${link}` + text.slice(block.to))
+		const ok = await this.#note.change((text) => {
+			const block = this.#locate(text)
+			return block && text.slice(0, block.from) + `!${link}` + text.slice(block.to)
+		})
 		if (!ok) new Notice(`Oxidian: created ${file.basename}, but the block couldn't be replaced in this note.`)
 	}
 
@@ -970,8 +956,9 @@ export class BlockSheet extends MarkdownRenderChild {
 		}
 		// The looks go as marks, their rules into the note's formatting section, in the same write. An
 		// unclosed block is left alone, as #write leaves it: where it ends isn't known.
-		const ok = await this.#replace((text, block) => {
-			if (!findSheetBlocks(text).find((b) => b.from === block.from)?.closed) return null
+		const ok = await this.#note.change((text) => {
+			const block = this.#locate(text)
+			if (!block?.closed) return null
 			return applyEdits(text, styledTableEdits(text, block.from, block.to, (markersFor) => blockAsMarkdown(spreadsheet, workbook, markersFor), marksOn()))
 		})
 		if (!ok) new Notice('Oxidian: the spreadsheet block was not found in the note any more.')

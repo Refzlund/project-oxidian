@@ -13,13 +13,17 @@ import type { Spreadsheet } from './model'
 
 /** An element: enough of Obsidian's DOM helpers for the embed's frame; draws nothing. */
 class ElementStandIn {
+	/** What a press of each button does, in the order they were made: an embed's first is "Edit". */
+	static presses: ((event: unknown) => void)[] = []
 	style: Record<string, string> = {}
 	isConnected = true
 	addClass() {}
 	toggleClass() {}
 	toggle() {}
 	empty() {}
-	addEventListener() {}
+	addEventListener(type: string, heard: (event: unknown) => void) {
+		if (type === 'click') ElementStandIn.presses.push(heard)
+	}
 	querySelector() {
 		return null
 	}
@@ -49,6 +53,7 @@ class SessionStandIn {
 	refreshes = 0
 	loads = 0
 	markdown = { clear() {}, clearValues() {} }
+	showSheet() {}
 	constructor(
 		public host: { sheetRenamed?(from: string, to: string): void },
 		public onChange: () => void = () => {}
@@ -94,6 +99,8 @@ mock.module('obsidian', () => ({
 	},
 	MarkdownRenderer: { render: async () => {} },
 	MarkdownView: class {},
+	TextFileView: class {},
+	Platform: {},
 	Menu: class {},
 	Modal: class {},
 	Setting: class {},
@@ -121,6 +128,7 @@ const notices: string[] = []
 mock.module(here('../drawings/rename-notice.ts'), () => ({ renameNotice: (text: string) => void notices.push(text) }))
 
 const { SheetEmbed } = await import('./inline-sheet')
+const { quitObsidian } = await import('../../testing/quit')
 
 /** Links and embeds in a note's text, as Obsidian's metadata cache lists them. */
 function linksIn(text: string) {
@@ -222,6 +230,21 @@ describe('saving an embed while things change elsewhere', () => {
 		const disk = readSheetNote(vault.text('Budget')).spreadsheet
 		expect(disk.cells.find((c) => c.cell === 'C1')?.input).toBe('mine')
 		expect(b1(disk)).toBe('theirs')
+	})
+
+	test('Obsidian quits before the embed’s next save: it saves now, beside another device’s change', async () => {
+		const vault = fakeVault({ Budget: { text: plainSheet({ A1: '1', B1: 'b' }), frontmatter: { 'oxidian-sheet': true } }, Other: { text: '' } })
+		ElementStandIn.presses.length = 0
+		await new SheetEmbed(vault.plugin as never, vault.cells as never, { containerEl: new ElementStandIn() as never }, vault.file('Budget'), '').loadFile()
+		const session = sessions.at(-1)! as SessionStandIn & { onChange: () => void }
+		ElementStandIn.presses[0]({ preventDefault() {}, stopPropagation() {} })
+		await settle()
+		vault.write('Budget', plainSheet({ A1: '1', B1: 'theirs' }))
+		session.spreadsheet = setInput(session.spreadsheet, 's1', { row: 0, col: 0 }, 'ours')
+		session.onChange()
+		await quitObsidian()
+		const disk = readSheetNote(vault.text('Budget')).spreadsheet
+		expect(disk.cells.map((c) => c.input)).toEqual(['ours', 'theirs'])
 	})
 
 	test('a save that throws keeps the change unsaved: the save as the embed goes away writes it', async () => {

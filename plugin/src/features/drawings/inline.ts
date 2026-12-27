@@ -1,7 +1,11 @@
 import { onValuesArrived } from '../../shared/values-arrived'
-import { Component, debounce, Keymap, MarkdownRenderChild, MarkdownView, Notice, Scope, setIcon, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
+import { Component, debounce, Keymap, MarkdownRenderChild, Notice, Scope, setIcon, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
+import { BlockGone, BlockNote, savedAsItGoes } from '../../shared/block-note'
+import { lostInNote } from '../../shared/not-saved'
+import { reported } from '../../shared/reported'
+import { saveOnQuit } from '../../shared/quit-saves'
 import { changedRange, drawingBlock, drawingProperty, findDrawingBlocks, hasDrawingFlag, lineOffset, locateBlock, newDrawingNote, parseDrawing, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
 import { mergeDrawings } from './merge'
 import { mountDrawing } from './mount'
@@ -25,6 +29,7 @@ import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { confirmChoice } from '../../shared/confirm-choice'
 import { DrawingCommentHost } from './comment-host'
 import { openCommentsPanel } from '../comments/components/open-panel'
+import { sheetNotice } from '../sheets/sheet-notice'
 import { pluginColorHost } from '../../shared/color-host'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
@@ -32,6 +37,8 @@ import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../co
 interface Source {
 	/** The note whose text holds the drawing (and decides its values). */
 	path: string
+	/** That note's name now, or the last it had. */
+	name(): string
 	/** Reads the drawing and the note's text; `blockFrom` is where its block starts in that text. */
 	load(): Promise<{ drawing: ParsedDrawing; noteText: string; blockFrom?: number } | null>
 	/**
@@ -85,6 +92,8 @@ export class InlineDrawing {
 	/** Stops following the settings (`destroy`). */
 	#settingsOff: () => void
 	#editing = false
+	/** While editing: ends its saving as Obsidian quits (`saveOnQuit`). */
+	#notOnQuit: (() => void) | null = null
 	#saving = false
 	/** Counts saves started, so a reload can tell its read overlapped one. */
 	#saves = 0
@@ -257,6 +266,7 @@ export class InlineDrawing {
 			return
 		}
 		this.#editing = true
+		this.#notOnQuit = saveOnQuit(() => this.#saveNow())
 		// A frame's embed opens the editor on that frame.
 		if (this.options.frame) this.#session.pendingFrame = this.options.frame
 		this.#pushScope()
@@ -265,12 +275,17 @@ export class InlineDrawing {
 
 	async done() {
 		if (!this.#editing) return
-		this.#session.finishTyping?.()
-		this.#saveSoon.cancel()
-		await this.#save(false)
+		await this.#saveNow()
 		this.#stopEditing()
 		// Saving a block makes Live Preview draw it anew, which removes this one from the page.
 		if (this.container.isConnected) this.#show()
+	}
+
+	/** Saves what was made here, a text still being typed included. */
+	async #saveNow() {
+		this.#session.finishTyping?.()
+		this.#saveSoon.cancel()
+		await this.#save(false)
 	}
 
 	destroy() {
@@ -374,6 +389,8 @@ export class InlineDrawing {
 
 	#stopEditing() {
 		this.#editing = false
+		this.#notOnQuit?.()
+		this.#notOnQuit = null
 		this.#popScope()
 	}
 
@@ -403,17 +420,25 @@ export class InlineDrawing {
 		this.#saving = true
 		const drawing = this.#session.drawing
 		try {
-			const saved = await this.source.save(drawing, this.#base ?? drawing, final)
+			const save = (leaving: boolean) => this.source.save(drawing, this.#base ?? drawing, leaving)
+			const saved = await (final ? savedAsItGoes(save) : save(false))
 			this.#base = saved ?? drawing
 			// Changes from elsewhere came in with the save: show them, unless more was drawn meanwhile.
 			if (saved && saved !== drawing && !this.#dirty) this.#session.drawing = saved
 		} catch (error) {
 			this.#dirty = true
 			console.error('[Oxidian] Could not save the drawing', error)
-			new Notice('Oxidian: the drawing could not be saved. It is kept here; press Done to try again.')
+			if (final) this.#tellLost(drawing)
+			else new Notice('Oxidian: the drawing could not be saved. It is kept here; press Done to try again.')
 		} finally {
 			this.#saving = false
 		}
+	}
+
+	/** It went without its latest changes: said, with its block to copy. */
+	#tellLost(drawing: ParsedDrawing) {
+		const copy = reported('Drawing: what couldn’t be saved could not be written out to copy.', () => drawingBlock(drawing))
+		sheetNotice(lostInNote('drawing', this.source.name(), copy !== undefined), { copy })
 	}
 
 	async #moveToNote() {
@@ -459,6 +484,7 @@ export class DrawingEmbed extends Component {
 				this.containerEl.createDiv(),
 				{
 					path: this.file.path,
+					name: () => this.file.basename,
 					saveWhileEditing: true,
 					ownNote: true,
 					load: async () => {
@@ -522,6 +548,7 @@ export class DrawingEmbed extends Component {
 export class BlockDrawing extends MarkdownRenderChild {
 	#inline: InlineDrawing
 	#source: string
+	#note: BlockNote
 	/** The note's text as last read or written, for its comments (a block's threads are the note's). */
 	#text = ''
 
@@ -534,11 +561,13 @@ export class BlockDrawing extends MarkdownRenderChild {
 	) {
 		super(el)
 		this.#source = source
+		this.#note = new BlockNote(plugin.app, ctx.sourcePath, el)
 		this.#inline = new InlineDrawing(plugin, service, el.createDiv(), {
 			path: ctx.sourcePath,
+			name: () => this.#note.name,
 			saveWhileEditing: false,
 			load: async () => {
-				const text = await this.#noteText()
+				const text = await this.#note.text()
 				const drawing = parseDrawing(this.#source)
 				this.#text = text ?? ''
 				if (text === null) return { drawing, noteText: drawingBlock(drawing) }
@@ -547,7 +576,7 @@ export class BlockDrawing extends MarkdownRenderChild {
 			},
 			save: (drawing, _base, final) => this.#write(drawing, final),
 			canEdit: async () => {
-				const text = await this.#noteText()
+				const text = await this.#note.text()
 				if (text !== null && this.#locate(text)) return null
 				return 'this drawing is inside a callout, quote or list, so it can\u2019t be saved back here. Move it out of there (or into a drawing note) to edit it.'
 			},
@@ -606,60 +635,15 @@ export class BlockDrawing extends MarkdownRenderChild {
 
 	#refresh = debounce(() => void this.#inline.reload(), 300, true)
 
-	/** The note's current text: from its open editor if there is one (it may not be saved yet). */
-	async #noteText(): Promise<string | null> {
-		const editor = this.#editorView()
-		if (editor) return editor.editor.getValue()
-		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
-		return file ? this.plugin.app.vault.cachedRead(file) : null
-	}
-
-	#editorView(): MarkdownView | null {
-		for (const leaf of this.plugin.app.workspace.getLeavesOfType('markdown')) {
-			const view = leaf.view
-			if (view instanceof MarkdownView && view.file?.path === this.ctx.sourcePath && view.getMode() === 'source') return view
-		}
-		return null
-	}
-
 	#locate(text: string) {
 		const info = this.ctx.getSectionInfo(this.containerEl)
 		const near = info ? lineOffset(text, info.lineStart) : undefined
 		return locateBlock(text, this.#source, near)
 	}
 
-	/**
-	 * Changes the note: through its open editor (keeping cursor and undo), or on disk. `onDisk`: when the
-	 * drawing is going away with the note, whose editor may already have saved for the last time.
-	 */
-	async #replace(transform: (text: string, block: { from: number; to: number }) => string | null, onDisk = false): Promise<boolean> {
-		const view = onDisk ? null : this.#editorView()
-		if (view) {
-			const text = view.editor.getValue()
-			const block = this.#locate(text)
-			if (!block) return false
-			const next = transform(text, block)
-			if (next === null) return false
-			// Only what changed is replaced, so the editor keeps its cursor and undo history.
-			const { from, to, insert } = changedRange(text, next)
-			view.editor.replaceRange(insert, view.editor.offsetToPos(from), view.editor.offsetToPos(to))
-			return true
-		}
-		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
-		if (!file) return false
-		let done = false
-		await this.plugin.app.vault.process(file, (text) => {
-			const block = this.#locate(text)
-			const next = block ? transform(text, block) : null
-			done = next !== null
-			return next ?? text
-		})
-		return done
-	}
-
 	/** Whether the note is a drawing note (its first block is its own drawing, shown here as Markdown). */
 	#isDrawingNote(): boolean {
-		const file = this.plugin.app.vault.getFileByPath(this.ctx.sourcePath)
+		const { file } = this.#note
 		return hasDrawingFlag(file ? this.plugin.app.metadataCache.getFileCache(file)?.frontmatter : null)
 	}
 
@@ -677,11 +661,8 @@ export class BlockDrawing extends MarkdownRenderChild {
 
 	async #write(drawing: ParsedDrawing, final: boolean) {
 		const isDrawingNote = this.#isDrawingNote()
-		// Going away (the note closing, or redrawn): straight to disk, since a closing editor may already
-		// have saved for the last time. Obsidian merges it into the editor if that's still open.
-		const onDisk = final
-		const ok = await this.#replace((text) => this.#rewritten(text, drawing, isDrawingNote), onDisk)
-		if (!ok) throw new Error('The drawing block was not found in the note any more')
+		const ok = await this.#note.change((text) => this.#rewritten(text, drawing, isDrawingNote), final)
+		if (!ok) throw new BlockGone('The drawing block was not found in the note any more')
 		this.#source = innerSource(drawing)
 	}
 
@@ -690,7 +671,10 @@ export class BlockDrawing extends MarkdownRenderChild {
 		// The embed only shows as a drawing once Obsidian has read the new note's properties.
 		await waitForMetadata(this.plugin, file)
 		const link = this.plugin.app.fileManager.generateMarkdownLink(file, this.ctx.sourcePath)
-		const ok = await this.#replace((text, block) => text.slice(0, block.from) + `!${link}` + text.slice(block.to))
+		const ok = await this.#note.change((text) => {
+			const block = this.#locate(text)
+			return block && text.slice(0, block.from) + `!${link}` + text.slice(block.to)
+		})
 		if (!ok) new Notice(`Oxidian: created ${file.basename}, but the block couldn't be replaced in this note.`)
 	}
 }

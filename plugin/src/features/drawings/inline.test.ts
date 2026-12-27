@@ -125,7 +125,7 @@ async function blockInOpenNote(readOnly = false, closed = false, { live: isLive 
 	const live = isLive ? liveEditorWith(onDisk) : null
 	const shown = live ?? cm
 	const file = { path: 'Plan.md', basename: 'Plan', extension: 'md' }
-	const view = Object.assign(new MarkdownViewStandIn(), { file, getMode: () => 'source', editor: { cm: shown, getValue: () => shown.state.doc.toString() } })
+	const view = Object.assign(new MarkdownViewStandIn(), { containerEl: { contains: () => true }, file, getMode: () => 'source', editor: { cm: shown, getValue: () => shown.state.doc.toString() } })
 	const noEvents = { on: () => ({}) }
 	const app = {
 		vault: {

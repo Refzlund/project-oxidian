@@ -10,6 +10,7 @@ import { readCompanionFiles } from './companion-files'
 import type { CompanionSource, CompanionStore as Store } from './companion-store.svelte'
 import { setOnDemandFiles } from './on-demand'
 import { fakeVault, FakeFile } from '../testing/fake-vault'
+import { quitObsidian } from '../../../testing/quit'
 
 /*
 	The companion store against a vault in memory (`testing/fake-vault.ts`), and a PDF given as its fingerprint and
@@ -58,6 +59,23 @@ describe('the companion store', () => {
 		expect(saved.annotations).toEqual([expect.objectContaining({ id: 's1', page: 2, x: 630, y: 520 })])
 		expect(store.exists).toBe(true)
 		await store.close(from)
+	})
+
+	// Mutants killed: left to the save 1.5 s later; a store that closed still asked.
+	test('an annotation made just before Obsidian quits is in the note by the time it is through', async () => {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		store.add(stroke('s1', 1))
+		await quitObsidian()
+		expect(readCompanionNote(vault.text('Paper.pdf.annotations.md')!).companion.annotations.map(({ id }) => id)).toEqual(['s1'])
+		await store.close(from)
+		let asked = false
+		store.flush = async () => void (asked = true)
+		await quitObsidian()
+		expect(asked).toBe(false)
 	})
 
 	test("its own write isn't taken for a change made elsewhere; one made elsewhere is shown", async () => {

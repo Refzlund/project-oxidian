@@ -435,7 +435,7 @@ describe('a block’s comments with its note open in an editor (mutant: written 
 		const cm = editorWith(onDisk, readOnly)
 		const live = isLive ? liveEditorWith(onDisk) : null
 		const shown = live ?? cm
-		const view = Object.assign(Object.create(MarkdownView.prototype), { file: { path: 'Plan.md' }, getMode: () => 'source', editor: { cm: shown, getValue: () => shown.state.doc.toString() } })
+		const view = Object.assign(Object.create(MarkdownView.prototype), { containerEl: { contains: () => true }, file: { path: 'Plan.md' }, getMode: () => 'source', editor: { cm: shown, getValue: () => shown.state.doc.toString() } })
 		vault.app.workspace.getLeavesOfType = ((type: string) => (type === 'markdown' ? [{ view }] : [])) as never
 		Object.assign(vault.plugin, { comments: { attach: () => () => {}, gate: () => null } })
 		Object.assign(globalThis, { createDiv: () => new ElementStandIn() })
