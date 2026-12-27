@@ -846,7 +846,7 @@ export class Files {
 			joins.join();
 			return { ok: false, code: 'path-taken', current: this.meta(reader, getFile(this.sql, joins.first.file_id)!, 'edit'), joined: true, ...(joins.had ? { had: joins.had } : {}) };
 		}
-		const made = this.makeNote(reader, pdfs?.path ? { ...op, path: pdfs.path } : op, updates, notes, !!pdfs?.atOnce);
+		const made = this.makeNote(reader, pdfs?.path ? { ...op, path: pdfs.path } : op, updates, notes, { atOnce: !!pdfs?.atOnce, passes: !!joins });
 		if (!joins) return made;
 		// → KEY: joined, but not at the path its device has it at: made there and deleted at once. That is what every device understands: it
 		//   takes its file away, or sends it again if more was drawn in it meanwhile.
@@ -855,8 +855,8 @@ export class Files {
 		return gone;
 	}
 
-	/** `atOnce`: `Annotations.atOnce`. */
-	private makeNote(reader: Reader, op: Extract<CommitOp, { op: 'note' }>, updates: Uint8Array[], notes: NoteSink, atOnce: boolean): Extract<CommitResult, { ok: true }> {
+	/** `atOnce`: `Annotations.atOnce`. `passes`: it's deleted at once, as another note has all it holds. */
+	private makeNote(reader: Reader, op: Extract<CommitOp, { op: 'note' }>, updates: Uint8Array[], notes: NoteSink, { atOnce, passes }: { atOnce: boolean; passes: boolean }): Extract<CommitResult, { ok: true }> {
 		const cls = this.classify(reader, op.path);
 		this.beforeWrite(reader, this.device, op.path, 'note');
 		const scope = scopeOf(cls);
@@ -874,6 +874,8 @@ export class Files {
 			key
 		);
 		const facts = notes.create(fileId, updates, op.path);
+		// (What it embeds, the other one does from now on: with this one deleted, a picture would wait as one that nothing shows any more.)
+		if (passes) facts.facts = JSON.stringify({ ...JSON.parse(facts.facts), embeds: [] });
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 		this.sharing.lastShown.lettingGo(getFile(this.sql, fileId)!, facts.facts, editorOf(reader));
 		this.log(fileId, 'note', op.path);

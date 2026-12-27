@@ -235,6 +235,21 @@ describe('a PDF that moved or went', () => {
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['a1', 'b1'] });
 	});
 
+	test.each(['before', 'after'])('a picture that a second one shows, which came %s it, goes to everybody as the note that has it now', async (when) => {
+		await withNote('a1');
+		for (const path of [pdf, note]) {
+			const to = path.replace('Papers/', 'Read/');
+			await arthur.fs.rename(path, to);
+			arthur.engine.fileRenamed(path, to);
+		}
+		await arthur.engine.syncNow();
+		const send = [() => sent(basia, note, `${madeFor(5, stroke('b1'))}![[seen.png]]\n`), () => (basia.fs.put('Pictures/seen.png', 'a picture'), basia.engine.syncNow())];
+		for (const next of when === 'before' ? send.reverse() : send) await next();
+		await world.settle();
+		for (const d of [arthur, carl]) expect(d.fs.files.has('Pictures/seen.png')).toBe(true);
+		expect(await basia.engine.api.heldFiles()).toEqual([]);
+	});
+
 	test('while a second one’s answer got lost: what was drawn since goes in there too', async () => {
 		await withNote('a1');
 		expect(await sent(basia, note, madeFor(5, stroke('b1')))).toMatchObject({ joined: true });
