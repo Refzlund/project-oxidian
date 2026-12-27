@@ -1,9 +1,11 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { SyncError } from '@oxidian/protocol'
 import { idsIn, pdfOfNote } from '@oxidian/notes/pdf-notes'
 import { NoteMerges } from '@oxidian/sync-client'
 import { offline, online, until, World, type JoinOptions, type TestDevice } from '../../../../../server/tests/harness'
+import { emptyCompanion, readCompanionNote, writeCompanionNote } from '../core/companion'
 import { companionNoteMerge } from '../core/note-merge'
+import type { Annotation, CompanionHeader } from '../core/types'
 
 /**
  * What a device does with its annotations note for a PDF that has one already (`sendSecond` and `joinedWith` in the sync client): they
@@ -123,4 +125,82 @@ test('one the server won’t take there is kept as a copy, and the first one com
 	await world.settle()
 	expect(basia.fs.text(note)).toBe(arthur.fs.text(note))
 	expect(basia.events.filter(({ type }) => type === 'conflict')).toHaveLength(1)
+})
+
+test('notes as PDFs write them, with text boxes and the version of the PDF, are one with everything in it', async () => {
+	const box = (id: string, text: string) => ({ id, type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text }) as unknown as Annotation
+	const written = (annotations: Annotation[], header: Partial<CompanionHeader>) => {
+		const companion = emptyCompanion()
+		return writeCompanionNote(null, { ...companion, header: { ...companion.header, ...header }, annotations }, 'Paper.pdf')
+	}
+	await start()
+	await offline(basia)
+	arthur.fs.put(note, written([box('a1', 'His words')], {}))
+	basia.fs.put(note, written([box('b1', 'Her words')], { sha256: 'a'.repeat(64), size: 5, pages: 1 }))
+	await world.settle()
+	await online(basia)
+	await world.settle(6)
+	expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1'] })
+	const text = arthur.fs.text(note)!
+	expect(basia.fs.text(note)).toBe(text)
+	expect(readCompanionNote(text).companion.header).toMatchObject({ sha256: 'a'.repeat(64), pages: 1 })
+	// (Listed below the marks too, where the search finds them.)
+	for (const words of ['His words', 'Her words']) expect(text.split(words)).toHaveLength(3)
+})
+
+describe('the answer to her first save got lost', () => {
+	const typed = (id: string, text: string) => JSON.stringify({ id, type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text })
+
+	/**
+	 * Her first save arrives, its answer doesn't, and nothing goes through until the note is `then`.
+	 * @param arthurs - what he drew before that; null when he has no note
+	 */
+	async function lostAnswer(first: string, then: string, arthurs: string | null = noteWith(stroke('a1'))) {
+		let lose = false
+		let down = false
+		await start({
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				if (down) throw new TypeError('network')
+				const response = await fetch(input as string, init)
+				if (!lose || !String(input).endsWith('/commit')) return response
+				down = true
+				throw new TypeError('network')
+			}) as typeof fetch
+		})
+		await offline(basia)
+		basia.fs.put(note, first)
+		if (arthurs) arthur.fs.put(note, arthurs)
+		await world.settle()
+		lose = true
+		void online(basia)
+		await until(() => down)
+		await world.settle()
+		basia.fs.put(note, then)
+		lose = down = false
+		await world.settle(8)
+		return arthur.fs.text(note)!
+	}
+
+	test('a mark that she deleted since stays deleted', async () => {
+		await lostAnswer(noteWith(stroke('b1'), stroke('b2')), noteWith(stroke('b1')))
+		expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1'] })
+	})
+
+	test('so does her only one, with another drawn since', async () => {
+		await lostAnswer(noteWith(stroke('b1')), noteWith(stroke('b2')))
+		expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b2'] })
+	})
+
+	test('what she went on typing in a mark is what everybody has', async () => {
+		const text = await lostAnswer(noteWith(typed('b1', 'H')), noteWith(typed('b1', 'Hello, this is what I meant')))
+		expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1'] })
+		expect(text).toContain(typed('b1', 'Hello, this is what I meant'))
+		expect(text).not.toContain(typed('b1', 'H'))
+	})
+
+	test('the same with nobody else’s note there', async () => {
+		const text = await lostAnswer(noteWith(typed('b1', 'H'), stroke('b2')), noteWith(typed('b1', 'Hello, this is what I meant')), null)
+		expect(oneAndQuiet()).toEqual({ [note]: ['b1'] })
+		expect(text).toContain(typed('b1', 'Hello, this is what I meant'))
+	})
 })

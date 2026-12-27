@@ -5,6 +5,7 @@ import { classify, type Ctx } from './context';
 import { inRepo } from './git-repos';
 import { newNote, noteCreated, type NewNote } from './note-sync';
 import type { KeyedPool } from './pool';
+import { sending } from './sent-before';
 import type { Uploaded } from './transfers';
 
 /**
@@ -182,6 +183,7 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 		return [...left, ...ready.map((r) => r.path)];
 	}
 	if (!ready.length) return left;
+	for (const { item, made } of notes) await sending(ctx, item.path, made.text);
 	const results = await ctx.api.commit(
 		ready.map((r) => r.op),
 		ctx.notes.markerForCommit()

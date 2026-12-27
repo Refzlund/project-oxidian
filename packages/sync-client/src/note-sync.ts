@@ -7,6 +7,7 @@ import { mayComeBack, noteDeletedThere } from './deleted-there';
 import type { Older } from './just-written';
 import type { Stat } from './ports';
 import { putOver } from './put-over';
+import { answered, sending, sentText, unanswered } from './sent-before';
 import { replaceNote } from './swap';
 import { GIVES_WAY, unchanged, type TreeRecord } from './tree';
 
@@ -36,6 +37,7 @@ async function agree(ctx: Ctx, path: string, fileId: string, version: number, te
 	await ctx.notes.saved(fileId);
 	await ctx.store.set(`text:${fileId}`, text);
 	ctx.savedOpen.delete(fileId);
+	if (!ctx.tree.get(path)) await answered(ctx, path);
 	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? (onDisk ? 0 : -1) });
 	if (ctx.gone) await ctx.gone.came(path);
 }
@@ -99,6 +101,7 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	const stat = await ctx.fs.stat(path);
 	if (stat) return readIn(ctx, path, stat, byContent);
 	ctx.asPut.forget(path);
+	await answered(ctx, path);
 	const rec = ctx.tree.get(path);
 	// Moved in the vault, with the move still queued behind this: a delete now would make the move a new note,
 	// without the note's id and history, nor any edit from elsewhere since. The move decides.
@@ -266,6 +269,7 @@ async function createNote(ctx: Ctx, path: string, text: string): Promise<void> {
 	if (!(await mayComeBack(ctx, path))) return;
 	const made = await newNote(ctx, path, text);
 	if (!made) return syncBlob(ctx, path, undefined);
+	await sending(ctx, path, made.text);
 	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
 	if (!result.ok && result.code === 'bad-request' && (await exactAfterAll(ctx, path))) {
 		made.docs.forEach((d) => d.destroy());
@@ -313,7 +317,7 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
 	const mtime = stat?.mtime ?? 0;
 	// Obsidian made it empty: the server holds it while it's typed, whatever it holds now (see `MadeEmpty`).
 	const word = ctx.madeEmpty.has(path) ? { madeEmpty: true, ...(await ctx.mayBe.of(path, { text: '' })) } : await ctx.asPut.wordOf(ctx, path, { text });
-	const made = { ...word, ...ctx.madeEmpty.word(path) };
+	const made = { ...word, ...ctx.madeEmpty.word(path), ...(await unanswered(ctx, path)) };
 	const op =
 		docs.length > 1
 			? { op: 'note' as const, path, update: '', mtime, segments: docs.map((d) => toBase64(Y.encodeStateAsUpdate(d))), ...made }
@@ -328,6 +332,8 @@ export async function newNote(ctx: Ctx, path: string, text: string): Promise<New
  */
 export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result: CommitResult): Promise<void> {
 	const { docs, text } = made;
+	const had = !result.ok && result.had ? await sentText(ctx, path, result.had) : text;
+	await answered(ctx, path);
 	if (result.ok) {
 		ctx.asPut.forget(path);
 		ctx.madeEmpty.forget(path);
@@ -362,7 +368,7 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 	if (result.code === 'path-taken' && result.current) {
 		// Another device made a note at this path first. Same text: it's the same note. Otherwise ours is a copy.
 		await ctx.notes.sync(result.current.fileId);
-		if (result.joined) return joinedWith(ctx, path, text, result.current);
+		if (result.joined && had !== null) return joinedWith(ctx, path, had, result.current);
 		const theirText = await ctx.notes.text(result.current.fileId);
 		if (theirText !== text) {
 			const copy = await conflictPath(ctx, path);
@@ -378,12 +384,15 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 	reportRefused(ctx, path, result);
 }
 
-/** This device's annotations note `text` is in the first one its PDF has (`CommitResult.joined`), synced just now: the file is that one's from here on. */
+/**
+ * This device's annotations note is in the first one its PDF has (`CommitResult.joined`), synced just now: the file is that one's from here on.
+ * @param text - what that one has of it: what was sent now, or with an earlier commit (`CommitResult.had`)
+ */
 async function joinedWith(ctx: Ctx, path: string, text: string, first: FileMeta): Promise<void> {
 	ctx.asPut.forget(path);
 	ctx.madeEmpty.forget(path);
 	ctx.leaving.went(path);
-	// What was sent is what the note and the file have in common, so a mark saved since goes in as a change to that.
+	// That is what the note and the file have in common, so what was drawn, changed or deleted since goes in as a change to it.
 	await agree(ctx, path, first.fileId, first.version, text, false);
 	await writeNote(ctx, first.fileId, first);
 	ctx.events.emit('note-created', { path });
@@ -398,8 +407,10 @@ async function sendSecond(ctx: Ctx, path: string, stat: Stat, text: string): Pro
 	if (!(await ctx.leaving.mayGo(path, stat, await textHash(text)))) return false;
 	const made = await newNote(ctx, path, text);
 	if (!made) return false;
+	await sending(ctx, path, made.text);
 	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
 	if (!result.ok && !result.joined) {
+		await answered(ctx, path);
 		made.docs.forEach((d) => d.destroy());
 		return false;
 	}
