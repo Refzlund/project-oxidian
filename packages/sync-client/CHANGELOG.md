@@ -1,5 +1,36 @@
 # @oxidian/sync-client
 
+## 0.6.14
+
+### Patch Changes
+
+- d62017a: Oxidian now always asks before "Don't keep on this device" removes files. While sync was still loading, or still going through your files for the first time on a new device, it could remove them without asking. When it may not know of all files there yet, the question says so. Holding down Enter no longer answers a question by itself either.
+- b2909ca: In a spreadsheet that several people have open, everyone sees what someone types in a cell as they type it, letter by letter, over the cell and in the formula bar. Until now a cell showed only after Enter.
+  
+  - What is typed isn't in the note until it is entered. Escape takes it away for everyone at once. Closing the note enters it, as before. When the connection breaks off in the middle, it goes by itself: after about two seconds, or up to twelve when nothing more was typed for a while.
+  - When rows or columns are moved, inserted or sorted meanwhile, the text stays with its own row. Where Oxidian can't be certain which row that is, it hides the text for a moment.
+  - Two people can type in the same cell. Each keeps their own text, and what is entered last stands.
+  - Someone with an older version of Oxidian goes on as before: they see who is typing where, and the text once it is entered.
+- 10150f1: What you write without a connection now also reaches your other devices when this device was put back to an earlier state before, for example a whole phone or computer from a backup. Some of it could stay on that device, and nothing said so.
+- 7521d1d: Drawings: a shape that several people change at the same moment no longer disappears for all of them.
+  
+  - Two people who moved, resized or typed in the same shape at once could see it vanish a moment later, though nobody had deleted it. Now one of the two changes is shown, the same one for everybody.
+  - When both had written words in it, only one person's words are shown. The other person is told so.
+  - Whoever opens the drawing while words are hidden in it is told as well. So is whoever changes the shape in a way that takes those words out of the note.
+  - The notice shows the hidden words, and you can copy them. Now and then it comes twice. It doesn't come if you wrote the words and then closed and opened the drawing again before the other person's change reached you.
+  - When one deletes a shape while another changes it, it stays, as it was changed.
+  - This is for drawings opened as a note of their own. Everybody in the drawing needs this version. It's rarer as soon as one of them has it. (In a note with Windows line endings it can still happen, seldom.)
+- 9d24677: What you write in a note that you may only read, or paste into one that gets too large, is no longer lost when the connection drops at that very moment. The words stay in the note until you are connected again. Then they are kept in `.oxidian/unsaved/`, and you are told. The same goes when you choose "Don't keep on this device" for the note at that moment: it leaves once your words are kept.
+- Updated dependencies [bf6ab25]
+- Updated dependencies [7521d1d]
+- Updated dependencies [e9d9893]
+- Updated dependencies [9947a52]
+  - @oxidian/protocol@0.7.7
+  - @oxidian/notes@0.1.18
+  - @oxidian/content@0.1.18
+  - @oxidian/metadata@0.1.18
+  - @oxidian/paths@0.1.18
+
 ## 0.6.13
 
 ### Patch Changes

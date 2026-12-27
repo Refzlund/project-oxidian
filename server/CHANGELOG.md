@@ -1,5 +1,41 @@
 # @oxidian/server
 
+## 0.11.15
+
+### Patch Changes
+
+- bf6ab25: A Windows setup program you downloaded earlier no longer closes while you scroll through what the device keeps. It now lists your folders there, without the single files.
+- 7521d1d: Drawings: a shape that several people change at the same moment no longer disappears for all of them.
+  
+  - Two people who moved, resized or typed in the same shape at once could see it vanish a moment later, though nobody had deleted it. Now one of the two changes is shown, the same one for everybody.
+  - When both had written words in it, only one person's words are shown. The other person is told so.
+  - Whoever opens the drawing while words are hidden in it is told as well. So is whoever changes the shape in a way that takes those words out of the note.
+  - The notice shows the hidden words, and you can copy them. Now and then it comes twice. It doesn't come if you wrote the words and then closed and opened the drawing again before the other person's change reached you.
+  - When one deletes a shape while another changes it, it stays, as it was changed.
+  - This is for drawings opened as a note of their own. Everybody in the drawing needs this version. It's rarer as soon as one of them has it. (In a note with Windows line endings it can still happen, seldom.)
+- e9d9893: A note that changes while the phone app is just fetching no longer goes without the reminder that a calendar's rule gives it: Obsidian rings it when the phone may not have the change yet. An app that isn't up to date doesn't say when it fetched: after a note or its calendar changes, Obsidian may ring such a reminder too, until the phone has reported again at least five minutes later.
+- 9947a52: From this release on, the Windows setup program says on its first page when it is too old for the vault's server, and asks you to download it again from the page your link opens. You can still go on with it, and this doesn't use up your link.
+- 3140fd1: A calendar or list on the phone is now told once of a note that changes more than once at the same time, such as one that is moved and then deleted: as it ended up.
+- Updated dependencies [d62017a]
+- Updated dependencies [b2909ca]
+- Updated dependencies [10150f1]
+- Updated dependencies [bf6ab25]
+- Updated dependencies [7521d1d]
+- Updated dependencies [e9d9893]
+- Updated dependencies [9d24677]
+- Updated dependencies [9947a52]
+  - @oxidian/sync-client@0.6.14
+  - @oxidian/protocol@0.7.7
+  - @oxidian/notes@0.1.18
+  - @oxidian/drawing@0.2.15
+  - @oxidian/content@0.1.18
+  - @oxidian/cli@0.5.16
+  - @oxidian/access@0.1.18
+  - @oxidian/filters@0.1.18
+  - @oxidian/metadata@0.1.18
+  - @oxidian/paths@0.1.18
+  - @oxidian/calendar@0.1.18
+
 ## 0.11.14
 
 ### Patch Changes
