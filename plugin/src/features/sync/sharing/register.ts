@@ -6,7 +6,7 @@
 	vault's own marks for Private folders up to date (see `guards.ts`): the owner labels, the banner on someone
 	else's file in a Private folder, the notice when such files arrive, and the move warnings. Also "Keep on this
 	device" / "Don't keep on this device" (selective sync, wave 1): one controller, `chooseDeviceMode`, for the
-	menus and the Sharing view, so both confirm the same way.
+	menus, the Sharing view and the list in the settings (`DeviceFolders.svelte`), so all confirm the same way.
 */
 
 import { MarkdownView, Notice, TFile, TFolder, type MenuItem, type TAbstractFile } from 'obsidian'
@@ -21,9 +21,9 @@ import { closedByPerson } from './closed-by-person'
 import { LookBack, lookBackBody, makePrivate, type LookBackPorts, type Offer } from './look-back'
 import { madePrivateText, OpenCopies, openCopiesBody, type CopiesAsked, type OpenCopiesPorts } from './open-copies'
 import { buildTree } from './tree'
-import { deviceChoice, menuChoices, resultNotice, skipConfirm } from './device-choice'
+import { deviceChoice, inheritedChoice, menuChoices, resultNotice, skipConfirm } from './device-choice'
 import { confirmChoice } from '../../../shared/confirm-choice'
-import type { DeviceMode, SyncEngine } from '@oxidian/sync-client'
+import { within, type DeviceMode, type SyncEngine } from '@oxidian/sync-client'
 
 /** File ids already announced (v2: ids; v1 held paths, which re-announced a file after every move). */
 const SEEN_KEY = 'oxidian-sharing-seen-v2'
@@ -33,8 +33,8 @@ const LOOKED_BACK_KEY = 'oxidian-sharing-looked-back'
 const COPIES_KEY = 'oxidian-sharing-open-copies'
 /** How long after the last vault change the marks are looked at again. */
 const REFRESH_DELAY_MS = 4000
-/** How long sync may still load before a person who chose something is told that it waits for that. */
-const SAY_LOADING_MS = 1000
+/** How long a choice may wait before the person who made it is told for what. */
+const SAY_WAITS_MS = 1000
 /** How long the events of one folder rename take to arrive (the folder's and each file's). */
 const MOVE_SETTLE_MS = 400
 
@@ -56,9 +56,11 @@ export class SharingFeature {
 	private moveTimer: number | null = null
 	private readonly lookBack: LookBack
 	private readonly openCopies: OpenCopies
-	/** The choices that wait for sync to have loaded (`loadedEngine`), one for each path: ends it, unasked. */
+	/** Every choice of what this device keeps, from the press until it's carried out. `done` never fails. */
+	private readonly choices = new Set<{ path: string; engine: SyncEngine | null; done: Promise<unknown> }>()
+	/** Those that wait for their turn (`engineInTurn`), one for each path: ends it, unasked. */
 	private readonly waits = new Map<string, () => void>()
-	/** Tells of all of them, once they have waited for a while. */
+	/** Tells of all that wait, once they have for a while. */
 	private waitNotice: Notice | null = null
 	private waitTimer = 0
 	/** The question about Private folders with nothing in them stands on the screen. */
@@ -154,18 +156,42 @@ export class SharingFeature {
 			)
 	}
 
+	/** The vault's settings folder, which every device keeps. */
+	get configDir(): string {
+		return this.plugin.app.vault.configDir
+	}
+
 	/**
 	 * Chooses what this device keeps of a file or folder. Removing files here asks first, saying how much goes;
 	 * afterwards a notice says what happened, including anything left because it's open or not sent yet.
-	 * Returns whether it went ahead.
+	 * Returns whether it went ahead. `mode` null: no choice of its own any more, so as the folder around it.
 	 * → KEY: until sync has loaded it knows of no file here, and there would seem to be nothing to ask about: that is waited for first. Until it
 	 *   has gone through them all it may know of too few, and asks without waiting, as that may take long (`skipConfirm`).
+	 * → KEY: what is carried out is what was asked about. The engine carries a choice out once it has its turn, which may take long, and what a
+	 *   choice does depends on those for the folders around and inside it. So it's looked at only once the earlier ones of those are through.
 	 */
 	async chooseDeviceMode(path: string, mode: DeviceMode | null): Promise<boolean> {
-		const isLate = this.sync.starting
-		const engine = await this.loadedEngine(path)
+		const { choices } = this
+		const { engine } = this.sync
+		const earlier = [...choices].filter((other) => other.engine === engine && (within(path, other.path) || within(other.path, path))).map(({ done }) => done)
+		const chosen = this.chooseInTurn(path, mode, earlier)
+		// RECOVER: whoever chose is told; those that come after only wait for its end.
+		const choice = { path, engine, done: chosen.catch(() => {}) }
+		choices.add(choice)
+		try {
+			return await chosen
+		} finally {
+			choices.delete(choice)
+		}
+	}
+
+	/** `chooseDeviceMode`, after the choices it has to wait for. */
+	private async chooseInTurn(path: string, mode: DeviceMode | null, earlier: readonly Promise<unknown>[]): Promise<boolean> {
+		const isLate = this.sync.starting || earlier.length > 0
+		const engine = await this.engineInTurn(path, earlier)
 		if (!engine) return false
-		const next = mode ?? 'keep'
+		// (Null follows the folder around it, and that one may not be kept here.)
+		const next = mode ?? inheritedChoice(path, engine.deviceModes()).mode
 		if (next === 'skip') {
 			const text = skipConfirm(path, engine.onDevice(path))
 			if (text && !(await confirmChoice(this.plugin.app, { title: "Don't keep on this device?", message: text, confirm: 'Remove from this device', isLate }))) return false
@@ -175,7 +201,8 @@ export class SharingFeature {
 			}
 		}
 		try {
-			const result = await engine.setDeviceMode(path, mode)
+			// (Never null: it would mean whatever holds around it by then.)
+			const result = await engine.setDeviceMode(path, next)
 			new Notice(resultNotice(path, result), result.kept.length ? 0 : undefined)
 			return true
 		} catch (e) {
@@ -185,32 +212,57 @@ export class SharingFeature {
 	}
 
 	/**
-	 * The engine once it has loaded what this device has, for a choice for a path. Null, and then the choice isn't made: sync isn't running, or
-	 * it was stopped, couldn't start or began anew before it had loaded (which is told), or something else was chosen for the path since.
+	 * The engine once it has loaded what this device has and the `earlier` choices are through, for a choice for a path. Null, and then the
+	 * choice isn't made: sync isn't running, or it was stopped, couldn't start or began anew before that (which is told), or something else was
+	 * chosen for the path since.
 	 */
-	private loadedEngine(path: string): Promise<SyncEngine | null> {
+	private engineInTurn(path: string, earlier: readonly Promise<unknown>[]): Promise<SyncEngine | null> {
 		const { sync, waits } = this
 		const { engine } = sync
-		if (!engine || !sync.starting) return Promise.resolve(engine)
+		if (!engine || (!sync.starting && !earlier.length)) return Promise.resolve(engine)
 		return new Promise((resolve) => {
-			const end = (loaded: SyncEngine | null) => {
+			let isNext = !earlier.length
+			let isLoading = sync.starting
+			let isOver = false
+			const end = (ready: SyncEngine | null) => {
+				isOver = true
 				off()
 				if (waits.get(path) === giveUp) waits.delete(path)
 				if (!waits.size) this.endWaitNotice()
-				resolve(loaded)
+				resolve(ready)
 			}
 			const giveUp = () => end(null)
-			const off = sync.onChange(() => {
+			const look = () => {
+				if (isOver) return
 				if (sync.engine !== engine) {
 					giveUp()
-					new Notice(`${path}: sync was stopped or started again before it had loaded, so nothing was changed.`)
-				} else if (!sync.starting) end(engine)
+					new Notice(`${path}: sync was stopped or started again before ${isLoading ? 'it had loaded' : 'this had its turn'}, so nothing was changed.`)
+				} else if (sync.starting) return
+				else if (isNext) end(engine)
+				else if (isLoading) {
+					isLoading = false
+					this.sayWaits()
+				}
+			}
+			const off = sync.onChange(look)
+			void Promise.all(earlier).then(() => {
+				isNext = true
+				look()
 			})
-			if (!waits.size) this.waitTimer = window.setTimeout(() => (this.waitNotice = new Notice('Sync is still loading on this device. What you chose goes on once it has.', 0)), SAY_LOADING_MS)
+			if (!waits.size) this.sayWaits()
 			const before = waits.get(path)
 			waits.set(path, giveUp)
 			before?.()
 		})
+	}
+
+	/** Tells what the choices wait for, if they still do in a while. */
+	private sayWaits(): void {
+		this.endWaitNotice()
+		this.waitTimer = window.setTimeout(() => {
+			const text = this.sync.starting ? 'Sync is still loading on this device. What you chose goes on once it has.' : 'What you chose before is still being done on this device. This goes on after it.'
+			this.waitNotice = new Notice(text, 0)
+		}, SAY_WAITS_MS)
 	}
 
 	private endWaitNotice(): void {

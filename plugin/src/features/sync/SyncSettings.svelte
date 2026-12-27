@@ -13,6 +13,7 @@
 	import { standText } from './stand'
 	import RulesEditor from './RulesEditor.svelte'
 	import SyncStatus from './SyncStatus.svelte'
+	import DeviceFolders from './DeviceFolders.svelte'
 	import HeldFiles from './HeldFiles.svelte'
 	import RecentlyDeleted from './RecentlyDeleted.svelte'
 	import PairPhone from './PairPhone.svelte'
@@ -236,6 +237,7 @@
 			</select>
 		</SettingItem>
 	{/if}
+	<DeviceFolders {sync} />
 	<MobileDataSettings {sync} />
 	<SettingItem name="Recovery link" description={recoveryText}>
 		{#if recoveryMade}

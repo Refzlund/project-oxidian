@@ -22,6 +22,13 @@ export function deviceChoice(path: string, settings: readonly DeviceModeSetting[
 	return best ? { mode: best.mode, from: best.path } : { mode: 'keep', from: null }
 }
 
+/** What a path's mode is without a setting of its own: the one of the folder around it, or kept. */
+export const inheritedChoice = (path: string, settings: readonly DeviceModeSetting[]): DeviceChoice =>
+	deviceChoice(
+		path,
+		settings.filter((setting) => setting.path.toLowerCase() !== path.toLowerCase())
+	)
+
 /** One mode a person can choose for a path: its menu title and icon. */
 export interface ModeChoice {
 	mode: DeviceMode

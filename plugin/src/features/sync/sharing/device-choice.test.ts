@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { choiceText, demandText, deviceChoice, formatBytes, menuChoices, modeLabel, nextChoice, resultNotice, skipConfirm } from './device-choice'
+import { choiceText, demandText, deviceChoice, formatBytes, inheritedChoice, menuChoices, modeLabel, nextChoice, resultNotice, skipConfirm } from './device-choice'
 
 const settings = [
 	{ path: 'Archive', mode: 'skip' as const },
@@ -13,6 +13,13 @@ describe('deviceChoice', () => {
 		expect(deviceChoice('Notes/a.md', settings)).toEqual({ mode: 'keep', from: null })
 		expect(deviceChoice('Archived/a.md', settings)).toEqual({ mode: 'keep', from: null })
 	})
+})
+
+test('without a setting of its own, a path is as the folder around it', () => {
+	const settings = [{ path: 'Photos', mode: 'skip' as const }, { path: 'Photos/Best', mode: 'keep' as const }]
+	expect(inheritedChoice('photos/best', settings)).toEqual({ mode: 'skip', from: 'Photos' })
+	expect(inheritedChoice('Photos/Best/a.jpg', settings)).toEqual({ mode: 'keep', from: 'Photos/Best' })
+	expect(inheritedChoice('Photos', settings)).toEqual({ mode: 'keep', from: null })
 })
 
 describe('words', () => {
