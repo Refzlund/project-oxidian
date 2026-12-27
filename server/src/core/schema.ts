@@ -350,12 +350,12 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	undefined,
 	// 32: the ids of marks and comments deleted from each PDF's annotations note, so that joining a second one to it brings none back
 	// (pdf-note-joins.ts). A row with an empty id says the note was made since they are kept. `pdf_sent`: the text (its hash) with which
-	// a device made the note, or that it last sent to be joined to it.
+	// a device made the note, or that it last sent to be joined to it. (With no row id, as in 46: each row is written once.)
 	(sql) =>
 		runEach(
 			sql,
-			`CREATE TABLE IF NOT EXISTS pdf_deleted (file_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (file_id, id));
-			CREATE TABLE IF NOT EXISTS pdf_sent (file_id TEXT NOT NULL, device TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (file_id, device));`
+			`CREATE TABLE IF NOT EXISTS pdf_deleted (file_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (file_id, id)) WITHOUT ROWID;
+			CREATE TABLE IF NOT EXISTS pdf_sent (file_id TEXT NOT NULL, device TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (file_id, device)) WITHOUT ROWID;`
 		),
 	undefined,
 	// 34 (AI access): the chats that use a workspace (agent-chats.ts). `agent_machines.chats`: the ones at work in a machine's
