@@ -44,6 +44,8 @@ export const sampleMs = 16
 export const packetMs = 100
 /** While a draft is held and nothing changes, it's sent again this often, so receivers know it's still in hand. */
 export const heartbeatMs = 500
+/** Reading the note's file takes no longer, as a rule: packets wait that long for it before what is in hand is taken away (`PresenceSource.waitsFor`). */
+const readWithinMs = 300
 /** A receiver drops a held draft whose sender it hasn't heard from in this long (it went away mid-gesture). */
 export const draftTimeoutMs = 1500
 /** A held draft that hasn't changed for this long (or at once, in a window that was left) rests: it is sent again only every `restBeatMs`. */
@@ -182,9 +184,9 @@ export interface PresenceSource {
 	/** What's in hand now (a draft's body), or null when nothing is. */
 	draft(): unknown
 	/**
-	 * Whether what is in hand must wait for the note's own properties (`LiveLink.propertiesWait`). `unread`: nothing new of
-	 * it goes; `unsent`: what they were sent of it is taken away, too. It is asked again with every packet. Optional:
-	 * without it, everything goes.
+	 * Whether what is in hand must wait for the note's own properties (`LiveLink.propertiesWait`): what they were sent of it is
+	 * then taken away. For `unread`, which mostly passes in a moment, no packet goes at first (`readWithinMs`). It is asked
+	 * again with every packet. Optional: without it, everything goes.
 	 */
 	waitsFor?(): PropertiesWait
 	/**
@@ -211,8 +213,8 @@ interface OpenDraft {
 	last?: Draft['last']
 	/** States it went through since the last send that the others should each see (`stepped`), oldest first. */
 	steps?: { t: number; json: string }[]
-	/** The state last sent: one not sent yet is kept as a step when the next replaces it. */
-	sent?: Pick<OpenDraft, 't' | 'body' | 'json'>
+	/** `t` of the state last sent: one not sent yet is kept as a step when the next replaces it. */
+	sent?: number
 }
 
 /**
@@ -262,8 +264,20 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let open: OpenDraft | null = null
 	/** Something is in hand that isn't sent for now (`PresenceSource.waitsFor`). */
 	let isWithheld = false
-	/** What is in hand must wait for. */
+	/** What must arrive before what is in hand may go. */
 	const waitsFor = (): PropertiesWait => source.waitsFor?.() ?? null
+	/** Since when the file is being read with something in hand that the others have; null when it isn't. */
+	let readSince: number | null = null
+	/**
+	 * Whether a packet waits for the file to be read: with something in hand they have, for a moment (`readWithinMs`).
+	 * → KEY: every packet carries the whole state, so one sent now, if only for the pointer, would hand what is in hand from
+	 *   before to somebody who opened the note just now and isn't known here yet.
+	 */
+	const isReading = (now: number): boolean => {
+		if (!open || waitsFor() !== 'unread') readSince = null
+		else readSince ??= now
+		return readSince !== null && now - readSince < readWithinMs
+	}
 
 	/** How the draft before ended, while the others may not have heard of it: what a draft beginning now says of it. */
 	const before = (now: number): Pick<OpenDraft, 'last'> => (room.ended && now - room.ended.at < dropLingerMs ? { last: room.ended.how } : {})
@@ -298,7 +312,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	 * Not a state a packet already carried as the body.
 	 */
 	const keptSteps = (draft: OpenDraft): { t: number; json: string }[] | undefined => {
-		if (draft.t === draft.sent?.t) return draft.steps
+		if (draft.t === draft.sent) return draft.steps
 		return [...(draft.steps ?? []), { t: draft.t, json: draft.json }].slice(-maxSamples)
 	}
 
@@ -322,13 +336,11 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		}
 		const wait = waitsFor()
 		isWithheld = !!wait && (source.draft() ?? null) !== null
-		if (wait === 'unsent') {
+		if (wait) {
 			endHeld()
 			open = null
+			return
 		}
-		// (What they have stays with them, and what they hadn't been sent of it yet isn't.)
-		else if (wait && open && open.t !== open.sent?.t) open = open.state === 'held' && open.sent ? { ...open, ...open.sent, steps: undefined } : null
-		if (wait) return
 		if (open?.state === 'dropped') {
 			// (A new gesture straight after the last: its own draft at once. The dropped one is the receivers' to keep.)
 			const body = source.draft()
@@ -361,7 +373,10 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		const state = awareness.getLocalState()
 		if (!state) return
 		const now = clock.now()
-		if (read) readDraft(now)
+		if (read) {
+			if (isReading(now)) return
+			readDraft(now)
+		}
 		if (latest) {
 			samples.push(latest)
 			latest = null
@@ -387,7 +402,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		}
 		if (open) {
 			open.steps = undefined
-			open.sent = { t: open.t, body: open.body, json: open.json }
+			open.sent = open.t
 		}
 		tail = [...tail, ...samples].slice(-overlap)
 		samples = []
@@ -422,8 +437,10 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	/** Reads what's in hand now (`nudge`, `stepped`): a new draft goes at once; one already open changes with the packets. */
 	const look = (step: boolean) => {
 		if (left) return
+		const now = clock.now()
+		if (isReading(now)) return schedule()
 		const before = open?.seq
-		readDraft(clock.now(), step)
+		readDraft(now, step)
 		if (open && open.seq !== before) sendNow()
 		else if (busy()) schedule()
 	}
@@ -490,15 +507,18 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (room.active !== me) return
 		// → KEY: whoever comes is answered with what stands in the state (`live-notes.ts`, after this): not with something in
 		//   hand from before what it waits for now.
-		if ((added.length || isBack) && waitsFor()) {
+		const waits = (added.length > 0 || isBack) && !!waitsFor()
+		if (waits) {
 			endHeld()
 			open = null
 		} else if (before === wasAlone && !isBack) return
 		// (Nothing else answers who is back: all of it is said again, though nothing of it is new.)
 		if (isBack) sentPlace = ''
-		// (What is in hand goes to the first who comes, as it is by then; the last one gone, it is taken out.)
+		// (What is in hand goes to the first who comes, as it is by then.)
+		const isPointing = unseen !== null
 		if (unseen) point(unseen)
-		else sendNow()
+		// (A pointer may go only with the next packet: what must wait is taken out before they are answered.)
+		if (!isPointing || waits) sendNow()
 	}
 	awareness.on('change', onCame)
 

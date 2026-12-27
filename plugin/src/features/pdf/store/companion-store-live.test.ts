@@ -379,28 +379,39 @@ describe('a PDF companion note bound live', () => {
 			})
 		})
 
-		test('a note deleted while its change couldn’t be read, or was being read, isn’t waited for any more', async () => {
+		test.each(['deleted', 'renamed to another name'])('a note %s while its change couldn’t be read, or was being read, isn’t waited for any more; also one never read', async (how) => {
 			await quietly(async () => {
 				for (const during of [false, true]) {
-					const { a, b } = await pair()
-					const files = a.vault.app.vault
-					const read = files.read
-					let fail = () => {}
-					files.read = async () => new Promise((_, reject) => (fail = () => reject(new Error('put in by a test'))))
-					a.vault.put(notePath, a.vault.text(notePath)!.replace(/^---\n/, '---\ntag: one\n'))
-					await Bun.sleep(5)
-					if (!during) {
-						fail()
+					for (const isFirst of [false, true]) {
+						const vault = fakeVault()
+						const pdf = vault.pdf('Paper.pdf')
+						if (!isFirst) vault.put(notePath, writeCompanionNote(null, emptyCompanion(), 'Paper.pdf'))
+						const store = CompanionStore.open(vault.app as never, pdf as never, source)
+						await store.ready
+						const files = vault.app.vault
+						const read = files.read
+						let fail = () => {}
+						files.read = async () => new Promise((_, reject) => (fail = () => reject(new Error('put in by a test'))))
+						vault.put(notePath, '---\ntag: one\n---\n')
 						await Bun.sleep(5)
+						if (!during) {
+							fail()
+							await Bun.sleep(5)
+						}
+						expect(store.liveUnread()).toBe(true)
+						if (how === 'deleted') vault.remove(notePath)
+						else vault.rename(notePath, 'Something else.md')
+						if (during) fail()
+						await Bun.sleep(5)
+						expect(store.liveUnread()).toBe(false)
+						// (Back under its name, it is waited for again until it was read.)
+						if (how !== 'deleted') {
+							vault.rename('Something else.md', notePath)
+							expect(store.liveUnread()).toBe(true)
+						}
+						files.read = read
+						await store.close(source)
 					}
-					expect(a.store.liveUnread()).toBe(true)
-					a.vault.remove(notePath)
-					if (during) fail()
-					await Bun.sleep(5)
-					expect(a.store.liveUnread()).toBe(false)
-					files.read = read
-					await a.store.close(source)
-					await b.store.close(source)
 				}
 			})
 		})

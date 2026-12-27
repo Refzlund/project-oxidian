@@ -549,37 +549,103 @@ describe('sending: what is in hand comes after the note’s own properties', () 
 		expect(drafts(sent).at(-1)!.seq).not.toBe(seq)
 	})
 
-	test('unread: what they were sent stays, nothing new of it goes', () => {
-		const { sent, clock, source, publisher } = publishing()
+	test('unread for a moment: no packet goes, also none for the pointer, and what is in hand goes on under its number', () => {
+		const { sent, clock, source, publisher, move } = publishing()
 		source.body = { text: 'a' }
 		publisher.stepped()
-		source.waitsFor = 'unread'
-		source.body = { text: 'ab' }
-		publisher.stepped()
-		clock.advance(1000)
-		expect(drafts(sent).every((draft) => (draft?.body as { text: string }).text === 'a')).toBe(true)
-		source.waitsFor = null
+		const { seq } = drafts(sent).at(-1)!
 		clock.advance(packetMs)
-		expect(drafts(sent).at(-1)).toMatchObject({ body: { text: 'ab' } })
-	})
-
-	test('unread: what hadn’t been sent yet waits too, and what they have is the state they were sent last', () => {
-		const { sent, clock, source, publisher } = publishing()
-		source.body = { text: 'a' }
-		publisher.stepped()
+		sent.length = 0
+		source.waitsFor = 'unread'
 		for (const text of ['ab', 'abc']) {
 			source.body = { text }
 			publisher.stepped()
+			move([1, text.length])
+			publisher.changed()
+			clock.advance(packetMs)
 		}
+		expect(sent).toEqual([])
+		source.waitsFor = null
+		clock.advance(packetMs)
+		expect(drafts(sent)).toMatchObject([{ seq, state: 'held', body: { text: 'abc' } }])
+	})
+
+	test('unread for longer: what they were sent is taken away with the first packet that goes, and it goes on once the file was read', () => {
+		const { sent, clock, source, publisher, move } = publishing()
+		source.body = { text: 'a' }
+		publisher.stepped()
+		const { seq } = drafts(sent).at(-1)!
+		clock.advance(packetMs)
+		sent.length = 0
 		source.waitsFor = 'unread'
-		clock.advance(3000)
-		// (Nor as a step on the way, mutant: the steps not sent yet go with the state before them.)
-		expect(drafts(sent).filter((draft) => draft?.steps)).toEqual([])
-		expect(JSON.stringify(drafts(sent))).not.toContain('ab')
-		expect(drafts(sent).at(-1)).toMatchObject({ state: 'held', body: { text: 'a' } })
+		source.body = { text: 'ab' }
+		publisher.stepped()
+		for (let i = 0; i < 30; i++) {
+			move([1, i])
+			clock.advance(packetMs)
+		}
+		expect(sent.length).toBeGreaterThan(20)
+		expect(drafts(sent).filter(Boolean)).toEqual([])
+		source.body = { text: 'abc' }
+		publisher.stepped()
 		source.waitsFor = null
 		clock.advance(packetMs)
 		expect(drafts(sent).at(-1)).toMatchObject({ state: 'held', body: { text: 'abc' } })
+		expect(drafts(sent).at(-1)!.seq).not.toBe(seq)
+		expect(JSON.stringify(sent)).not.toContain('"ab"')
+	})
+
+	test('unread now and then, each time for a moment: each is waited for afresh', () => {
+		const { sent, clock, source, publisher } = publishing()
+		source.body = { text: 'a' }
+		publisher.stepped()
+		for (let i = 0; i < 10; i++) {
+			source.waitsFor = 'unread'
+			clock.advance(packetMs)
+			source.waitsFor = null
+			source.body = { text: `a${i}` }
+			publisher.stepped()
+			clock.advance(packetMs)
+		}
+		expect(drafts(sent).every(Boolean)).toBe(true)
+		expect(drafts(sent).at(-1)).toMatchObject({ body: { text: 'a9' } })
+	})
+
+	test.each(['unread', 'unsent'] as const)('somebody comes back while it waits (%s): they are answered with nothing in hand, and what goes on says how the last ended', (wait) => {
+		const { own, clock, source, publisher, sent, comes, goes } = publishing()
+		somebodyComes(own)
+		source.body = { text: 'a' }
+		publisher.nudge()
+		const { seq } = drafts(sent).at(-1)!
+		goes()
+		clock.advance(packetMs)
+		source.waitsFor = wait
+		let answer: unknown = 'none'
+		own.on('update', ({ updated }: { updated: number[] }) => updated.some((id) => id !== own.clientID) && (answer = own.getLocalState()![DRAFT_FIELD]))
+		comes()
+		expect(answer).toBeNull()
+		source.waitsFor = null
+		clock.advance(packetMs)
+		expect(drafts(sent).at(-1)).toMatchObject({ body: { text: 'a' }, last: { seq, givenUp: true } })
+	})
+
+	test('somebody comes while it waits, right after the pointer went where nobody was known to be: nothing in hand is in the answer', () => {
+		const { own, clock, source, publisher, theirs, move } = publishing()
+		removeAwarenessStates(own, [theirs.clientID], 'timeout')
+		own.setLocalState(own.getLocalState())
+		clock.advance(30)
+		source.body = { text: 'a' }
+		publisher.nudge()
+		// (The 18.5 s they are taken to be there run out between two packets.)
+		clock.advance(18_460)
+		expect(own.getLocalState()![DRAFT_FIELD]).toMatchObject({ body: { text: 'a' } })
+		source.waitsFor = 'unread'
+		clock.advance(15)
+		move([1, 1])
+		let answer: unknown = 'none'
+		own.on('update', ({ added }: { added: number[] }) => added.length && (answer = own.getLocalState()![DRAFT_FIELD]))
+		somebodyComes(own)
+		expect(answer).toBeNull()
 	})
 
 	for (const wait of ['unread', 'unsent'] as const) {
