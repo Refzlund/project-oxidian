@@ -16,9 +16,12 @@
 	  change is kept, and the line named (`overruled`).
 	→ KEY: the sheet block stands as one fixed line, the same on every side, so nothing merges into it; the values
 	  section is left out, as the view writes it afresh from the sheet (`writeSheetNote`).
+	→ KEY: lines are compared without their line breaks, and the result has theirs's: a program may have written all of
+	  one side's anew with others, and each would be another line then, the sheet block's too.
 */
 
 import { matchLines, splitLines } from '@oxidian/content'
+import { plainBreaks, withBreaksOf } from '../../shared/line-breaks'
 import { frontmatterEnd } from '../drawings/format'
 import { findSheetBlocks, valuesSectionPattern } from './format'
 
@@ -34,8 +37,8 @@ export interface AroundSheetMerge {
 
 /** The line the sheet block stands as while merging: the same on every side. */
 const sheetMark = '\u0000oxidian-sheet-block\u0000'
-/** The values section, with the line breaks before it (`\n` or `\r\n`). */
-const valuesWithGap = new RegExp(`(?:\\r?\\n)*${valuesSectionPattern.source}`)
+/** The values section, with the line breaks before it. */
+const valuesWithGap = new RegExp(`\\n*${valuesSectionPattern.source}`)
 
 /** A note as merged around its sheet: its frontmatter (null: none), and the rest, the sheet block as `sheetMark`. */
 interface Around {
@@ -44,10 +47,10 @@ interface Around {
 	rest: string
 }
 
-/** `text` split for merging (see `Around`): its first sheet block as one line, its values section left out. */
+/** `text` split for merging (see `Around`), each line ending with `\n`: its first sheet block as one line, its values section left out. */
 function around(text: string): Around {
 	const block = findSheetBlocks(text)[0]
-	const marked = (block ? text.slice(0, block.from) + sheetMark + text.slice(block.to) : text).replace(valuesWithGap, '')
+	const marked = plainBreaks(block ? text.slice(0, block.from) + sheetMark + text.slice(block.to) : text).replace(valuesWithGap, '')
 	const end = frontmatterEnd(marked)
 	if (!end) return { front: null, rest: marked }
 	const lines = splitLines(marked.slice(0, end))
@@ -171,5 +174,5 @@ export function mergeAroundSheet(base: string, ours: string, theirs: string): Ar
 	const rest = mergeLines(was.rest, mine.rest, other.rest, lost, overruled)
 	if (rest === null && mine.rest !== was.rest) lost.push('what you wrote around the sheet')
 	const block = findSheetBlocks(theirs)[0]
-	return { text: (head + (rest ?? other.rest)).replace(sheetMark, () => (block ? theirs.slice(block.from, block.to) : '')), lost, overruled }
+	return { text: withBreaksOf(theirs, head + (rest ?? other.rest)).replace(sheetMark, () => (block ? theirs.slice(block.from, block.to) : '')), lost, overruled }
 }

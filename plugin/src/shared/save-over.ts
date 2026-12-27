@@ -15,6 +15,7 @@ import { TextFileView, type DataAdapter, type TFile } from 'obsidian'
 import { merge3, rebaseOver } from '@oxidian/content'
 import type { MergeRecords } from '@oxidian/sync-client'
 import type OxidianPlugin from '../main'
+import { plainBreaks, withBreaksOf } from './line-breaks'
 
 /** Writes a text into a file that still holds what is expected (`VaultFs.replaceText`). */
 export type Replaces = (path: string, expected: string, text: string) => Promise<boolean>
@@ -211,6 +212,8 @@ export function mergeAround(from: string, last: string, now: string, block: () =
 	const lines = merge3(from, last, now)
 	if ('text' in lines) return lines.text
 	const write = block()
-	// (With the same block in each, only what is around it is different. Where both changed a line of that, the last text's stays.)
-	return rebaseOver(write(from), write(now), write(last))
+	// (With the same block in each, only what is around it is different. Where both changed a line of that, the last text's stays.
+	// So do its line breaks: a program may have written all of them anew, and compared with them every line would be another.)
+	const [had, saved, there] = [from, now, last].map((text) => write(plainBreaks(text)))
+	return withBreaksOf(last, rebaseOver(had, saved, there))
 }

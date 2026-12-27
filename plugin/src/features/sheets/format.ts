@@ -27,6 +27,7 @@ import { columnName, formatCell, formatRange, parseCell, type CellRange } from '
 import { noteJson } from '../pdf/core/markdown-escape'
 import { escapeTableCell, escapeTextCell } from './clipboard'
 import { chartDefinitionOf, emptySpreadsheet, isSheetPdfPart, isSheetPlot, pdfPartDefinition, plotDefinition, withoutEmptyComments, type SheetPdfDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
+import { firstBreak, withBreaksOf } from '../../shared/line-breaks'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
 import { linkLabel } from '../drawings/pdf-element'
 import { withEscapedQuote } from './quote-words'
@@ -107,12 +108,15 @@ export function findSheetBlocks(text: string): SheetBlock[] {
 	return blocks
 }
 
-/** The whole fenced block for a spreadsheet, its fence longer than any run of backticks inside. */
-export function sheetBlock(spreadsheet: Spreadsheet): string {
+/**
+ * The whole fenced block for a spreadsheet, its fence longer than any run of backticks inside.
+ * @param instead - the block it is written in the place of, whose line breaks it keeps (`withBreaksOf`)
+ */
+export function sheetBlock(spreadsheet: Spreadsheet, instead = ''): string {
 	const source = serializeSheet(spreadsheet)
 	const longest = Math.max(0, ...(source.match(/`+/g) ?? []).map((run) => run.length))
 	const fence = '`'.repeat(Math.max(3, longest + 1))
-	return `${fence}${sheetLanguage}\n${source}\n${fence}`
+	return withBreaksOf(instead, `${fence}${sheetLanguage}\n${source}\n${fence}`)
 }
 
 /**
@@ -135,7 +139,7 @@ export function locateSheetBlock(text: string, source: string, near?: number): S
  * @returns The new note text, or null when the block can't be found any more.
  */
 export function replaceSheetBlock(text: string, block: Pick<SheetBlock, 'from' | 'to'>, oldBlockText: string, spreadsheet: Spreadsheet): string | null {
-	const next = sheetBlock(spreadsheet)
+	const next = sheetBlock(spreadsheet, oldBlockText)
 	if (text.slice(block.from, block.to) === oldBlockText) return text.slice(0, block.from) + next + text.slice(block.to)
 	const first = text.indexOf(oldBlockText)
 	if (first === -1 || text.indexOf(oldBlockText, first + 1) !== -1) return null
@@ -418,15 +422,19 @@ export function writtenLive(previous: string, next: string, ownNow: (line: strin
 	const before = findSheetBlocks(previous)[0]
 	const block = findSheetBlocks(next)[0]
 	if (!before || !block) return { text: next, reread: false, dropped: [] }
-	const ending = block.source.endsWith('\n') ? '\n' : ''
-	const was = before.source.replace(/\n$/, '').split('\n')
-	const lines = block.source.slice(0, block.source.length - ending.length).split('\n')
+	// (Compared without their line breaks: a line is the same one whichever it has.)
+	const [had, has] = [before.source, block.source].map((source) => source.replace(/\r(?=\n|$)/g, ''))
+	const ending = has.endsWith('\n') ? '\n' : ''
+	const was = had.replace(/\n$/, '').split('\n')
+	const lines = has.slice(0, has.length - ending.length).split('\n')
 	const kept = withOwnPassedOver(was, lines, ownNow)
 	const ordered = inOrderOf(was, kept.lines)
 	// (A passed-over line the write happens to have again, typed the same, didn't lose.)
 	const written = kept.passed.length ? new Set(ordered) : null
 	const dropped = kept.passed.filter((line) => !written!.has(line))
-	return { text: next.slice(0, block.contentFrom) + ordered.join('\n') + ending + next.slice(block.contentFrom + block.source.length), reread: kept.reread, dropped }
+	// (A source stops before its last line's `\n`, so that is put there to give the line its break, and taken off again.)
+	const source = withBreaksOf(previous.slice(before.from, before.to), `${ordered.join('\n')}${ending}\n`).slice(0, -1)
+	return { text: next.slice(0, block.contentFrom) + source + next.slice(block.contentFrom + block.source.length), reread: kept.reread, dropped }
 }
 
 /**
@@ -741,13 +749,16 @@ export function readSheetNote(text: string): { spreadsheet: Spreadsheet; block: 
 /**
  * Writes a spreadsheet into a spreadsheet note: replaces its first block and its first values section,
  * and leaves everything else (frontmatter, anything written around them) as it is. A note without a
- * block gets one after its frontmatter; one without a section gets it right after the block.
+ * block gets one after its frontmatter; one without a section gets it right after the block. Both keep
+ * the line breaks the note has there (`withBreaksOf`).
  *
  * @param section - The values section, from `valuesSection`.
  */
 export function writeSheetNote(text: string, spreadsheet: Spreadsheet, section: string): string {
 	const block = findSheetBlocks(text)[0]
-	const blockText = sheetBlock(spreadsheet)
+	const there = block ? text.slice(block.from, block.to) : text
+	const blockText = sheetBlock(spreadsheet, there)
+	const end = firstBreak(there)
 	const hasSection = new RegExp(valuesSectionPattern.source).test(text)
 
 	let out: string
@@ -756,13 +767,13 @@ export function writeSheetNote(text: string, spreadsheet: Spreadsheet, section: 
 		const after = block.closed ? text.slice(block.to) : ''
 		out = before + blockText + after
 	} else {
-		const end = frontmatterEnd(text)
-		const rest = text.slice(end)
-		out = text.slice(0, end) + blockText + '\n' + (rest.startsWith('\n') || rest === '' ? '' : '\n') + rest
+		const front = frontmatterEnd(text)
+		const rest = text.slice(front)
+		out = text.slice(0, front) + blockText + end + (/^\r?\n/.test(rest) || rest === '' ? '' : end) + rest
 	}
 	// Only the first section is this sheet's (a note could quote another's).
-	if (hasSection) return out.replace(new RegExp(valuesSectionPattern.source), () => section)
+	if (hasSection) return out.replace(new RegExp(valuesSectionPattern.source), (old) => withBreaksOf(old, section))
 	const at = findSheetBlocks(out)[0]
 	const after = out.slice(at.to)
-	return out.slice(0, at.to) + '\n\n' + section + (after.startsWith('\n') ? after : after ? '\n' + after : '\n')
+	return out.slice(0, at.to) + end + end + withBreaksOf(blockText, section) + (/^\r?\n/.test(after) ? after : after ? end + after : end)
 }

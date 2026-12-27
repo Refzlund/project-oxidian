@@ -59,6 +59,7 @@ import { syncOf, watchSync } from '../../shared/sync-notice'
 import { refreshLiveViews, type LiveArrival, type LiveHost, type LiveLink } from '../../shared/live-view'
 import { frontmatterBlock, isPrivate, readFacts } from '@oxidian/metadata'
 import { kindAndPlace } from '@oxidian/protocol'
+import { plainBreaks } from '../../shared/line-breaks'
 import { copyOffer, NotSaved } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
 import { mergeAround, noteFilesOf, readFilled, saveViewFile } from '../../shared/save-over'
@@ -1603,7 +1604,7 @@ export class SheetView extends TextFileView implements LiveHost {
 
 	/** The values table was edited by hand (the block wasn't): it will be written afresh, and the first time that happens, a notice says so. */
 	#noticeHandEditedValues(text: string) {
-		const section = (t: string) => new RegExp(valuesSectionPattern.source).exec(t)?.[0] ?? ''
+		const section = (t: string) => plainBreaks(new RegExp(valuesSectionPattern.source).exec(t)?.[0] ?? '')
 		const block = (t: string) => readSheetNote(t).block?.source ?? ''
 		if (section(text) === section(this.#onDisk) || block(text) !== block(this.#onDisk)) return
 		if (this.app.loadLocalStorage(valuesNoticeKey)) return
