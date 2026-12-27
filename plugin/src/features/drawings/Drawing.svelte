@@ -2432,7 +2432,8 @@
 				const drop = mindDrop
 				mindDrop = null
 				mindHeld = new Set()
-				if (g.moved) commitGesture(dropIdeas(elements, g.ids, drop, toWorld(e.clientX, e.clientY)), g.before)
+				// (Back where it was, an idea isn't dropped anywhere: its place among the others isn't numbered again.)
+				if (g.moved) commitGesture(sameOnceSaved(elements, g.before) ? elements : dropIdeas(elements, g.ids, drop, toWorld(e.clientX, e.clientY)), g.before)
 				else if (g.shift) selected = g.shift.clicked
 				// Alt-click: the next of what's stacked under the pointer, below what's selected there (`stackAt`).
 				else if (g.cycle) {

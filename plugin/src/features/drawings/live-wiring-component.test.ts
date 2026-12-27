@@ -10,11 +10,11 @@ import { annotationLine, emptyCompanion, parseCompanion, serializeCompanion } fr
 import type { Annotation, Companion } from '../pdf/core/types'
 import { EditorBridge, type EditorBridgeHost } from '../pdf/view/editor-bridge'
 import type { OpenedPdf } from '../pdf/view/opened-pdf.svelte'
-import { parseDrawing, serializeDrawing, type ParsedDrawing } from './format'
+import { asSaved, parseDrawing, serializeDrawing, type ParsedDrawing } from './format'
 import { quantized } from './live-drafts'
-import { mapDefaults } from './mindmap'
+import { addIdea, estimateText, mapDefaults, newRoot, settleMindMaps } from './mindmap'
 import { mergeDrawings } from './merge'
-import type { DrawingElement } from './model'
+import type { BoxElement, DrawingElement } from './model'
 import type { DrawingSession } from './session.svelte'
 
 /*
@@ -743,6 +743,24 @@ describe('what somebody else changes while it is in hand here', () => {
 		session.handleShortcut!('z', true)
 		await settle()
 		expect(get('b')!.y).toBe(300)
+		done()
+	})
+
+	test('an idea dragged there and back saves nothing, though the one before it is gone', async () => {
+		let map: DrawingElement[] = [newRoot('root', { x: 300, y: 300 }, estimateText)]
+		for (const id of ['first', 'second']) map = addIdea(map, 'root', id, estimateText, { side: 'right' })!
+		const { session, press, saved, get, done } = await shared(asSaved(settleMindMaps(map.filter((el) => el.id !== 'first'), estimateText)))
+		session.setTool!('select')
+		await settle()
+		const second = get('second') as BoxElement
+		const [x, y] = [second.x + second.w / 2, second.y + second.h / 2]
+		press('pointerdown', x, y)
+		press('pointermove', x + 30, y + 5)
+		press('pointermove', x, y)
+		press('pointerup', x, y)
+		await settle()
+		expect(saved).toHaveLength(0)
+		expect(get('second')).toEqual(second)
 		done()
 	})
 
