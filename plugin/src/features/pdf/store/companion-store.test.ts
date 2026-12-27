@@ -542,6 +542,41 @@ describe('a companion too big for one note', () => {
 		await store.close(from)
 	})
 
+	test('it says which notes it has, as their files hold them, and that one changed until it was read: any of them', async () => {
+		const { vault, store, from } = await opened(textbook())
+		const part = 'Paper.pdf.annotations 51-100.md'
+		expect(store.notes).toEqual({ link: null, unbound: [{ path: main, text: vault.text(main)! }] })
+		await store.flush()
+		store.add(inked('new', 70))
+		await store.flush()
+		const all = () => Object.fromEntries(store.notes.unbound.map(({ path, text }) => [path, text]))
+		expect(all()).toEqual(Object.fromEntries(vault.paths().slice(1).map((path) => [path, vault.text(path)!])))
+		expect(store.unread).toBe(false)
+
+		const files = vault.app.vault
+		const read = files.read
+		for (const path of [part, main]) {
+			const changed = vault.text(path)!.replace('---\n', '---\ntag: a\n')
+			let release = () => {}
+			files.read = async (file) => (await new Promise<void>((done) => (release = done)), read(file))
+			vault.put(path, changed)
+			await Bun.sleep(0)
+			expect([store.unread, store.liveUnread()]).toEqual([true, path === main])
+			files.read = read
+			release()
+			while (store.unread) await Bun.sleep(1)
+			expect(all()[path]).toBe(changed)
+		}
+		// (With a pane that has the main note bound live, the others are left.)
+		const link = { changed: () => {}, awareness: null as never, readOnly: false }
+		store.attachLive(link)
+		expect(store.notes.link).toBe(link)
+		expect(store.notes.unbound.map(({ path }) => path)).not.toContain(main)
+		expect(store.notes.unbound.map(({ path }) => path)).toContain(part)
+		store.attachLive(null, link)
+		await store.close(from)
+	})
+
 	test('once split, a save writes only the notes whose annotations changed', async () => {
 		const { vault, store, from } = await opened(textbook())
 		store.add(inked('new', 70))

@@ -2,12 +2,12 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { packetMs, playoutMs } from '../../shared/live-presence'
-import { DRAFT_FIELD, MOTION_FIELD, type Draft, type Motion, type PropertiesWait } from '../../shared/live-view'
+import { DRAFT_FIELD, MOTION_FIELD, PLACE_FIELD, type Draft, type Motion, type PropertiesWait } from '../../shared/live-view'
 import { handClock } from '../../testing/hand-clock'
 import { DrawingPresence } from './drawing-presence'
 import { heldDraft, type DrawingDraftBody, type Preview } from './live-drafts'
 import type { BoxElement, DrawingElement } from './model'
-import type { SharedSpace } from './presence'
+import { worldSpace, type SharedSpace } from './presence'
 
 /*
 	A drawing's presence in a host's own space (a PDF: a page and a spot on it), between two editors whose
@@ -32,7 +32,7 @@ afterEach(() => {
 })
 
 /** Two editors in `pages`, their awarenesses joined: the sender's hand (set by the test), and what the receiver shows. */
-function twoEditors() {
+function twoEditors(space = pages) {
 	const [mine, theirs] = [new Awareness(new Y.Doc()), new Awareness(new Y.Doc())]
 	made.push(mine, theirs)
 	for (const [from, to] of [
@@ -48,7 +48,7 @@ function twoEditors() {
 	const clocks = { sending: clock, playing: clock }
 	const hand = { body: null as DrawingDraftBody | null }
 	const own = { waits: null as PropertiesWait }
-	const sender = new DrawingPresence(mine, { selected: () => [], inHand: () => hand.body, elements: () => [], waitsFor: () => own.waits }, () => {}, pages, clocks)
+	const sender = new DrawingPresence(mine, { selected: () => ['t'], inHand: () => hand.body, elements: () => [], waitsFor: () => own.waits }, () => {}, space, clocks)
 	let shown: Preview[] = []
 	const receiver = new DrawingPresence(theirs, { selected: () => [], inHand: () => null, elements: () => [], waitsFor: () => null }, (_, previews) => (shown = previews), pages, clocks)
 	/** Every motion the sender put into its awareness. */
@@ -58,6 +58,7 @@ function twoEditors() {
 		if (motion) motions.push(motion)
 	})
 	return {
+		mine,
 		clock,
 		hand,
 		own,
@@ -121,6 +122,57 @@ describe('a drawing’s presence in a host’s space', () => {
 		own.waits = null
 		clock.advance(packetMs + 10)
 		expect(draft()).toMatchObject({ state: 'held' })
+		done()
+	})
+
+	test.each([['a PDF', pages], ['a drawing', worldSpace]] as const)('while it waits the pointer isn’t there, and comes back with it (%s)', (_, space) => {
+		const { mine, clock, hand, own, sender, motions, done } = twoEditors(space)
+		const place = () => mine.getLocalState()?.[PLACE_FIELD] as { at?: number[] | null; x?: number | null; selected: string[] }
+		const across = () => (space === pages ? place().at?.[1] : place().x) ?? null
+		own.waits = 'unsent'
+		sender.point({ x: 1, y: 10 })
+		clock.advance(packetMs)
+		expect(across()).toBe(1)
+		// (What is selected on a PDF is in its note, whose properties wait.)
+		expect(place().selected).toEqual(space === pages ? [] : ['t'])
+		hand.body = heldDraft('stroke', [rect('s')])
+		sender.nudge()
+		const before = motions.length
+		for (const x of [2, 3, 4]) {
+			sender.point({ x, y: 10 })
+			clock.advance(packetMs)
+		}
+		expect(across()).toBeNull()
+		expect(motions).toHaveLength(before)
+		own.waits = null
+		clock.advance(packetMs)
+		expect(across()).toBe(4)
+		expect(place().selected).toEqual(['t'])
+		done()
+	})
+
+	test('what’s made here stays here: the others get the pointer, and nothing of what is selected or in hand', () => {
+		const { mine, clock, hand, sender, motions, shown, done } = twoEditors({ ...pages, keepsMarks: () => true })
+		const sent: string[] = []
+		mine.on('update', () => sent.push(JSON.stringify({ ...mine.getLocalState(), user: null })))
+		sender.point({ x: 1, y: 10 })
+		clock.advance(packetMs * 2)
+		hand.body = heldDraft('text', [rect('t', { y: 1500, text: 'Hi' })])
+		sender.nudge()
+		sender.point({ x: 2, y: 20 })
+		clock.advance(playoutMs + 20)
+		expect(shown()).toEqual([])
+		sender.drop(heldDraft('text', [rect('t', { y: 1520, text: 'Hello' })]))
+		hand.body = null
+		clock.advance(packetMs * 2)
+		sender.point({ x: 3, y: 30 })
+		clock.advance(playoutMs + 100)
+		expect(shown()).toEqual([])
+		expect(sent.length).toBeGreaterThan(2)
+		expect(sent.filter((one) => /"t"|Hi|Hello/.test(one))).toEqual([])
+		// (Its place goes too: gone while something is in hand.)
+		expect(motions.flatMap((m) => m.samples.map((s) => s[2])).filter((x) => x === 2)).toEqual([])
+		expect(motions.at(-1)?.samples.at(-1)?.[2]).toBe(3)
 		done()
 	})
 })

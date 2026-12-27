@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as Y from 'yjs';
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
-import { IN_HAND_FIELDS, withoutFields, withUser } from '@oxidian/protocol';
+import { IN_HAND_FIELDS, pointerOnly, withoutFields, withUser } from '@oxidian/protocol';
 
 /*
 	`withoutFields` (the server's filter on a read-only connection's awareness) against y-protocols' own encoding:
@@ -53,6 +53,26 @@ describe("a read-only connection's awareness, as the server passes it on", () =>
 			expect(received(withUser(update, user)!).get(id)).toEqual({ user, cursor: { anchor: 3 } });
 		}
 		expect(withUser(new Uint8Array([1, 2]), user)).toBeNull();
+	});
+
+	test('a pointer on its own: the same bytes when that is all; else the name and the pointer, off the pages while something is in hand', () => {
+		const user = { name: 'Basia', color: '#ff0000' };
+		const motion = { seq: 1, at: 2, samples: [[1, 2, 3, 4]] };
+		const at = [2, 3, 4];
+		for (const state of [{ user }, { user, place: null, motion: null, draft: null }, { user, place: { kind: 'pdf', at, selected: [] }, motion, draft: null }]) {
+			const { update } = sent(state);
+			expect(pointerOnly(update)).toBe(update);
+		}
+		const only = (state: Record<string, unknown>) => {
+			const { id, update } = sent(state, 300);
+			return received(pointerOnly(update)!).get(id);
+		};
+		const pointing = { user, place: { kind: 'pdf', at, selected: [] }, motion, draft: null };
+		expect(only({ ...pointing, place: { kind: 'pdf', at, selected: ['a'] } })).toEqual(pointing);
+		expect(only({ ...pointing, other: 'c' })).toEqual(pointing);
+		expect(only({ ...pointing, place: { kind: 'pdf', at, selected: [], text: 'b' } })).toEqual(pointing);
+		for (const state of ['held', 'dropped']) expect(only({ ...pointing, draft: { kind: 'pdf', state, body: { g: 'stroke' } } })).toEqual({ ...pointing, place: { kind: 'pdf', at: null, selected: [] }, motion: null });
+		expect(pointerOnly(new Uint8Array([1, 2]))).toBeNull();
 	});
 
 	test('names and texts beyond ASCII survive', () => {

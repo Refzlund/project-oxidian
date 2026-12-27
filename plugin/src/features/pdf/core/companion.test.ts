@@ -12,6 +12,7 @@ import {
 	pdfPathForCompanion,
 	readCompanionHeader,
 	readCompanionNote,
+	saysOnlyItsPdf,
 	serializeCompanion,
 	writeCompanionNote
 } from './companion'
@@ -498,6 +499,17 @@ describe('the text section', () => {
 
 describe('the note', () => {
 	const c = parseCompanion(designBlock)
+
+	test('its properties say only which PDF it is of: as it was made, and never once there is more in them, however that is written', () => {
+		const made = writeCompanionNote(null, c, 'Paper.pdf')
+		expect(saysOnlyItsPdf(made)).toBe(true)
+		expect(saysOnlyItsPdf(writeCompanionNote(null, c, 'What’s "new": a [b].pdf'))).toBe(true)
+		expect(saysOnlyItsPdf(made.replaceAll('\n', '\r\n'))).toBe(true)
+		// (Text of its own is no property.)
+		expect(saysOnlyItsPdf(made + '\ntag: a\n')).toBe(true)
+		for (const line of ['tag: a', '"tag": a', ' tag: a', '\ttag: a', '# a', '- a', '{ tag: a }', 'oxidian-pdf-x: a'])
+			for (const text of [made.replace('---\n', `---\n${line}\n`), made.replace('\n---\n', `\n${line}\n---\n`), made.replace('\n---\n', `\r${line}\n---\n`)]) expect([line, saysOnlyItsPdf(text)]).toEqual([line, false])
+	})
 
 	test('its header alone: the one the whole read finds, or none without a block or a header', () => {
 		const note = writeCompanionNote(null, c, 'Paper.pdf')

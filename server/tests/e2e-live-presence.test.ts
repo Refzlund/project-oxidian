@@ -2,10 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { online, until, World, type TestDevice } from './harness';
 
 /**
- * A file's presence alone (`openPresence`): a PDF's pointers and previews go to everyone with the PDF open, with
- * or without its companion note. It's an awareness with no document, so any file the person may read has one, the
- * file goes on syncing as a file (sync doesn't hold it, as it holds a note an editor has open), and someone who may
- * only read it is in it too, told so.
+ * A file's presence alone (`openPresence`): a PDF's pointers go by the PDF and what is in hand by its annotations note,
+ * in one message, whether that note is there yet or not. It's an awareness with no document, so any file the person
+ * may read has one, the file goes on syncing as a file (sync doesn't hold it, as it holds a note an editor has open),
+ * and someone who may only read it is in it too, told so.
  */
 let world: World;
 let laptop: TestDevice;
@@ -89,6 +89,38 @@ describe("a PDF's presence", () => {
 		expect(basia.fs.files.has('Private/Secret.pdf')).toBe(false);
 		expect(await basia.engine.openPresence('Private/Secret.pdf')).toBe(null);
 		a.close();
+	});
+
+	test('what is in hand on a PDF comes with the pointer in one message, before its annotations note is there, as it comes and after', async () => {
+		laptop.fs.put('Drafts/Plan.pdf', new Uint8Array([37, 80, 68, 70, 8]));
+		await world.settle();
+		const [a, b] = [(await laptop.engine.openPresence('Drafts/Plan.pdf'))!, (await basia.engine.openPresence('Drafts/Plan.pdf'))!];
+		await until(() => a.answered && b.answered);
+		const stateOf = () => [...b.awareness.getStates().values()].find((s) => (s.user as { name?: string } | undefined)?.name === 'Arthur');
+		let updates = 0;
+		b.awareness.on('update', () => updates++);
+		/** Sets Arthur's pointer, with a text in hand or without, and waits for Basia to have both. */
+		const shares = async (page: number, text: string | null) => {
+			const draft = text === null ? null : { kind: 'pdf', seq: page, t: page, at: page, state: 'held', body: { g: 'text', put: [{ id: 'x', text }], gone: [] } };
+			const next = { ...a.awareness.getLocalState(), place: { kind: 'pdf', at: [page, 1, 1], selected: text === null ? [] : ['x'] }, motion: { seq: 1, at: page, samples: [[page, page, 1, 1]] }, draft };
+			updates = 0;
+			a.awareness.setLocalState(next);
+			await until(() => (stateOf()?.place as { at?: number[] } | undefined)?.at?.[0] === page);
+			expect(stateOf()).toEqual(next);
+			expect(updates).toBe(1);
+		};
+		await shares(1, 'one');
+		await shares(2, null);
+		laptop.fs.put('Drafts/Plan.pdf.annotations.md', 'Marks\n');
+		await world.settle(1, false);
+		expect(basia.fs.files.has('Drafts/Plan.pdf.annotations.md')).toBe(false);
+		await shares(3, 'three');
+		await world.settle();
+		expect(basia.fs.files.has('Drafts/Plan.pdf.annotations.md')).toBe(true);
+		await shares(4, 'four');
+		await shares(5, null);
+		a.close();
+		b.close();
 	});
 
 	test("a note's own live document is untouched by a presence opened beside it", async () => {

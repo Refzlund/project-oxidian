@@ -64,12 +64,13 @@ export class DrawingPresence {
 			awareness,
 			{
 				kind: space.kind,
-				place: () => placeOut(space, this.#pointer, view.selected()),
+				place: (wait, isWithheld) => placeOut(space, isWithheld ? null : this.#pointer, space.keepsMarks?.() || (wait === 'unsent' && space !== worldSpace) ? [] : view.selected()),
 				draft: () => {
 					const body = view.inHand()
 					return body ? sentBody(body, space) : null
 				},
-				waitsFor: () => view.waitsFor()
+				// (What stays on this device waits for good.)
+				waitsFor: () => (space.keepsMarks?.() ? 'unsent' : view.waitsFor())
 			},
 			clocks.sending
 		)

@@ -298,9 +298,9 @@ export class CompanionStore {
 	#saving = false
 	/** Taking another device's text in (`liveIncoming`): what changes meanwhile isn't sent back to it. */
 	#takingLive = false
-	/** How many changes of the main note's file are still to be looked at (`#diskChanged`), and that file while one couldn't be taken in. */
-	#toRead = 0
-	#unreadFile: TFile | null = null
+	/** How many changes of each note's file are still to be looked at (`#diskChanged`), and that file while one couldn't be taken in. */
+	#toRead = new Map<PartKey, number>()
+	#unreadFiles = new Map<PartKey, TFile>()
 	/** Hear `liveFile` change (`onLiveFile`), and what they were last told. */
 	#liveFileListeners = new Set<() => void>()
 	#toldLiveFile: string | null = null
@@ -796,9 +796,25 @@ export class CompanionStore {
 
 	/** Whether the main note's file changed and isn't taken in yet (`LiveHost.liveUnread`). */
 	liveUnread(): boolean {
-		const file = this.#unreadFile
+		return this.#isUnread(mainPart)
+	}
+
+	/** Whether the file of any of the PDF's notes changed and isn't taken in yet. */
+	get unread(): boolean {
+		return [...this.#toRead.keys(), ...this.#unreadFiles.keys()].some((key) => this.#isUnread(key))
+	}
+
+	#isUnread(key: PartKey): boolean {
+		const file = this.#unreadFiles.get(key)
 		// (Gone, or this PDF's no longer, it isn't waited for.)
-		return this.#toRead > 0 || (file !== null && this.app.vault.getFileByPath(file.path) === file && partOfPath(this.pdf.path, file.path) === mainPart)
+		return this.#toRead.has(key) || (!!file && this.app.vault.getFileByPath(file.path) === file && partOfPath(this.pdf.path, file.path) === key)
+	}
+
+	/** Sync's link to the main note, of whichever pane has it bound live, and the PDF's other notes as their files have them. */
+	get notes(): { link: LiveLink | null; unbound: { path: string; text: string }[] } {
+		const link = [...this.#links].at(-1) ?? null
+		const unbound = [...this.#notes].filter(([key]) => !link || key !== mainPart)
+		return { link, unbound: unbound.map(([, { file, text }]) => ({ path: file.path, text })) }
 	}
 
 	/** Whether the main note as written here holds changes the live document lacks. */
@@ -1071,8 +1087,7 @@ export class CompanionStore {
 		// (A change while the constructor is still reading, a download it asked for: `#load` reads the file after it.)
 		const changed = this.#keyOf(file)
 		if (changed === null || this.#closed || !this.ready) return
-		const isMain = changed === mainPart
-		if (isMain) this.#toRead++
+		this.#toRead.set(changed, (this.#toRead.get(changed) ?? 0) + 1)
 		let isTaken = false
 		void this.ready.then(async () => {
 			const key = this.#keyOf(file)
@@ -1094,17 +1109,19 @@ export class CompanionStore {
 					this.#notes.set(key, { file: file as TFile, text, lastWritten: null, companion, agreed: companion })
 				}
 			} else this.#take(key, file as TFile, text)
-			if (key === mainPart) this.#unreadFile = null
+			this.#unreadFiles.delete(key)
 			isTaken = true
 			this.#announceLiveFile()
 			// The last note waited for is here: the annotations can be changed again, once the PDF is checked.
 			if (arrived && !this.#missing.size) await this.#checkVersion()
 		}).catch((error: unknown) => {
 			// (Not taken in: the next save finds it in the file, and merges it before it writes.)
-			if (isMain && !isTaken) this.#unreadFile = file as TFile
+			if (!isTaken) this.#unreadFiles.set(changed, file as TFile)
 			console.error(`[Oxidian] PDFs: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
 		}).finally(() => {
-			if (isMain) this.#toRead--
+			const left = this.#toRead.get(changed)! - 1
+			if (left) this.#toRead.set(changed, left)
+			else this.#toRead.delete(changed)
 		})
 	}
 
@@ -1332,7 +1349,7 @@ export class CompanionStore {
 		})
 		if (stale || this.#notes.get(key) !== known) return replaced
 		if (theirs !== null) return theirs
-		if (key === mainPart) this.#unreadFile = null
+		this.#unreadFiles.delete(key)
 		known.text = written
 		known.companion = note
 		this.#dropUnwritten(companion, note)

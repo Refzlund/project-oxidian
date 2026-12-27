@@ -78,6 +78,11 @@ export interface SharedSpace {
 	 * (`lingering`), at most `dropLingerMs`. Optional: without it they show nothing.
 	 */
 	drafts?(frames: readonly HostDraftFrame[], settle: (peer: number, seq: number) => void): void
+	/**
+	 * Whether what's made here stays on this device (a PDF whose annotations note syncs nowhere): the others get the pointer alone,
+	 * and that only while nothing is in hand. Optional: without it all of it goes.
+	 */
+	keepsMarks?(): boolean
 }
 
 /** One person's draft of a host gesture, as played back now (`SharedSpace.drafts`). */

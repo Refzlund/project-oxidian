@@ -179,8 +179,13 @@ const sharing = new WeakMap<Awareness, Sharing>()
 export interface PresenceSource {
 	/** The draft kind sent (the view's `Place['kind']`). */
 	kind: string
-	/** The place now, as sent under `PLACE_FIELD`. */
-	place(): unknown
+	/**
+	 * The place now, as sent under `PLACE_FIELD`.
+	 * @param wait - what the note's own properties wait for (`waitsFor`); null too while nobody else is there. A place that says
+	 *   less for it is asked for again until it is over
+	 * @param isWithheld - something is in hand that isn't sent for now: the pointer rests then, in the place too
+	 */
+	place(wait: PropertiesWait, isWithheld: boolean): unknown
 	/** What's in hand now (a draft's body), or null when nothing is. */
 	draft(): unknown
 	/**
@@ -236,6 +241,11 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		giveWay() {
 			endHeld()
 			open = null
+			isWithheld = false
+			// (Used again, it says where the pointer is by then: the way from before may be of what was in hand.)
+			samples = []
+			latest = null
+			tail = []
 			unseen = null
 		}
 	}
@@ -264,6 +274,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let open: OpenDraft | null = null
 	/** Something is in hand that isn't sent for now (`PresenceSource.waitsFor`). */
 	let isWithheld = false
+	/** The place last sent says less than it will, as the note's properties wait (`PresenceSource.place`). */
+	let isPlaceShort = false
 	/** What must arrive before what is in hand may go. */
 	const waitsFor = (): PropertiesWait => source.waitsFor?.() ?? null
 	/** Since when the file is being read with something in hand that the others have; null when it isn't. */
@@ -284,6 +296,25 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	/** What is held goes without a drop. (Only the one that writes: nobody was sent what another has in hand.) */
 	const endHeld = () => {
 		if (open?.state === 'held' && room.active === me) room.ended = { how: { seq: open.seq, givenUp: true }, at: clock.now() }
+	}
+
+	/**
+	 * Nothing is in hand any more, or it is withheld. The motion that belongs to it goes no more: who may see what's in hand and who
+	 * only the pointer may be others. Where the pointer is by now goes, as the start of a run of its own.
+	 * → KEY: every way a draft goes comes by here, for a packet without one is the bare pointer's.
+	 */
+	const letGo = () => {
+		if (!open && !isWithheld) return
+		// (After a drop, what waits is the pointer's own again: its gesture's motion went with the drop.)
+		if (open?.state !== 'dropped') {
+			const last = latest ?? samples.at(-1)
+			samples = last ? [last] : []
+			latest = null
+			motionSeq = nextSeq()
+		}
+		tail = []
+		open = null
+		isWithheld = false
 	}
 
 	/** Another view wrote over what this one sent last: all of it is new again, the pointer's run too. */
@@ -331,28 +362,25 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		// (Nobody there: nothing is kept for who comes, for whom it is read again.)
 		if (alone()) {
 			endHeld()
-			open = null
+			letGo()
 			return
 		}
-		const wait = waitsFor()
-		isWithheld = !!wait && (source.draft() ?? null) !== null
-		if (wait) {
+		if (waitsFor()) {
 			endHeld()
-			open = null
+			letGo()
+			isWithheld = (source.draft() ?? null) !== null
 			return
 		}
 		if (open?.state === 'dropped') {
 			// (A new gesture straight after the last: its own draft at once. The dropped one is the receivers' to keep.)
 			const body = source.draft()
 			if (body !== null && body !== undefined) open = opened(body, now)
-			else if (now - open.droppedAt >= dropClearMs) open = null
+			else if (now - open.droppedAt >= dropClearMs) letGo()
 			return
 		}
 		const body = source.draft()
-		if (body === null || body === undefined) {
-			open = null
-			return
-		}
+		if (body === null || body === undefined) return letGo()
+		isWithheld = false
 		const json = JSON.stringify(body) ?? 'null'
 		if (!open) open = opened(body, now)
 		else if (json !== open.json) {
@@ -377,12 +405,18 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 			if (isReading(now)) return
 			readDraft(now)
 		}
-		if (latest) {
+		if (isWithheld) {
+			// (The pointer rests with it: with a pen in hand, its way is the very line. After, a run of its own begins.)
+			samples = []
+			latest = null
+		} else if (latest) {
 			samples.push(latest)
 			latest = null
 		}
-		const place = source.place()
+		const wait = alone() ? null : waitsFor()
+		const place = source.place(wait, isWithheld)
 		const placeJson = JSON.stringify(place) ?? 'null'
+		isPlaceShort = wait !== null && placeJson !== JSON.stringify(source.place(null, isWithheld))
 		// (What they were sent of it before they all went is taken out, so nobody who comes later sees it before what it is by then.)
 		const shown = alone() ? null : open
 		const rests = shown?.state === 'held' && !!source.away && (now - shown.t >= restAfterMs || source.away())
@@ -413,7 +447,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	}
 
 	/** Whether there's anything to look at again in a packet's time (what is in hand, only while somebody is there). */
-	const busy = () => samples.length > 0 || latest !== null || ((open !== null || isWithheld) && !alone())
+	const busy = () => samples.length > 0 || latest !== null || ((open !== null || isWithheld || isPlaceShort) && !alone())
 
 	const tick = () => {
 		stopTimer = null
@@ -486,7 +520,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (left || !open) return
 		// (One dropped has ended already: given up now, it is only let go of.)
 		endHeld()
-		open = null
+		letGo()
 		sendNow(false)
 	}
 
@@ -510,7 +544,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		const waits = (added.length > 0 || isBack) && !!waitsFor()
 		if (waits) {
 			endHeld()
-			open = null
+			letGo()
 		} else if (before === wasAlone && !isBack) return
 		// (Nothing else answers who is back: all of it is said again, though nothing of it is new.)
 		if (isBack) sentPlace = ''
@@ -544,7 +578,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		const waits = !!waitsFor()
 		if (waits) {
 			endHeld()
-			open = null
+			letGo()
 		}
 		if (waits || expects) sendNow()
 	}
@@ -563,11 +597,12 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		drop(final, mark) {
 			if (left) return
 			// (Another view writes: the others were shown nothing of this, and it is in the note.)
-			if (room.active !== me) return void (open = null)
+			if (room.active !== me) return letGo()
 			// (Not even as it ended: it goes with the note.)
 			if (alone() || waitsFor()) return cancel()
 			const now = clock.now()
 			const json = JSON.stringify(final) ?? 'null'
+			isWithheld = false
 			// (The last keys typed before the commit, if no packet carried them yet, go with it as steps.)
 			const steps = open && open.json !== json ? keptSteps(open) : open?.steps
 			open = { ...(open ?? opened(final, now)), t: Math.max(Math.round(now), (open?.t ?? 0) + 1), body: final, json, state: 'dropped', droppedAt: now, steps }

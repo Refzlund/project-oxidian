@@ -304,6 +304,26 @@ export class LeftClosed {
 	}
 
 	/**
+	 * @description To whom a new note would open that a person's device made at a path now, with nothing said in it that closes it: they'd
+	 *   not wait for it either. Asked between commits, of a note that isn't there, and nothing is written down.
+	 * → NOTE: by where it is and what it's called.
+	 */
+	opensNew(path: string, by: By): string[] {
+		// (As one of a content that no file had. A note's own is read by its id, and this one has none.)
+		const row = { file_id: '', path, path_key: pathKey(path, 'vault', by.person), scope: 'vault', owner: by.person, kind: 'blob', hash: '', size: 0, facts: JSON.stringify(EMPTY_FACTS), handed_from: null } as FileRow;
+		this.forgetCommit();
+		const { waits } = this.judge(row, by);
+		// (What was read for it would be old by the next time.)
+		this.forgetCommit();
+		return this.opensTo(row).filter((person) => !waits.includes(person));
+	}
+
+	/** The places in a stretch of paths that closed files of a person went from (`path_key`, up to `to`). */
+	placesLeft(person: string, from: string, to: string): string[] {
+		return this.sql.all<{ path: string }>("SELECT DISTINCT path FROM left_closed WHERE person = ? AND path_key >= ? AND path_key < ? AND kept != '[]' LIMIT ?", person, from, to, MOST).map(({ path }) => path);
+	}
+
+	/**
 	 * @description Whether a file that nobody has yet may be one that was closed, and to whom.
 	 */
 	private judge(row: FileRow, by: By, word?: Word, isEmpty = false, isNew = false): Judged {

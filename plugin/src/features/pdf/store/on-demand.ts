@@ -93,6 +93,9 @@ export function syncsPath(path: string): boolean {
 	return !!files && (files.willSync?.(path) ?? true)
 }
 
+/** Whether sync is on and never sends what is at a path (`willSync`): it stays on this device. */
+export const staysHere = (path: string): boolean => onDemand()?.willSync?.(path) === false
+
 /**
  * Waits until sync's queue has recorded the moves it was told of so far (`movesRecorded`), so its record of what is
  * a placeholder follows them; at once without sync.

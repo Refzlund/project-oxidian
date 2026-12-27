@@ -1,7 +1,7 @@
 import { frontmatterBlock } from '@oxidian/metadata'
 import { Y } from '@oxidian/notes'
 import { fromBase64, SyncError, toBase64 } from '@oxidian/protocol'
-import { REMOTE, type LiveNote } from '@oxidian/sync-client'
+import { REMOTE, type LiveNote, type SyncEngine } from '@oxidian/sync-client'
 
 /** A change of the properties goes out within this long (`LIMITS.liveBatchMs` and a slow line), so the server is asked no sooner. */
 const firstAskMs = 100
@@ -121,4 +121,87 @@ function hasAll(answer: NoteState, sv: Uint8Array, deletions: Uint8Array): boole
 	// (Whatever else is in its answer, it holds every deletion the server has.)
 	const server = Y.createSnapshot(Y.mergeDeleteSets([Y.decodeUpdate(fromBase64(answer.update)).ds]), theirs)
 	return Y.snapshotContainsUpdate(server, deletions)
+}
+
+/** A note as its file on this device has it. */
+export interface NoteFile {
+	path: string
+	text: string
+}
+
+/**
+ * Whether the server has the properties of notes that aren't bound here, as their files have them: what `OwnProperties` says of a
+ * note that is.
+ *
+ * → KEY: there is no document here to ask with, so the server is asked whether it has what the files hold (`engine.atServer`). It
+ *   has their properties then, and isn't asked again until those change here, whatever else is written into the notes.
+ * → KEY: here, too, it is asked only when somebody wants to know (`waits`).
+ */
+export class FileProperties {
+	/** By path: the properties that the server has of a note. */
+	readonly #there = new Map<string, string>()
+	/** What it was asked about last. */
+	#asked = ''
+	#asking = false
+	#askAt = -Infinity
+	#askWait = firstAskMs
+
+	/**
+	 * @param ask - which of these paths the server has as they are here; null while it can't be asked
+	 * @param now - the time in ms
+	 */
+	constructor(
+		private readonly ask: (paths: string[]) => Promise<string[]> | null,
+		private readonly now: () => number = () => performance.now()
+	) {}
+
+	/** @description Whether the server may lack the properties of one of these notes. Has it asked then, if it is time to. */
+	waits(notes: readonly NoteFile[]): boolean {
+		const lacking = notes.map(({ path, text }) => ({ path, block: frontmatterBlock(text) })).filter(({ path, block }) => this.#there.get(path) !== block)
+		if (!lacking.length) return false
+		// (Changed and changed back, they are asked about again: the server may have what was in between.)
+		for (const { path } of lacking) this.#there.delete(path)
+		void this.#ask(lacking)
+		return true
+	}
+
+	/** What the server goes by before it has a note is as its properties are here, so nothing waits once it has it. */
+	settle({ path, text }: NoteFile): void {
+		this.#there.set(path, frontmatterBlock(text))
+	}
+
+	async #ask(lacking: readonly { path: string; block: string }[]): Promise<void> {
+		const asked = JSON.stringify(lacking)
+		if (asked !== this.#asked) {
+			this.#asked = asked
+			this.#askWait = firstAskMs
+			this.#askAt = Math.min(this.#askAt, this.now() + firstAskMs)
+		}
+		if (this.#asking || this.now() < this.#askAt) return
+		const answer = this.ask(lacking.map(({ path }) => path))
+		if (!answer) return
+		this.#asking = true
+		try {
+			const has = new Set(await answer)
+			// (Changed since: that is asked about by itself.)
+			if (this.#asked === asked) for (const { path, block } of lacking) if (has.has(path)) this.#there.set(path, block)
+		} catch (error) {
+			// REPORT: asked again. (Being out of reach is an answer: it has none of them.)
+			console.error('[Oxidian] Whether the server has the properties of a PDF’s notes could not be told.', error)
+		} finally {
+			this.#asking = false
+			this.#askAt = this.now() + this.#askWait
+			this.#askWait = Math.min(this.#askWait * 2, longestAskMs)
+		}
+	}
+}
+
+/** @description Which of these files the server has with the content they have here (`engine.atServer`). */
+export async function sameAtServer(engine: Pick<SyncEngine, 'atServer'>, paths: string[]): Promise<string[]> {
+	// (No hash of a note's very bytes is made: `not-exact` then says that the server has its text.)
+	const found = await engine.atServer(paths, () => ({ update: () => {}, digest: () => '' }))
+	return paths.filter((path) => {
+		const at = found.get(path)
+		return at?.state === 'synced' || (at?.state === 'refused' && at.reason === 'not-exact')
+	})
 }

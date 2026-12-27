@@ -815,6 +815,118 @@ describe('sending: drafts', () => {
 		expect(last.seq).toBe(drafts(sent)[0]!.seq + 1)
 	})
 
+	test('given up: the motion that went with it goes no more, only where the pointer is, in a run of its own', () => {
+		const { sent, source, clock, publisher, move } = publishing()
+		source.body = { x: 1 }
+		move([10, 10])
+		publisher.nudge()
+		clock.advance(packetMs * 2)
+		move([20, 20])
+		clock.advance(20)
+		move([30, 30])
+		source.body = null
+		const before = sent.length
+		publisher.cancel()
+		clock.advance(packetMs * 2)
+		move([40, 40])
+		clock.advance(packetMs * 2)
+		const after = sent.slice(before)
+		expect(after[0][DRAFT_FIELD]).toBeNull()
+		expect(motions(after)[0].samples.map((s) => s[1])).toEqual([30])
+		expect(motions(after)[0].seq).toBeGreaterThan(motions(sent.slice(0, before)).at(-1)!.seq)
+		expect(motions(after).at(-1)!.samples.at(-1)![1]).toBe(40)
+	})
+
+	/** The pointer's way as it went with nothing in hand beside it: how far across each sample was. */
+	const alone = (sent: Record<string, unknown>[]) => motions(sent.filter((s) => !s[DRAFT_FIELD])).flatMap((m) => m.samples.map((s) => s[1]))
+	const endings: [string, (of: ReturnType<typeof publishing>) => void][] = [
+		['gone by itself', ({ source }) => void (source.body = null)],
+		['given up', ({ source, publisher }) => ((source.body = null), publisher.cancel())],
+		['put down', ({ source, publisher }) => ((source.body = null), publisher.drop({ x: 2 }))],
+		['put down while it waits', ({ source, publisher }) => ((source.waitsFor = 'unread'), (source.body = null), publisher.drop({ x: 2 }))],
+		['nobody there any more', ({ source, goes }) => (goes(), void (source.body = null))],
+		['waiting for the note’s properties', ({ source }) => void (source.waitsFor = 'unsent')],
+		['waiting for the file to be read, for long', ({ source }) => void (source.waitsFor = 'unread')],
+		['gone by itself as it waits', ({ source }) => ((source.waitsFor = 'unsent'), void (source.body = null))],
+		['gone by itself as somebody comes', ({ own, source }) => ((source.waitsFor = 'unsent'), (source.body = null), somebodyComes(own))],
+		['gone by itself as the state is said again', ({ own, source }) => ((source.waitsFor = 'unsent'), (source.body = null), own.setLocalState(own.getLocalState()))]
+	]
+	test.each(endings)('its motion goes with it alone, however it ends (%s)', (_, end) => {
+		const of = publishing()
+		const { sent, source, clock, publisher, move, comes } = of
+		source.body = { x: 1 }
+		publisher.nudge()
+		for (const x of [10, 11, 12, 13, 14]) {
+			move([x, 1])
+			clock.advance(30)
+		}
+		end(of)
+		clock.advance(1000)
+		comes()
+		source.body = null
+		source.waitsFor = null
+		clock.advance(1000)
+		for (const x of [40, 41]) {
+			move([x, 1])
+			clock.advance(30)
+		}
+		clock.advance(packetMs)
+		// (Where it was as that ended is where the pointer is.)
+		expect(alone(sent).filter((x) => x < 14)).toEqual([])
+		expect(alone(sent)).toContain(41)
+		publisher.leave()
+	})
+
+	test('while it is withheld the pointer rests, and a run of its own begins after; with nothing in hand it goes on all the while', () => {
+		const { sent, source, clock, publisher, move } = publishing()
+		const across = (...way: number[]) => {
+			for (const x of way) {
+				move([x, 1])
+				clock.advance(packetMs)
+			}
+		}
+		source.waitsFor = 'unsent'
+		across(1, 2)
+		expect(alone(sent)).toContain(2)
+		source.body = { x: 1 }
+		publisher.nudge()
+		const before = sent.length
+		const run = motions(sent).at(-1)!.seq
+		across(10, 11, 12)
+		expect(motions(sent.slice(before))).toEqual([])
+		source.waitsFor = null
+		across(20)
+		expect(sent.at(-1)![DRAFT_FIELD]).toMatchObject({ state: 'held' })
+		expect(motions(sent).at(-1)!.seq).toBeGreaterThan(run)
+		expect(motions(sent).at(-1)!.samples.map((s) => s[1])).toEqual([20])
+		// Withheld again, and given up by then: of its way nothing goes after either.
+		source.waitsFor = 'unsent'
+		across(30)
+		move([31, 1])
+		source.body = null
+		source.waitsFor = null
+		publisher.cancel()
+		across(40, 41)
+		expect(alone(sent).filter((x) => x >= 10 && x < 31)).toEqual([])
+		expect(alone(sent)).toContain(41)
+	})
+
+	test('a place that says less while it waits is said whole by itself, once it doesn’t', () => {
+		const own = awareness()
+		somebodyComes(own)
+		const clock = handClock()
+		let wait: PropertiesWait = 'unsent'
+		const publisher = presencePublisher(own, { kind: 'test', place: (waits) => ({ kind: 'test', selected: waits ? [] : ['a'] }), draft: () => null, waitsFor: () => wait }, clock)
+		const selected = () => (own.getLocalState()![PLACE_FIELD] as { selected: string[] }).selected
+		publisher.changed()
+		clock.advance(1000)
+		expect(selected()).toEqual([])
+		wait = null
+		clock.advance(packetMs)
+		expect(selected()).toEqual(['a'])
+		publisher.leave()
+	})
+
 	test('cancelled: cleared at once', () => {
 		const { sent, source, publisher } = publishing()
 		source.body = { x: 1 }
@@ -1173,6 +1285,32 @@ describe('two views of one note on this device (one awareness)', () => {
 		clock.advance(packetMs)
 		expect(placeNow()).toBe('second')
 		expect(runs()).toBeGreaterThan(before)
+		first.leave()
+		second.leave()
+	})
+
+	test('with something in hand as the other takes over, the motion of it that was waiting never goes', () => {
+		const own = awareness()
+		somebodyComes(own)
+		const clock = handClock()
+		let body: unknown = { x: 1 }
+		const first = presencePublisher(own, { kind: 'test', place: () => null, draft: () => body }, clock)
+		const second = presencePublisher(own, { kind: 'test', place: () => null, draft: () => null }, clock)
+		first.nudge()
+		for (const x of [10, 11, 12]) {
+			first.point([x, 1])
+			clock.advance(30)
+		}
+		const sent: Record<string, unknown>[] = []
+		own.on('update', () => sent.push({ ...own.getLocalState() }))
+		second.point([20, 1])
+		body = null
+		clock.advance(packetMs)
+		first.focus()
+		clock.advance(packetMs)
+		first.point([30, 1])
+		clock.advance(packetMs)
+		expect(motions(sent).flatMap((m) => m.samples.map((s) => s[1]))).toEqual([20, 30])
 		first.leave()
 		second.leave()
 	})

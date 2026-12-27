@@ -74,6 +74,29 @@ export const withoutFields = (payload: Uint8Array, fields: readonly string[]): U
  */
 export const withUser = (payload: Uint8Array, user: { name: string; color: string }): Uint8Array | null => withStates(payload, (state) => ({ ...state, user }));
 
+/**
+ * @description An awareness update of a PDF with each person's name and pointer alone, for whom what they mark there isn't (the
+ *   server's `marks-in-hand.ts`). While something is in hand the pointer is off the pages too: a pen's way is what it draws.
+ *   Fields other than those it's made of are left out; what these hold isn't looked into. The same bytes when no state held more.
+ * @returns null when `payload` isn't an awareness update (the caller drops it)
+ */
+export const pointerOnly = (payload: Uint8Array): Uint8Array | null => withStates(payload, (state) => (isPointerOnly(state) ? state : bare(state)));
+
+const isObject = (value: unknown): value is State => !!value && typeof value === 'object' && !Array.isArray(value);
+const isNothing = (value: unknown): boolean => value === undefined || value === null || (Array.isArray(value) && !value.length);
+const hasOnly = (value: State, keys: readonly string[]): boolean => Object.keys(value).every((key) => keys.includes(key));
+
+function isPointerOnly(state: State): boolean {
+	const { place, draft } = state;
+	if (!isNothing(draft) || !hasOnly(state, ['user', ...Object.values(AWARENESS_FIELDS)])) return false;
+	return isNothing(place) || (isObject(place) && isNothing(place.selected) && hasOnly(place, ['kind', 'at', 'selected']));
+}
+
+function bare({ user, place, draft, motion }: State): State {
+	const isFree = isNothing(draft);
+	return { user, place: isObject(place) ? { kind: place.kind, at: isFree ? place.at : null, selected: [] } : null, motion: isFree ? motion : null, draft: null };
+}
+
 /** An update with every state in it changed by `change`, which answers the same object to leave one as it is. */
 function withStates(payload: Uint8Array, change: (state: State) => State): Uint8Array | null {
 	try {

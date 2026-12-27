@@ -6,6 +6,7 @@ import {
 	encodeFrame,
 	FETCHED_AGO_UNSAID,
 	IN_HAND_FIELDS,
+	pointerOnly,
 	withoutFields,
 	withUser,
 	FRAME,
@@ -90,6 +91,7 @@ import { FolderState } from './folder-state';
 import { LeftClosed } from './left-closed';
 import { LookBack } from './look-back';
 import { Lanes } from './lanes';
+import { isPdf, MovedNotes, seesMarksInHand } from './marks-in-hand';
 import type { RequestPrincipal } from './agent-chats';
 import { MESSAGE_SHARE, type MachineInfo, type Over } from './agents';
 import type { VaultHost } from './vault-host';
@@ -258,6 +260,7 @@ export class VaultCore {
 	readonly subs: Subscriptions;
 	/** Exact folders and claims. */
 	readonly folderState: FolderState;
+	private readonly movedNotes: MovedNotes;
 	readonly laneBook: Lanes;
 	private readonly agentFiles: AgentFiles;
 	/** Stored notes' facts read again once after the reader changed (facts-reread.ts). */
@@ -356,6 +359,7 @@ export class VaultCore {
 			nudge: (what, personId) => this.nudge(what, personId)
 		};
 		this.folderState = new FolderState(host);
+		this.movedNotes = new MovedNotes(sql, now);
 		this.laneBook = new Lanes(host);
 		this.agentFiles = new AgentFiles(host);
 		this.files.beforeWrite = (reader, device, path, kind, fileId) => {
@@ -2498,15 +2502,25 @@ export class VaultCore {
 		// preview nothing.
 		const seen = this.visibleFile(reader, fileId);
 		if (!seen) throw new SyncError('not-found');
-		let payload = seen.level === 'edit' ? frame.payload : withoutFields(frame.payload, IN_HAND_FIELDS);
 		// An agent's cursor says whose it is by the name its person gave it, never one it picks: it could pick a person's.
-		if (payload && reader.agent) payload = withUser(payload, this.people.agents.shownAs(reader.agent.agentId));
+		const whole = reader.agent ? withUser(frame.payload, this.people.agents.shownAs(reader.agent.agentId)) : frame.payload;
+		const payload = whole && (seen.level === 'edit' ? whole : withoutFields(whole, IN_HAND_FIELDS));
 		if (!payload) return;
-		const row = getFile(this.sql, fileId)!;
-		const out = encodeFrame(payload === frame.payload ? frame : { ...frame, payload });
-		for (const other of this.fullConns()) {
-			if (other === conn || !other.open.has(fileId)) continue;
-			if (this.levelOf(other, row) !== 'hidden') other.send(out);
+		const others = this.fullConns().filter((other) => other !== conn && other.open.has(fileId));
+		if (!others.length) return;
+		const { row } = seen;
+		const framed = (part: Uint8Array) => encodeFrame(part === frame.payload ? frame : { ...frame, payload: part });
+		const out = framed(payload);
+		// On a PDF, what somebody has in hand goes by the note its marks are kept in, and only their pointer by the PDF. (Whether anything is
+		// in hand is asked of the whole: a reader's was taken out above.)
+		const pointer = isPdf(row) ? pointerOnly(whole) : whole;
+		const sees = pointer === whole ? null : seesMarksInHand({ sql: this.sql, sharing: this.sharing, files: this.files, moved: this.movedNotes }, reader, conn.principal.device, row);
+		const rest = sees && pointer && framed(pointer);
+		for (const other of others) {
+			const who = this.readerNow(other.principal);
+			if (!who || this.sharing.level(who, row) === 'hidden') continue;
+			if (!sees || sees(who)) other.send(out);
+			else if (rest) other.send(rest);
 		}
 	}
 

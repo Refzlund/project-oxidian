@@ -12,7 +12,8 @@ import type { Annotation } from '../core/types'
 import type { CompanionStore as Store } from '../store/companion-store.svelte'
 import { fakeVault } from '../testing/fake-vault'
 import { twoDevices } from '../testing/two-devices'
-import { PdfLive } from './pdf-live'
+import { setOnDemandFiles } from '../store/on-demand'
+import { PdfLive, pdfSharedSpace } from './pdf-live'
 import { pdfKind } from './shared-space'
 
 /*
@@ -108,6 +109,7 @@ function rigWith({ running }: { running: boolean }, ...presences: (LivePresence 
 		listeners,
 		/** Sync gets a new engine, or loses the one it has; what it says on every other change too. */
 		sync: {
+			engine: () => sync.engine,
 			starts: () => void (sync.engine = engine()),
 			stops: () => void (sync.engine = null),
 			says: async () => {
@@ -159,6 +161,85 @@ describe('the link the editor gets', () => {
 		expect(propertiesWaitOf(session.live!)).toBe('unread')
 		store.unread = false
 		expect(propertiesWaitOf(session.live!)).toBeNull()
+	})
+
+	describe('what is in hand waits for the properties of the notes that aren’t bound, too', () => {
+		const note = (path: string, more = '') => ({ path, text: `---\noxidian-pdf: "[[Paper.pdf]]"\n${more}---\nwords` })
+
+		/** An editor whose PDF has `unbound` notes, and a server that has `there` as they are here; `known`: those that sync has a record of. */
+		async function unbound(...unbound: { path: string; text: string }[]) {
+			const room = fakePresence()
+			const at = { there: new Set<string>(), known: new Set(unbound.map(({ path }) => path)), asked: 0 }
+			const { live, session, store, sync } = rig(room.presence)
+			const notes = { link: null as LiveLink | null, unbound }
+			Object.assign(store, { notes })
+			Object.assign(sync.engine()!, {
+				fileIdOf: (path: string) => (at.known.has(path) ? path : null),
+				atServer: async (paths: string[]) => (at.asked++, new Map(paths.map((path) => [path, { state: at.there.has(path) ? 'synced' : 'waiting' }])))
+			})
+			await Bun.sleep(0)
+			room.answer()
+			/** What waits once the server was asked again, if anything does. */
+			const waits = async () => {
+				const { asked } = at
+				for (let i = 0; i < 100 && at.asked === asked && propertiesWaitOf(session.live!); i++) await Bun.sleep(20)
+				await Bun.sleep(0)
+				return propertiesWaitOf(session.live!)
+			}
+			return { live, session, store, notes, at, waits }
+		}
+
+		test('asked about by their files, all of them: an embed’s, those of one in parts, and one about to be bound', async () => {
+			const [main, part] = [note('Paper.pdf.annotations.md'), note('Paper.pdf.annotations 51-100.md')]
+			const { session, notes, at, waits } = await unbound(main, part)
+			// (Not known yet.)
+			expect(propertiesWaitOf(session.live!)).toBe('unsent')
+			at.there.add(main.path)
+			expect(await waits()).toBe('unsent')
+			at.there.add(part.path)
+			expect(await waits()).toBeNull()
+			const { asked } = at
+			expect(await waits()).toBeNull()
+			expect(at.asked).toBe(asked)
+			notes.unbound[1] = note(part.path, 'tag: a\n')
+			at.there.delete(part.path)
+			expect(await waits()).toBe('unsent')
+			at.there.add(part.path)
+			expect(await waits()).toBeNull()
+		})
+
+		test('one made just now waits for nothing while its properties say only which PDF it is of, nor once the server has it', async () => {
+			const { session, notes, at, waits } = await unbound(note('Paper.pdf.annotations.md'))
+			at.known.clear()
+			expect(propertiesWaitOf(session.live!)).toBeNull()
+			at.known.add('Paper.pdf.annotations.md')
+			expect(propertiesWaitOf(session.live!)).toBeNull()
+			expect(at.asked).toBe(0)
+			at.known.clear()
+			notes.unbound[0] = note('Paper.pdf.annotations.md', 'tag: a\n')
+			expect(propertiesWaitOf(session.live!)).toBe('unsent')
+			expect(await waits()).toBe('unsent')
+			// (One that sync never sends says so to nobody, whatever is in it.)
+			notes.unbound[0] = note('Kept.pdf.annotations.md')
+			setOnDemandFiles(() => ({ willSync: () => false }) as never)
+			try {
+				expect(await waits()).toBe('unsent')
+			} finally {
+				setOnDemandFiles(() => null)
+			}
+		})
+
+		test('another pane has the main note bound: it says so for this one', async () => {
+			const { session, notes, at, waits } = await unbound(note('Paper.pdf.annotations 51-100.md'))
+			at.there.add('Paper.pdf.annotations 51-100.md')
+			let wait: PropertiesWait = 'unread'
+			notes.link = { ...companionLink(false), propertiesWait: () => wait }
+			expect(propertiesWaitOf(session.live!)).toBe('unread')
+			wait = null
+			expect(await waits()).toBeNull()
+			notes.link = companionLink(false)
+			expect(propertiesWaitOf(session.live!)).toBe('unsent')
+		})
 	})
 
 	test('the annotations note’s file changed and isn’t read yet: said as the store says it', async () => {
@@ -322,6 +403,20 @@ describe('the link the editor gets', () => {
 		await Bun.sleep(0)
 		expect(session.live).toBe(null)
 	})
+})
+
+test('what is in hand is kept here while sync never sends the PDF’s note, asked anew as sync’s settings change', () => {
+	let isSent = false
+	const space = pdfSharedSpace(() => ({ store: { path: 'Paper.pdf.annotations.md' } }) as never)
+	expect(space.keepsMarks?.()).toBe(false)
+	setOnDemandFiles(() => ({ willSync: (path: string) => isSent || path !== 'Paper.pdf.annotations.md' }) as never)
+	try {
+		expect(space.keepsMarks?.()).toBe(true)
+		isSent = true
+		expect(space.keepsMarks?.()).toBe(false)
+	} finally {
+		setOnDemandFiles(() => null)
+	}
 })
 
 /* ── The drop, end to end ──────────────────────────────────────────────── */

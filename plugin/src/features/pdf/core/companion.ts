@@ -3,6 +3,7 @@ import { readLines } from '@oxidian/comments/section'
 import { longestRising } from '@oxidian/content'
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
+import { frontmatterBlock } from '@oxidian/metadata'
 import { escapeQuoted, noteJson } from './markdown-escape'
 import { isCommentMark, isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
 
@@ -593,6 +594,12 @@ export function holdsOwnText(text: string): boolean {
 	if (sectionStart >= 0 && sectionEnd >= 0) rest = rest.slice(0, sectionStart) + rest.slice(sectionEnd + companionTextEnd.length)
 	return rest.trim() !== ''
 }
+
+/** Whether a companion note's properties say nothing but which PDF it is of, in one line, as those of one just made do. */
+export const saysOnlyItsPdf = (text: string): boolean =>
+	frontmatterBlock(text)
+		.split(/\r\n?|\n/)
+		.every((line) => !line || line.startsWith('---') || line.startsWith(`${companionProperty}:`))
 
 /**
  * The companion note with this companion written into it: its first `oxidian-pdf` block and its text

@@ -2,11 +2,11 @@ import { describe, expect, spyOn, test } from 'bun:test'
 import { SyncError, toBase64 } from '@oxidian/protocol'
 import { REMOTE, type LiveNote } from '@oxidian/sync-client'
 import * as Y from 'yjs'
-import { OwnProperties } from './own-properties'
+import { FileProperties, OwnProperties, sameAtServer } from './own-properties'
 
 /*
 	Whether the server has a note's properties as this device has them (`OwnProperties`): a note of one Yjs document here,
-	another as the server's, and a clock moved by hand.
+	another as the server's, and a clock moved by hand. And the same of notes that aren't bound, going by their files (`FileProperties`).
 */
 
 const head = (more = '') => `---\ntitle: Pens\n${more}---\n`
@@ -132,5 +132,112 @@ describe('whether the server has the properties', () => {
 		expect(await waits()).toBe(true)
 		expect(told).toHaveBeenCalledTimes(1)
 		told.mockRestore()
+	})
+})
+
+describe('whether the server has the properties of notes that aren’t bound', () => {
+	/** Some notes' files, those of them that the server has as they are, and a clock moved by hand. */
+	function files(...paths: string[]) {
+		const state = { now: 0, asked: [] as string[][], there: new Set(paths), out: null as Error | null }
+		const notes = paths.map((path) => ({ path, text: head() + 'words' }))
+		const ask = async (which: string[]) => {
+			state.asked.push(which)
+			if (state.out) throw state.out
+			return which.filter((path) => state.there.has(path))
+		}
+		const properties = new FileProperties(ask, () => state.now)
+		const waits = async (later = 0) => {
+			state.now += later
+			properties.waits(notes)
+			await Bun.sleep(0)
+			return properties.waits(notes)
+		}
+		/** One is written here, which the server doesn't have yet. */
+		const write = (i: number, text: string) => {
+			notes[i].text = text
+			state.there.delete(notes[i].path)
+		}
+		return { state, notes, properties, waits, write }
+	}
+
+	test('asked about once, all in one question, and not again while their properties stay as they are', async () => {
+		const { state, notes, properties, waits, write } = files('a', 'b')
+		expect(properties.waits(notes)).toBe(true)
+		expect(await waits()).toBe(false)
+		write(1, head() + 'other words')
+		expect(await waits(60_000)).toBe(false)
+		expect(state.asked).toEqual([['a', 'b']])
+	})
+
+	test('a property that changed waits until the server has the file, and only that file is asked about; taken back, too', async () => {
+		const { state, waits, write } = files('a', 'b')
+		await waits()
+		for (const text of [head('tag: a\n'), head()]) {
+			write(1, text)
+			state.asked = []
+			expect(await waits()).toBe(true)
+			expect(await waits(1000)).toBe(true)
+			state.there.add('b')
+			expect(await waits(3000)).toBe(false)
+			expect(new Set(state.asked.flat())).toEqual(new Set(['b']))
+		}
+	})
+
+	test('while the server has it not, it is asked ever more seldom; another change is asked about soon', async () => {
+		const { state, waits, write } = files('a')
+		write(0, head('tag: a\n'))
+		for (let i = 0; i < 100; i++) expect(await waits(100)).toBe(true)
+		expect(state.asked.length).toBeLessThan(12)
+		write(0, head('tag: b\n'))
+		state.there.add('a')
+		expect(await waits()).toBe(true)
+		expect(await waits(100)).toBe(false)
+	})
+
+	test('changed and changed back while the server was asked: asked about once more', async () => {
+		const { state, notes, properties, waits, write } = files('a')
+		await waits()
+		write(0, head('tag: a\n'))
+		properties.waits(notes)
+		state.now += 1000
+		state.there.add('a')
+		properties.waits(notes)
+		write(0, head())
+		expect(await waits()).toBe(true)
+		state.there.add('a')
+		expect(await waits(1000)).toBe(false)
+	})
+
+	test('one that the server goes by already is asked about only once its properties change', async () => {
+		const { state, notes, properties, waits, write } = files('a')
+		properties.settle(notes[0])
+		expect(await waits()).toBe(false)
+		expect(state.asked).toEqual([])
+		write(0, head('tag: a\n'))
+		expect(await waits()).toBe(true)
+	})
+
+	test('while the server can’t be asked, and after a fault, which is told, it goes on waiting', async () => {
+		const { state, notes, waits } = files('a')
+		expect(new FileProperties(() => null, () => 0).waits(notes)).toBe(true)
+		const told = spyOn(console, 'error').mockImplementation(() => {})
+		state.out = new TypeError('broken')
+		expect(await waits()).toBe(true)
+		expect(told).toHaveBeenCalledTimes(1)
+		told.mockRestore()
+		state.out = null
+		expect(await waits(1000)).toBe(false)
+	})
+
+	test('the server has a file only by its own word that it holds the same', async () => {
+		const found = new Map<string, unknown>([
+			['same', { state: 'synced', hash: '' }],
+			['same text', { state: 'refused', reason: 'not-exact' }],
+			['on its way', { state: 'waiting' }],
+			['kept here', { state: 'refused', reason: 'not-synced' }],
+			['offline', { state: 'unknown', reason: 'offline' }]
+		])
+		const engine = { atServer: async () => found } as unknown as Parameters<typeof sameAtServer>[0]
+		expect(await sameAtServer(engine, [...found.keys(), 'not answered'])).toEqual(['same', 'same text'])
 	})
 })

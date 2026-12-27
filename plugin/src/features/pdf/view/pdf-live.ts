@@ -5,7 +5,10 @@ import { propertiesWaitOf, refreshLiveViews, type LiveLink, type PropertiesWait 
 import { NotSaved } from '../../../shared/not-saved'
 import type { SharedSpace } from '../../drawings/presence'
 import type { DrawingSession } from '../../drawings/session.svelte'
+import { FileProperties, sameAtServer } from '../../sync/own-properties'
+import { saysOnlyItsPdf } from '../core/companion'
 import type { CompanionStore } from '../store/companion-store.svelte'
+import { staysHere } from '../store/on-demand'
 import type { OpenedPdf } from './opened-pdf.svelte'
 import { PdfDraftHandoff, showPeerDrafts } from './peer-drafts'
 import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-space'
@@ -28,6 +31,9 @@ import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-sp
 	  starts is shown before sync has an engine, and asked once it stayed without the others until it was reopened.
 	→ KEY: the editor is read-only for someone who may only read: the companion note's level while it's bound, else
 	  the PDF's own (the presence's answer).
+	→ KEY: what is in hand waits for the properties of all of the PDF's annotations notes (`#propertiesWait`), bound or not: an
+	  embed's, one in parts, and one about to be bound are asked about by their files. With none yet nothing waits: the server
+	  goes by what a first one would be.
 	→ NOTE: only the view is a `LiveHost` (sync binds workspace views); an embed edited in place shares the view's
 	  store, so its commits go live while the view is bound, and it joins the presence itself.
 */
@@ -53,6 +59,11 @@ export function pdfSharedSpace(opened: () => OpenedPdf | null): SharedSpace {
 		elementsIn: (sent) => {
 			const now = arrangement()
 			return now ? elementsIn(now, sent) : null
+		},
+		// (Sync can't tell anybody whose a note is that it never gets.)
+		keepsMarks: () => {
+			const now = opened()
+			return !!now && staysHere(now.store.path)
 		},
 		// The others' PDF tools in hand (an area being dragged, text being selected to mark): on the pages.
 		drafts: (frames, settle) => {
@@ -86,6 +97,8 @@ export class PdfLive {
 	#unwatchSync: (() => void) | null = null
 	/** Sync's link to the companion's main note, while the view is bound (`attach`). */
 	#companion: LiveLink | null = null
+	/** Whether the server has the properties of the companion's notes that aren't bound. */
+	#files = this.#askingAboutFiles()
 	/** Stops hearing the store's `liveFile`. */
 	#unwatchFile: (() => void) | null = null
 	/**
@@ -141,6 +154,7 @@ export class PdfLive {
 	/** Asks the engine there is now for the PDF's presence, letting go of any from before. */
 	#askAfresh(): void {
 		this.#dropPresence()
+		this.#files = this.#askingAboutFiles()
 		this.#openPresence(this.#asked, 0)
 	}
 
@@ -252,6 +266,27 @@ export class PdfLive {
 		this.#follow()
 	}
 
+	#askingAboutFiles(): FileProperties {
+		return new FileProperties((paths) => (this.plugin.sync?.engine ? sameAtServer(this.plugin.sync.engine, paths) : null))
+	}
+
+	/** What the properties of the companion's notes wait for, whichever does (`LiveLink.propertiesWait`). */
+	#propertiesWait(): PropertiesWait {
+		const { link, unbound } = this.#store?.notes ?? { link: null, unbound: [] }
+		// (Another pane may have the main note bound, with the same store.)
+		const bound = this.#companion ?? link
+		const waits = bound && propertiesWaitOf(bound)
+		if (waits) return waits
+		if (this.#store?.unread) return 'unread'
+		const sent = unbound.filter((note) => {
+			// (Made just now, and nothing said in it yet: it is what the server goes by until it has it.)
+			const isFirst = !staysHere(note.path) && saysOnlyItsPdf(note.text) && this.plugin.sync?.engine?.fileIdOf(note.path) === null
+			if (isFirst) this.#files.settle(note)
+			return !isFirst
+		})
+		return this.#files.waits(sent) ? 'unsent' : null
+	}
+
 	/**
 	 * The editor's link to the others (`DrawingSession.live`): the PDF's presence once the server answered it, else
 	 * the companion note's while it's bound, else none. Its `readOnly` is the companion note's level while bound,
@@ -261,9 +296,7 @@ export class PdfLive {
 		const presence = this.#presence?.answered ? this.#presence : null
 		const companion = this.#companion
 		let link: LiveLink | null = null
-		// (With no annotations note bound, only one that changed is waited for: it's let go of to be read, or isn't bound yet.)
-		const propertiesWait = (): PropertiesWait => (this.#companion ? propertiesWaitOf(this.#companion) : this.liveUnread() ? 'unread' : null)
-		if (presence) link = { changed: () => this.#companion?.changed(), awareness: presence.awareness, readOnly: companion ? companion.readOnly : presence.level === 'read', propertiesWait }
+		if (presence) link = { changed: () => this.#companion?.changed(), awareness: presence.awareness, readOnly: companion ? companion.readOnly : presence.level === 'read', propertiesWait: () => this.#propertiesWait() }
 		else if (companion) link = companion
 		// The store refuses changes too (the pop-up, the sidebar, the PDF's tools: not only the editor), while it
 		// isn't bound: bound, the note's own level is the store's (`CompanionStore.reader`).
