@@ -346,9 +346,11 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 		addColumn(sql, 'note_versions', 'own', 'INTEGER NOT NULL DEFAULT 0');
 		runEach(sql, AGENT_TABLES);
 	},
-	// 31 to 33 are held for other branches, as 27 and 28 are.
+	// 31 and 33 are held for other branches, as 27 and 28 are.
 	undefined,
-	undefined,
+	// 32: the ids of marks and comments deleted from each PDF's annotations note, so that joining a second one to it brings none back
+	// (pdf-note-joins.ts). A row with an empty id says the note was made since they are kept.
+	'CREATE TABLE IF NOT EXISTS pdf_deleted (file_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (file_id, id))',
 	undefined,
 	// 34 (AI access): the chats that use a workspace (agent-chats.ts). `agent_machines.chats`: the ones at work in a machine's
 	// folder as it last said, their ids as a JSON list; null for one that never said, as from before this. `agent_files.by_chats`:
