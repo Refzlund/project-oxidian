@@ -144,7 +144,7 @@ describe('all the regular expressions of a filter', () => {
 		} finally {
 			globalThis.RegExp = Real;
 		}
-		expect(made.toSorted()).toEqual(['^[a]$', '^a$', 'a']);
+		expect([...made].sort()).toEqual(['^[a]$', '^a$', 'a']);
 	});
 
 	test("so do those of a base's formulas", () => {

@@ -126,7 +126,7 @@ describe('a rule that is more than is read', () => {
 		}
 		// All of them together count too: each of these is asked of every file.
 		const many = Array.from({ length: 4 }, (_, i): RuleInput => ({ id: `r${i}`, filter: `${'true || '.repeat(35_000)}true`, who: 'everyone', level: 'read' }));
-		expect(many[0].filter.length * 4).toBeGreaterThan(LIMITS.rulesChars);
+		expect(JSON.stringify(many).length).toBeGreaterThan(LIMITS.rulesChars);
 		expect((await refused(laptop.engine.api.setRules(many)))?.[0 as never]).toBe('too-large' as never);
 		expect((await laptop.engine.api.rules()).map((r) => r.id)).toEqual(['fine']);
 	});
