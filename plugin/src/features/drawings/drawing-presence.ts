@@ -77,7 +77,8 @@ export class DrawingPresence {
 		this.#playback = new PeerPlayback(
 			awareness,
 			(frames) => show(playedPeers(frames, space), previewsOf(frames, view.elements(), this.#handoff, (peer, seq) => this.#playback.settle(peer, seq), space)),
-			clocks.playing
+			clocks.playing,
+			space.lingerMs
 		)
 	}
 

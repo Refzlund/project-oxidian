@@ -1170,6 +1170,30 @@ describe('playing back: drafts', () => {
 		expect(tl.draftsAt(dropLingerMs + 10)).toHaveLength(0)
 	})
 
+	test('a view that waits longer for the change keeps it that long, played back too', () => {
+		const tl = new PeerTimeline(10_000)
+		tl.take(0, { draft: snapshot(1, 0, 0, 'dropped') })
+		expect(tl.draftsAt(9990)).toHaveLength(1)
+		expect(tl.draftsAt(10_010)).toHaveLength(0)
+
+		const theirs = awareness()
+		theirs.setLocalStateField('draft', { v: 1, seq: 1, at: 0, t: 0, kind: 'drawing', state: 'dropped', body: { x: 1 } })
+		const ours = awareness()
+		applyAwarenessUpdate(ours, encodeAwarenessUpdate(theirs, [theirs.clientID]), null)
+		let now = 0
+		const shown = (lingerMs?: number) => {
+			now = 0
+			let drafts = 0
+			const playback = new PeerPlayback(ours, (frames) => (drafts = frames[0]?.drafts.length ?? 0), { now: () => now, frame: () => () => {}, later: () => () => {} }, lingerMs)
+			now = 5000
+			playback.render()
+			playback.stop()
+			return drafts
+		}
+		expect(shown()).toBe(0)
+		expect(shown(10_000)).toBe(1)
+	})
+
 	test('a new draft while the last still lingers: both shown, each on its own', () => {
 		const tl = new PeerTimeline()
 		tl.take(0, { draft: snapshot(1, 0, 0, 'dropped') })

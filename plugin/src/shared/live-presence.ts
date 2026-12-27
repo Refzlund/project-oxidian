@@ -56,7 +56,7 @@ export const restBeatMs = 5000
 export const restTimeoutMs = 12_000
 /** How long a device that is there may say nothing of itself: y-protocols renews its state after 15 s, and looks every 3. */
 const saidWithinMs = 18_500
-/** A receiver keeps a dropped draft at most this long while waiting for the change it ended in. */
+/** A receiver keeps a dropped draft at most this long while waiting for the change it ended in, unless its view says longer. */
 export const dropLingerMs = 2000
 /** A sender takes a dropped draft out of its state this long after dropping it (receivers have it by then). */
 export const dropClearMs = 300
@@ -722,6 +722,9 @@ export class PeerTimeline {
 	/** Drafts finished with (settled, timed out, given up): not taken in again while their sender re-sends them. */
 	#finished = new Set<number>()
 
+	/** @param lingerMs - how long a dropped draft waits for its change at most */
+	constructor(private readonly lingerMs = dropLingerMs) {}
+
 	/** @description What arrived from them at `now` (this side's clock). */
 	take(now: number, peer: Pick<Peer, 'motion' | 'draft'>): void {
 		// (Not heard from in a while: what was held was hidden, and isn't kept as dropped if something else follows.)
@@ -833,7 +836,7 @@ export class PeerTimeline {
 		const at = this.#shownAt(now)
 		const frames: DraftFrame[] = []
 		for (const [seq, linger] of this.#lingering) {
-			if (now - linger.since > dropLingerMs) {
+			if (now - linger.since > this.lingerMs) {
 				this.#lingering.delete(seq)
 				this.#finished.add(seq)
 				continue
@@ -935,7 +938,8 @@ export class PeerPlayback {
 	constructor(
 		private readonly awareness: Awareness,
 		private readonly onFrame: (frames: PeerFrame[]) => void,
-		private readonly clock: PlaybackClock = realPlaybackClock
+		private readonly clock: PlaybackClock = realPlaybackClock,
+		private readonly lingerMs = dropLingerMs
 	) {
 		this.#onUpdate = ({ added, updated, removed }) => {
 			const now = this.clock.now()
@@ -948,7 +952,7 @@ export class PeerPlayback {
 				if (!state) continue
 				theirs = true
 				let timeline = this.#timelines.get(id)
-				if (!timeline) this.#timelines.set(id, (timeline = new PeerTimeline()))
+				if (!timeline) this.#timelines.set(id, (timeline = new PeerTimeline(this.lingerMs)))
 				timeline.take(now, peerOf(id, state))
 				// (Something new from them: drawn again, even if what they sent before couldn't be.)
 				this.#refused.delete(id)
@@ -966,7 +970,7 @@ export class PeerPlayback {
 		awareness.on('update', this.#onUpdate)
 		for (const [id, state] of awareness.getStates()) {
 			if (id === awareness.clientID || !state) continue
-			const timeline = new PeerTimeline()
+			const timeline = new PeerTimeline(this.lingerMs)
 			timeline.take(this.clock.now(), peerOf(id, state))
 			this.#timelines.set(id, timeline)
 		}

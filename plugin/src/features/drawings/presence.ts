@@ -63,6 +63,8 @@ export function drawingPlaceOf(place: Place | null): DrawingPlace | null {
 export interface SharedSpace {
 	/** The kind of place and draft sent (`Place['kind']`, `Draft.kind`): only this kind is read back. */
 	kind: string
+	/** How long something dropped stays shown while its change is on its way, at most (ms); `dropLingerMs` when missing. */
+	lingerMs?: number
 	/** A world point as sent (a drawing: `[x, y]`), or null where it can't be shared (off every page). */
 	pointOut(p: Point): number[] | null
 	/** A point as received, in this device's world; null where it isn't shown here. */
@@ -75,7 +77,7 @@ export interface SharedSpace {
 	 * The others' drafts of the host's own gestures (`DrawingSession.hostDraft`: a PDF's area being dragged, its
 	 * text being marked), as played back now, for the host to draw: given on every frame, an empty list when there
 	 * are none. The host settles a dropped one (`settle`) once it sees its change arrive; until then it stays
-	 * (`lingering`), at most `dropLingerMs`. Optional: without it they show nothing.
+	 * (`lingering`), at most `lingerMs`. Optional: without it they show nothing.
 	 */
 	drafts?(frames: readonly HostDraftFrame[], settle: (peer: number, seq: number) => void): void
 	/**
