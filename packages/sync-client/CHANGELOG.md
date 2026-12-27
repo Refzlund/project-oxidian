@@ -1,5 +1,12 @@
 # @oxidian/sync-client
 
+## 0.6.10
+
+### Patch Changes
+
+- 0afd9e9: When you close Obsidian, your cursor goes from the others' screens at once. It used to stay there for up to 30 seconds.
+- b51ce75: A file you make right after typing in a note and closing it now reaches the others in a second or two. Before, it could take up to half a minute.
+
 ## 0.6.9
 
 ### Patch Changes

@@ -1,5 +1,32 @@
 # @oxidian/plugin
 
+## 0.17.3
+
+### Patch Changes
+
+- fda06f2: Until you choose a cursor colour, you have one of your own now. Others see you in it in notes, spreadsheets, drawings, PDFs and comments, on all your devices. Everybody who hadn't chosen used to have the same violet.
+  
+  Your own comments change their colour with it, also if you don't sync. A colour that you chose stays, unless it's exactly that violet. To keep that one, update Oxidian on all your devices first, then choose it once more in Settings → Oxidian → Sync: an older version drops the choice when it saves its settings.
+- 1900ff5: What you change in a drawing or spreadsheet block in a note is now saved when you close the note without pressing Done.
+  
+  - Before, everything since you pressed Edit could be lost without a word. It happened when anything else in the note had changed in the last two seconds or so, by you or by somebody else.
+  - It's also saved when Obsidian quits, and when the note was renamed or moved while you were editing. A text or a cell you were still typing is saved with it.
+  - If the note was deleted meanwhile, or its file can't be written, Oxidian tells you that your changes aren't in it, and you can copy them.
+  - When Obsidian quits, your last changes in an embedded drawing or spreadsheet, and in a PDF, are saved too.
+  
+  Two things aren't covered yet. If somebody else changes the same block while you're editing it, changes can still be lost. And if your phone ends Obsidian in the background, what you did since Edit is lost, so press Done before you switch to another app.
+- 39b9a80: A drawing or spreadsheet closed while another program holds its file, such as a virus scanner or a backup, could lose your last changes without a word. Oxidian now tries once more two seconds later, beside what others changed since. If that fails too, it tells you, usually with the note's text to copy.
+  
+  A drawing is now saved as you close it, and not two seconds later. Without sync, your last changes were lost when Obsidian quit in that moment.
+- 0afd9e9: When you close Obsidian, your cursor goes from the others' screens at once. It used to stay there for up to 30 seconds.
+- b51ce75: A file you make right after typing in a note and closing it now reaches the others in a second or two. Before, it could take up to half a minute.
+- 85a8843: In a PDF, the others see your pointer over the words of a page too. It used to vanish there. While nobody else is in a PDF or a drawing, your pointer isn't sent at all.
+- e276465: While you're the only one in your vault, the Sharing view says Private of a file or folder that you made Private. Until now it said Shared until somebody else had joined.
+- e3a638e: On a phone, swiping sideways over the hours of a calendar's week or day only turns the page. Until now the same swipe could slide Obsidian's sidebar out, too. To pull the sidebar out there, swipe over the days' names at the top. Pulling down for Obsidian's command palette no longer starts over the hours either, but still does over the days' names.
+- Updated dependencies [0afd9e9]
+- Updated dependencies [b51ce75]
+  - @oxidian/sync-client@0.6.10
+
 ## 0.17.2
 
 ### Patch Changes
