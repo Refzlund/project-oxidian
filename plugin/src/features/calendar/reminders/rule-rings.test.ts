@@ -42,12 +42,12 @@ const bo = (by: RuleEntry['by'], reminder = parseReminder('1 day before at 09:00
 const hasAll = async (paths: readonly string[]) => new Map<string, AtServer>(paths.map((path) => [path, path.endsWith('.md') ? { state: 'refused', reason: 'not-exact' } : { state: 'synced', hash: '' }]))
 
 /** What Obsidian rings of `entries`, with these phones known to the server. */
-async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[] | null, { mode = 'phone-quiet', atServer = hasAll }: { mode?: string; atServer?: typeof hasAll } = {}): Promise<string[]> {
+async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[] | null, { mode = 'phone-quiet', atServer = hasAll, changed = {} }: { mode?: string; atServer?: typeof hasAll; changed?: Record<string, number> } = {}, wait = 1): Promise<string[]> {
 	const app = {
 		loadLocalStorage: (key: string) => (key.endsWith('remind-on-this-device') ? mode : null),
 		saveLocalStorage: () => {},
 		workspace: { onLayoutReady: (fn: () => void) => fn() },
-		vault: { getMarkdownFiles: () => [], on: () => {} },
+		vault: { getMarkdownFiles: () => [], on: () => {}, getFileByPath: (path: string) => (path in changed && !changed[path] ? null : { stat: { mtime: changed[path] ?? now - 86_400_000 } }) },
 		metadataCache: { getFileCache: () => null, on: () => {} }
 	}
 	const status = phones?.map((phone) => ({ deviceId: 'p', name: 'Phone', on: true, plannedUntil: now + 14 * 86_400_000, at: now, ...phone }))
@@ -63,7 +63,7 @@ async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[]
 	}
 	const reminders = new Reminders(plugin as never, { get: () => ({ ...DEFAULT_SETTINGS }), onChange: () => () => {} } as never, () => entries)
 	reminders.start()
-	await Bun.sleep(1)
+	await Bun.sleep(wait)
 	return shown.map((ring) => ring.reminder.title)
 }
 
@@ -108,4 +108,34 @@ test("a note or a calendar the server hasn't as it is here is none the phone can
 	expect(await rung([bo(birthdays)], phones, { atServer: async () => new Map() })).toEqual(['Bo'])
 	shown.length = 0
 	expect(await rung([bo(birthdays)], phones, { atServer: () => Promise.reject(new Error('gone')) })).toEqual(['Bo'])
+})
+
+test('a note or a calendar changed since the phone last said what it rings: Obsidian rings it', async () => {
+	const phones = [{ ruleViews: [birthdays], at: now - 60_000 }]
+	for (const path of ['People/Bo.md', birthdays.base]) {
+		shown.length = 0
+		expect([path, await rung([bo(birthdays)], phones, { changed: { [path]: now - 59_999 } })]).toEqual([path, ['Bo']])
+		shown.length = 0
+		expect([path, await rung([bo(birthdays)], phones, { changed: { [path]: now - 60_000 } })]).toEqual([path, []])
+		// Gone from here in the meantime.
+		expect([path, await rung([bo(birthdays)], phones, { changed: { [path]: 0 } })]).toEqual([path, ['Bo']])
+	}
+	// Another phone that has said so since is enough.
+	shown.length = 0
+	expect(await rung([bo(birthdays)], [...phones, { ruleViews: [birthdays] }], { changed: { 'People/Bo.md': now - 5 } })).toEqual([])
+})
+
+test("a server that doesn't answer holds a reminder up for ten seconds, not for ever", async () => {
+	const wait = window.setTimeout
+	const asked: number[] = []
+	window.setTimeout = ((fn: () => void, ms: number) => {
+		if (ms === 10_000) asked.push(ms)
+		return wait(fn, ms === 10_000 ? 0 : ms)
+	}) as never
+	try {
+		expect(await rung([bo(birthdays)], [{ ruleViews: [birthdays] }], { atServer: () => new Promise(() => {}) }, 20)).toEqual(['Bo'])
+	} finally {
+		window.setTimeout = wait
+	}
+	expect(asked.length).toBeGreaterThan(0)
 })

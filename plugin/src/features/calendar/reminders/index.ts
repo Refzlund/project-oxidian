@@ -26,9 +26,10 @@
 	  stays quiet only while a phone reported, within 24 hours, that its reminders
 	  are on and planned past this one (`phoneWillRing`). One that a calendar's rule
 	  gives needs more: the phone rings only the rules of the calendar it shows, so
-	  it must have named that view, and the server must have the note and the view's
-	  base as they are here (`#serverHas`). No sync, offline, no answer, or a phone
-	  app that names none: it rings. A snoozed reminder always rings here.
+	  it must have named that view since the note and the view's base last changed,
+	  and the server must have both as they are here (`#phoneHasRule`). No sync,
+	  offline, no answer, or a phone app that names none: it rings. A snoozed
+	  reminder always rings here.
 */
 
 import { getLanguage, TFile, type App, type TAbstractFile } from 'obsidian'
@@ -56,6 +57,8 @@ const REPLAN_MS = 10 * 60_000
 const TICK_MS = 30_000
 /** How long the phones' reminder status is trusted before the server is asked again. */
 const PHONE_STATUS_MAX_AGE_MS = 5 * 60_000
+/** How long a reminder waits for the server to say whether the phone rings it. After that it rings here. */
+const ANSWER_MS = 10_000
 /** How long after start-up rule entries count as the views starting, not as edits (see `rulesChanged`). */
 const RULES_SETTLE_MS = 60_000
 /** The most reminders planned at once (two days of a busy calendar fit easily). */
@@ -89,6 +92,11 @@ export function setReminderService(next: ReminderService | null): void {
 /** The reminder service, or null before the calendar has loaded. */
 export function reminderService(): ReminderService | null {
 	return service
+}
+
+/** What `asked` answers, or null when it takes longer than `ms`: nothing the server is asked for has an end of its own. */
+function within<T>(ms: number, asked: Promise<T>): Promise<T | null> {
+	return Promise.race([asked, new Promise<null>((resolve) => window.setTimeout(() => resolve(null), ms))])
 }
 
 /** The reminder service: one per plugin load. */
@@ -326,24 +334,30 @@ export class Reminders {
 			for (const one of ring) void showReminder(one, this.#actions)
 			return
 		}
-		void this.#phones().then((phones) => {
+		void within(ANSWER_MS, this.#phones()).then((phones) => {
 			const now = Date.now()
 			// A snooze asked for here rings here whatever the phone does, and so does a rule's reminder that no phone rings.
 			for (const one of ring) {
 				if (ringsHere(one, phones, now)) void showReminder(one, this.#actions)
-				else if (one.reminder.ruleViews) void this.#serverHas([one.reminder.path, ...one.reminder.ruleViews.map((view) => view.base)]).then((has) => has || void showReminder(one, this.#actions))
+				else if (one.reminder.ruleViews) void this.#phoneHasRule(one, one.reminder.ruleViews, phones, now).then((has) => has || void showReminder(one, this.#actions))
 			}
 		})
 	}
 
 	/**
-	 * Whether the server has these notes and bases as they are here, by its own word now. The phone knows a view by what the
-	 * server has: a note that isn't synced, or is still waiting, is none it can remind of. Any doubt is no.
+	 * Whether a phone that names one of `views` knows the note and those views' bases as they are here. It has them from the
+	 * server, so one that isn't synced or still waits is none it can remind of; and it tells what it has with each refresh, so
+	 * a report from before the last change may come from a phone without signal, which doesn't know of it. Any doubt is no.
 	 */
-	async #serverHas(paths: string[]): Promise<boolean> {
+	async #phoneHasRule(ring: Ring, views: readonly RuleView[], phones: readonly PhoneReminderStatus[] | null, now: number): Promise<boolean> {
+		const paths = [ring.reminder.path, ...views.map((view) => view.base)]
+		const changed = Math.max(...paths.map((path) => this.plugin.app.vault.getFileByPath(path)?.stat.mtime ?? Number.POSITIVE_INFINITY))
+		const since = phones?.filter((phone) => phone.at >= changed) ?? null
+		if (ringsHere(ring, since, now)) return false
 		try {
 			// No hash of a note's very bytes: `not-exact` then says that the server has its text, which is what counts.
-			const found = await this.plugin.sync?.engine?.atServer(paths, () => ({ update: () => {}, digest: () => '' }))
+			const asked = this.plugin.sync?.engine?.atServer(paths, () => ({ update: () => {}, digest: () => '' }))
+			const found = asked && (await within(ANSWER_MS, asked))
 			return !!found && paths.every((path) => {
 				const at = found.get(path)
 				return at?.state === 'synced' || (at?.state === 'refused' && at.reason === 'not-exact')
