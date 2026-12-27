@@ -2,4 +2,4 @@
 "@oxidian/filters": patch
 ---
 
-Filters and formulas nested hundreds deep always get the same plain answer. Groups (`and`, `or`, `not`) more than 500 deep are refused as a filter nested too deep, and so is an expression more than 1000 steps deep in a rule. In a view's filter that part is listed as skipped, and in a base's formula there is no value.
+A long row of parts in one filter or formula (`a || b || c`, of any length) is always read. Only what stands inside something else has an end: more than 500 groups (`and`, `or`, `not`), or some hundred brackets, lists or functions, one inside the other. A sharing rule with more is refused when you save it, and says so. In a calendar view's filter that part is listed as skipped, and a base's formula has no value.

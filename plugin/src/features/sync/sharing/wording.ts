@@ -6,7 +6,7 @@
 	describes.
 */
 
-import { SyncError, type Level, type PersonId, type Unreadable } from '@oxidian/protocol'
+import { SyncError, type Level, type PersonId, type StoredRule, type Unreadable } from '@oxidian/protocol'
 import { filesIn, findNode, isClosed, toggleOf, type FileNode, type Filter, type FolderNode, type LockedToggle, type Reason, type SharingKind, type Status, type TreeNode } from './tree'
 import type { DeviceMode } from '@oxidian/sync-client'
 import { putRight } from '../notice-text'
@@ -45,6 +45,16 @@ export function folderLabel(node: FolderNode, names: Names): { label: string; co
 export function countdown(opensAt: number, now: number): string {
 	const s = Math.max(0, Math.ceil((opensAt - now) / 1000))
 	return s > 0 ? `in ${s} s` : 'now'
+}
+
+/** The most of a rule's filter that's shown where the rule is only named. */
+const RULE_SHOWN = 200
+
+/** A rule as the Sharing view names it: its number in the rules editor and its filter, and that it can't be read when it can't. */
+export function ruleName(rule: StoredRule, number: number): string {
+	const filter = typeof rule.filter === 'string' ? rule.filter : JSON.stringify(rule.filter)
+	const shown = filter.length > RULE_SHOWN ? `${filter.slice(0, RULE_SHOWN)}…` : filter
+	return `${number}: ${shown}${rule.unread === undefined ? '' : " (it can't be read, so it hides every file: see Sharing rules in Oxidian's settings)"}`
 }
 
 /** One reason, as a sentence part, for the details panel. `ruleNames`: a rule id → how the rules editor shows it. */

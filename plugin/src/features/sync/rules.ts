@@ -1,7 +1,7 @@
 import { compileRule, type CompiledRule } from '@oxidian/access'
 import { matchesOrError } from '@oxidian/filters'
 import { readFacts } from '@oxidian/metadata'
-import type { FileFacts, Level, Person, RuleInput } from '@oxidian/protocol'
+import type { FileFacts, Level, Person, RuleInput, StoredRule } from '@oxidian/protocol'
 
 /** A sharing rule as the settings edit it: the filter is always text (a Bases expression, or a JSON group). */
 export interface RuleDraft {
@@ -9,6 +9,8 @@ export interface RuleDraft {
 	filter: string
 	who: 'everyone' | string[]
 	level: Level
+	/** The server can't read it as it was saved: why, and the text it can't read. Gone once it's saved again. */
+	unread?: { why: string; filter: string }
 }
 
 export const LEVELS: readonly { value: Level; label: string }[] = [
@@ -19,9 +21,10 @@ export const LEVELS: readonly { value: Level; label: string }[] = [
 
 export const newDraft = (): RuleDraft => ({ id: '', filter: '', who: 'everyone', level: 'hidden' })
 
-export function toDraft(rule: RuleInput): RuleDraft {
+export function toDraft(rule: StoredRule): RuleDraft {
 	const filter = typeof rule.filter === 'string' ? rule.filter : JSON.stringify(rule.filter)
-	return { id: rule.id, filter, who: rule.who === 'everyone' ? 'everyone' : [...rule.who], level: rule.level }
+	const draft: RuleDraft = { id: rule.id, filter, who: rule.who === 'everyone' ? 'everyone' : [...rule.who], level: rule.level }
+	return rule.unread === undefined ? draft : { ...draft, unread: { why: rule.unread, filter } }
 }
 
 /** A filter written as `{ "and": [...] }` is a group; anything else is an expression. */
@@ -47,6 +50,18 @@ function compile(d: RuleDraft, owner = 'me'): { ok: true; rule: CompiledRule } |
 export function checkRule(d: RuleDraft): string | null {
 	const c = compile(d)
 	return c.ok ? null : c.error
+}
+
+/**
+ * @description What is wrong with a rule, for the line under it, or null. Of one the server can't read as it was saved it also
+ *   says what comes of that, until it's saved again.
+ * @param error - why it can't be saved (`checkRule`)
+ */
+export function ruleTrouble(d: RuleDraft, error: string | null, people: readonly Person[]): string | null {
+	if (!d.unread) return error
+	const why = error ?? (d.filter === d.unread.filter ? d.unread.why : null)
+	const kept = d.who === 'everyone' ? 'everyone else' : describeWho(d.who, people)
+	return why && `${why} Until you change or delete this rule and save, all your files are hidden from ${kept}. You still have them all.`
 }
 
 export interface NoteText {

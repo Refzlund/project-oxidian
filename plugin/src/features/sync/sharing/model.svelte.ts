@@ -11,10 +11,10 @@
 */
 
 import { SvelteSet } from 'svelte/reactivity'
-import type { PathSetting, Person, PersonId, RuleInput, SharingTree } from '@oxidian/protocol'
+import type { PathSetting, Person, PersonId, SharingTree, StoredRule } from '@oxidian/protocol'
 import { atOnceQuestion, shareAll, sharedText } from '../held'
 import { buildTree, filesIn, findNode, foldersTo, markAgain, NO_FILTER, toggleOps, visibleRows, type FileNode, type Filter, type FolderNode, type Row, type SharingKind, type TreeNode } from './tree'
-import { markedText, markingText, privateConfirm, shareConfirm, standsAs, whyNotMarked, type Names } from './wording'
+import { markedText, markingText, privateConfirm, ruleName, shareConfirm, standsAs, whyNotMarked, type Names } from './wording'
 import type { DeviceChoice } from './device-choice'
 import type { DeviceMode } from '@oxidian/sync-client'
 
@@ -25,7 +25,7 @@ export interface SharingPorts {
 	/** The vault's settings folder (`.obsidian`), which has no switches. */
 	configDir: string
 	/** Everything the view shows, fetched afresh. */
-	load(): Promise<{ tree: SharingTree; people: Person[]; rules: RuleInput[] }>
+	load(): Promise<{ tree: SharingTree; people: Person[]; rules: StoredRule[] }>
 	/** Sets or clears a Private mark (see `PathSetting`). */
 	setMark(kind: PathSetting['kind'], target: string, level: 'hidden' | null): Promise<void>
 	/** Removes `Private` from a note's properties. */
@@ -92,7 +92,7 @@ export class SharingModel {
 			this.now = this.ports.now()
 			this.skew = this.now - tree.now
 			this.names = new Map(people.map((p) => [p.personId, p.name]))
-			this.ruleNames = new Map(rules.map((r, i) => [r.id, `${i + 1}: ${typeof r.filter === 'string' ? r.filter : JSON.stringify(r.filter)}`]))
+			this.ruleNames = new Map(rules.map((r, i) => [r.id, ruleName(r, i + 1)]))
 			this.root = buildTree(tree, this.ports.me, this.skew, this.ports.configDir)
 			this.error = null
 		} catch (e) {

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { checkRule, describeInvitePreview, describeWho, newDraft, previewRule, toDraft, toggleWho, toInput, type RuleDraft } from './rules'
+import { checkRule, describeInvitePreview, describeWho, newDraft, previewRule, ruleTrouble, toDraft, toggleWho, toInput, type RuleDraft } from './rules'
+import { ruleName } from './sharing/wording'
 
 const notes = [
 	{ path: 'Work/plan.md', text: '# Plan\n#secret\n' },
@@ -39,6 +40,32 @@ test('rules round-trip between the server and the editor', () => {
 	expect(d.filter).toBe(JSON.stringify(group))
 	expect(toInput(d)).toEqual({ id: 'r1', filter: group, who: ['p1'], level: 'read' })
 	expect(toInput(toDraft({ id: '', filter: ' file.hasTag("x") ', who: 'everyone', level: 'hidden' })).filter).toBe('file.hasTag("x")')
+})
+
+test("a filter that is more than is read can't be saved, and the line under it says why", () => {
+	const long = Array.from({ length: 20_000 }, (_, i) => `file.inFolder("Archive/Folder ${i}")`)
+	const why = "This filter can't be read: it's longer than 500,000 characters. Split it into several, or name folders instead of single files."
+	expect(checkRule(rule({ filter: long.join(' || ') }))).toBe(why)
+	expect(checkRule(rule({ filter: JSON.stringify({ or: long }) }))).toBe(why)
+	expect(checkRule(rule({ filter: long.slice(0, 10_000).join(' || ') }))).toBeNull()
+})
+
+test('a rule the server can no longer read keeps its text, and says what comes of it until it is saved again', () => {
+	const people = [{ personId: 'b', name: 'Basia' }] as never
+	const why = "This filter can't be read: it has groups inside groups more than 500 deep."
+	const text = `${'{"or":['.repeat(600)}"true"${']}'.repeat(600)}`
+	const stored = toDraft({ id: 'r1', filter: text, who: ['b'], level: 'read', unread: why })
+	expect(stored).toMatchObject({ id: 'r1', filter: text, who: ['b'], level: 'read' })
+	expect(JSON.stringify(toInput(stored))).toBe(`{"id":"r1","filter":${text},"who":["b"],"level":"read"}`)
+	const until = 'Until you change or delete this rule and save, all your files are hidden from'
+	expect(ruleTrouble(stored, checkRule(stored), people)).toBe(`${why} ${until} Basia. You still have them all.`)
+	// The server's word counts where this Oxidian could read it.
+	const other = toDraft({ id: 'r2', filter: 'true', who: 'everyone', level: 'read', unread: 'Why not.' })
+	expect(ruleTrouble(other, checkRule(other), people)).toBe(`Why not. ${until} everyone else. You still have them all.`)
+	expect(ruleTrouble({ ...other, filter: 'false' }, null, people)).toBeNull()
+	expect(ruleTrouble(rule({}), 'Write a filter', people)).toBe('Write a filter')
+	expect(ruleName({ id: 'r1', filter: text, who: ['b'], level: 'read', unread: why }, 2)).toBe(`2: ${text.slice(0, 200)}… (it can't be read, so it hides every file: see Sharing rules in Oxidian's settings)`)
+	expect(ruleName({ id: 'r', filter: 'true', who: ['b'], level: 'read' }, 1)).toBe('1: true')
 })
 
 test('choosing who', () => {

@@ -7,7 +7,7 @@
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import TextInput from '../../ui/TextInput.svelte'
 	import type { SyncController } from './index'
-	import { checkRule, describeInvitePreview, describeWho, LEVELS, newDraft, previewRule, toDraft, toggleWho, toInput, type NoteText, type RuleDraft } from './rules'
+	import { checkRule, describeInvitePreview, describeWho, LEVELS, newDraft, previewRule, ruleTrouble, toDraft, toggleWho, toInput, type NoteText, type RuleDraft } from './rules'
 
 	interface Props {
 		sync: SyncController
@@ -98,6 +98,7 @@
 		try {
 			await sync.engine!.api.setRules(drafts.map(toInput))
 			saved = JSON.stringify(drafts.map(toInput))
+			for (const draft of drafts) draft.unread = undefined
 			new Notice('Sharing rules saved. Hiding applies at once; sharing more waits 30 quiet seconds.')
 			await loadPreview()
 		} catch (e) {
@@ -115,7 +116,8 @@
 	}
 
 	function previewText(d: RuleDraft, error: string | null): string {
-		if (error) return error
+		const trouble = ruleTrouble(d, error, people)
+		if (trouble) return trouble
 		const p = previewRule(d, notes)
 		if ('error' in p) return p.error
 		const level = LEVELS.find((l) => l.value === d.level)!.label.toLowerCase()
