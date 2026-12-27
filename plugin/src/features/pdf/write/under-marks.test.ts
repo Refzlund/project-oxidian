@@ -355,6 +355,16 @@ describe('the check of the finished copy', () => {
 		}
 	})
 
+	test('a text only a picture can show, in a box narrower than a letter', async () => {
+		const text: ExportItem = { kind: 'text', id: 't', page: 1, rect: [300, 300, 303, 320], text: ' 漢字', fontSize: 12, color: '#000000' }
+		// (As the plugin draws it: as tall as its lines are, the space one of them.)
+		const { bytes } = await exportAnnotations(base, [text], { mode: 'flatten', font: liberationSans, pictureText: async () => tallPng })
+		const places = Array.from({ length: 20 }, (_, i): UserRect => [290, 240 + i * 3, 320, 243 + i * 3])
+		const found = await Promise.all(places.map(async (rect) => (await addedUnder(base, bytes, [{ page: 1, rect }], [])).length > 0))
+		expect(found).toContain(true)
+		for (const [i, rect] of places.entries()) if (found[i]) expect([rect, (await itemsUnder([text], [{ page: 1, rect }], { mode: 'flatten', font: liberationSans })).size]).toEqual([rect, 1])
+	})
+
 	test('large type sized to itself, a little over its box', async () => {
 		const text: ExportItem = { kind: 'text', id: 't', page: 1, rect: [100, 300, 300, 372], text: 'ÅÅ', fontSize: 60, color: '#000000', unwrapped: true }
 		const { bytes } = await exportAnnotations(base, [text], { mode: 'flatten', font: liberationSans })

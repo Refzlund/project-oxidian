@@ -84,7 +84,7 @@ function textReach(item: ExportItem & { kind: 'text' }, font: PDFFont): UserRect
 		const [left, bottom, right] = grownTo(rect, widest(written) * 1.1 + 4, heightOf(written.length))
 		return [left, bottom, right + (known ? looseness(font, written, size) : 0), t + over]
 	}
-	const height = known ? heightOf(wrapText(words, font, size, room).length) : tallestPicture(item, room)
+	const height = known ? heightOf(wrapText(words, font, size, room).length) : tallestPicture(item, (r - l) * 0.9)
 	const lines = known ? wrapText(words, font, size, r - l - 4) : []
 	// (A letter wider than its box goes past it: on the right, the left or both, as it's aligned.)
 	const past = known ? Math.max(0, widest(lines) + 4 - (r - l)) + looseness(font, lines, size) : 0
@@ -171,7 +171,7 @@ export async function itemsUnder(items: readonly ExportItem[], places: readonly 
 	──────────────────────────────
 */
 
-/** How far words and pictures may reach into a mark and be taken for rounding (points): less than `itemsUnder` lets pass. */
+/** How far words and pictures may reach into a mark and be taken for rounding (points): more than `itemsUnder` lets pass, or a sound copy would be refused. */
 const rounding = 0.5
 
 /** Whether something drawn is in a mark. */

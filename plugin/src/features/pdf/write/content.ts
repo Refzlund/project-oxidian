@@ -366,8 +366,10 @@ interface FontInfo {
 	ascent: number
 	descent: number
 	vertical: boolean
-	/** Unicode for a code, when the font says (`/ToUnicode`, or a simple font's encoding). */
+	/** Unicode for a code, when the font says (`/ToUnicode`, or a simple font's encoding); a guess or '' when it doesn't. */
 	unicode: (code: number) => string
+	/** Whether the font says what a code's letter is. */
+	isKnown: (code: number) => boolean
 	/** Whether a code is a space (no ink): by glyph name in simple fonts, by `/ToUnicode` otherwise. */
 	blank: (code: number) => boolean
 	/** Set when the walker had to guess: positions of its glyphs can't be trusted. */
@@ -390,6 +392,33 @@ const winAnsiNames = () => {
 	for (const [code, name] of Object.values(table)) winAnsi.set(code, name)
 	return winAnsi
 }
+
+/** Glyph name → what it's written as, of the names pdf-lib knows (Latin and Greek letters, signs), built on first use. */
+let glyphLetters: Map<string, string> | undefined
+
+/**
+ * What a glyph's name says it is: `eacute`, `f_i`, `uni00E9`, `a.sc`; undefined for a name that says nothing (`g12`).
+ */
+function letterOfName(name: string): string | undefined {
+	if (!glyphLetters) {
+		glyphLetters = new Map(['ff', 'fi', 'fl', 'ffi', 'ffl'].map((ligature) => [ligature, ligature]))
+		for (const standard of [StandardFonts.Symbol, StandardFonts.Helvetica]) {
+			const table = (embedderFor(standard).encoding as unknown as { unicodeMappings: Record<number, [number, string]> }).unicodeMappings
+			// (A name of two signs, a space and one that doesn't break, is the first of them.)
+			for (const [unicode, [, glyph]] of Object.entries(table).reverse()) glyphLetters.set(glyph, String.fromCodePoint(Number(unicode)))
+		}
+	}
+	const letters = name.split('.')[0].split('_').map((part) => {
+		const hex = /^(?:uni((?:[\dA-F]{4})+)|u([\dA-F]{4,6}))$/.exec(part)
+		if (hex?.[1]) return hex[1].match(/.{4}/g)!.map((unit) => String.fromCharCode(parseInt(unit, 16))).join('')
+		if (hex) return parseInt(hex[2], 16) <= 0x10ffff ? String.fromCodePoint(parseInt(hex[2], 16)) : undefined
+		return glyphLetters!.get(part)
+	})
+	return letters.every((letter) => letter !== undefined) ? letters.join('') : undefined
+}
+
+/** Whether what `/ToUnicode` gives for a code is a letter or sign: not missing, nor one that stands for none. */
+const saysLetter = (unicode: string | undefined) => !!unicode && (/^\s+$/.test(unicode) || !/[\p{Cc}\p{Co}\p{Cn}\uFFFD]/u.test(unicode))
 
 /** Standard-14 metrics by base font name (subset prefix and common aliases removed). */
 function standardFont(baseFont: string): StandardMetrics | undefined {
@@ -540,6 +569,8 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 			descent: (num(descriptor, 'Descent') || bbox[1]) / 1000,
 			vertical: encodingName === 'Identity-V' || /-V$/.test(encodingName ?? ''),
 			unicode: (code) => toUnicode?.get(code) ?? '',
+			// (Where the code lengths aren't known, the codes themselves are a guess.)
+			isKnown: (code) => !uncertain && saysLetter(toUnicode?.get(code)),
 			blank: (code) => /^\s+$/.test(toUnicode?.get(code) ?? ''),
 			uncertain
 		}
@@ -559,6 +590,8 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 		else if (item instanceof PDFName) differences.set(code++, item.decodeText())
 	}
 	const glyphName = (c: number) => differences.get(c) ?? winAnsiNames().get(c)
+	/** What a code's name in `/Differences` says it is. */
+	const named = (c: number) => (differences.has(c) ? letterOfName(differences.get(c)!) : undefined)
 
 	if (subtype === 'Type3') {
 		const matrix = numbers(font, 'FontMatrix') ?? [0.001, 0, 0, 0.001, 0, 0]
@@ -572,7 +605,8 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 			ascent: Math.max(...ys),
 			descent: Math.min(...ys, 0),
 			vertical: false,
-			unicode: (c) => toUnicode?.get(c) ?? '',
+			unicode: (c) => toUnicode?.get(c) ?? named(c) ?? '',
+			isKnown: (c) => saysLetter(toUnicode?.get(c) ?? named(c)),
 			// A Type 3 glyph is a drawing of its own; only its procedure could tell it is empty.
 			blank: () => false
 		}
@@ -594,6 +628,18 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 		}
 		return (missing ?? widest) / 1000
 	}
+	const baseEncoding = encoding instanceof PDFName ? encoding.decodeText() : name(encodingDict, 'BaseEncoding')
+	// A font of signs, or one with an encoding of its own that nothing here tells of: a code can be any letter. (Its flags
+	// say whether it's a plain Latin one, 32, or not, 4.)
+	const isOwn = /^(?:[A-Z]{6}\+)?(?:Symbol|ZapfDingbats)$/.test(baseFont) || (!baseEncoding && !!descriptor && ((num(descriptor, 'Flags') ?? 0) & 36) !== 32)
+	/** The letter an encoding gives a code. (Up to 126 they agree; past it Windows' and the Mac's are known here.) */
+	const encoded = (c: number) => {
+		if (differences.has(c)) return named(c)
+		if (isOwn || c < 32) return undefined
+		if (c > 126 && baseEncoding === 'MacRomanEncoding') return new TextDecoder('macintosh').decode(new Uint8Array([c]))
+		if (c > 126 && baseEncoding !== 'WinAnsiEncoding') return undefined
+		return letterOfName(winAnsiNames().get(c) ?? '')
+	}
 	const ascent = (num(descriptor, 'Ascent') || (standard?.Ascender ?? undefined) || bbox[3]) / 1000
 	const descent = (num(descriptor, 'Descent') || (standard?.Descender ?? undefined) || bbox[1]) / 1000
 	return {
@@ -604,7 +650,8 @@ function readFont(doc: PDFDocument, font: PDFDict, key: string): FontInfo {
 		ascent: Math.max(ascent, 0),
 		descent: Math.min(descent, 0),
 		vertical: false,
-		unicode: (c) => toUnicode?.get(c) ?? (c >= 32 ? String.fromCharCode(c) : ''),
+		unicode: (c) => toUnicode?.get(c) ?? encoded(c) ?? (c >= 32 ? String.fromCharCode(c) : ''),
+		isKnown: (c) => saysLetter(toUnicode?.get(c) ?? encoded(c)),
 		blank: (c) => {
 			const name = glyphName(c)
 			return name === 'space' || name === 'nbspace' || name === 'uni00A0'
@@ -639,8 +686,10 @@ export type ContentEvent =
 			/** The font's resource name and base name. */
 			font: string
 			code: number
-			/** The glyph's Unicode, when the font says; '' when it doesn't. */
+			/** The glyph's Unicode, when the font says; a guess or '' when it doesn't. */
 			unicode: string
+			/** Whether the font says it. */
+			isKnown: boolean
 			/** Text render modes 3 and 7 draw nothing, but the text is still in the file. */
 			invisible: boolean
 			/** A space: the font names it `space` (or maps it to white space), so it puts no ink down. */
@@ -882,7 +931,7 @@ export function walkContent(doc: PDFDocument, contents: Uint8Array, resourcesDic
 			const type = font.vertical ? box : transformBox(toUser, [0, Math.min(font.descent, typeReach.below) * size + gs.rise, glyph[2], Math.max(font.ascent, typeReach.above) * size + gs.rise])
 			text += unicode
 			glyphs.push({ box, moves: size ? (-1000 * (font.vertical ? -size + spacing : width * size + spacing)) / size : 0 })
-			visit({ kind: 'glyph', box, type, font: font.name, code, unicode, invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code), place })
+			visit({ kind: 'glyph', box, type, font: font.name, code, unicode, isKnown: font.isKnown(code), invisible: gs.render === 3 || gs.render === 7, blank: font.blank(code), place })
 			// (Text can be clipped by as well, from where its block ends.)
 			textClips ||= gs.render >= 4
 			const advance = font.vertical ? -size + spacing : (width * size + spacing) * scale

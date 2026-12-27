@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { lookNote } from '../core/left-out'
 import type { RedactionCheck } from '../write/redact-check'
-import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, includeRows, passwordProblem, printNotice } from './copy-choices'
+import { checkSummary, cleanFileName, copyName, copyOptions, defaultChoices, defaultInclude, freePath, includeChoices, includeRows, passwordProblem, printNotice, unreadNote } from './copy-choices'
 
 describe('defaults', () => {
 	test('a copy includes everything but comments, as the design says', () => {
@@ -112,6 +112,7 @@ test('printing says what the pages won’t have, and nothing about how the rest 
 test('the check report: only the parts that passed are listed as done; the rest with why', () => {
 	const check: RedactionCheck = {
 		passed: false,
+		unread: [],
 		notes: [],
 		checks: [
 			{ name: 'nothing-visible', status: 'passed', problems: [] },
@@ -126,4 +127,13 @@ test('the check report: only the parts that passed are listed as done; the rest 
 			{ title: 'Nothing left behind in the file', problems: ['It couldn’t run.', 'No renderer'] }
 		]
 	})
+	expect(unreadNote(check)).toBeNull()
+})
+
+test('pages the check couldn’t read are named, and not among what passed', () => {
+	const check = (...unread: number[]): RedactionCheck => ({ passed: true, unread, notes: [], checks: [{ name: 'nothing-hidden', status: 'passed', problems: [] }, { name: 'nothing-left-behind', status: 'passed', problems: [] }] })
+	expect(checkSummary(check()).passed).toEqual(['Nothing hidden under a mark', 'Nothing left behind in the file'])
+	expect(checkSummary(check(2)).passed).toEqual(['Nothing hidden under a mark', 'Nothing left behind in what could be read of the file'])
+	expect(unreadNote(check(2))).toBe('Page 2 couldn’t be checked for the words you marked: it has letters whose font doesn’t say what they are. Read it yourself before you give the copy to anyone.')
+	expect(unreadNote(check(2, 3, 7))).toStartWith('Pages 2–3 and 7 couldn’t be checked for the words you marked: they have letters')
 })

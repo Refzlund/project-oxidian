@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { PDFDict, PDFDocument, PDFName, PDFRawStream, PDFString, rgb } from '@cantoo/pdf-lib'
+import { PDFDict, PDFDocument, PDFName, PDFRawStream, PDFString, rgb, type PDFContext } from '@cantoo/pdf-lib'
 import { appendContent, corpusFile, rgbImage, type CorpusMark } from '../testing/corpus'
 import type { UserRect } from '../core/types'
 import { testRenderer } from './pdfjs-in-tests'
@@ -233,7 +233,7 @@ describe('the check passes a correct copy', () => {
 		expect(result.checks.find((c) => c.name === 'nothing-left-behind')?.problems).toEqual([])
 	})
 
-	test('a font whose glyphs can’t be measured, on a page without marks: searched as raw bytes, and said', async () => {
+	test('a font whose glyphs can’t be measured, on a page without marks: it passes, and the page is told of', async () => {
 		// Review, 2026-12-13: any font problem anywhere failed check 3; only a mark's fonts must be measured.
 		const doc = await strippedCopy('offsetBoxes')
 		const { context } = doc
@@ -244,8 +244,52 @@ describe('the check passes a correct copy', () => {
 		appendContent(page, 'BT /F9 12 Tf 72 700 Td <82a082a2> Tj ET')
 		const result = await check(await savedPlain(doc), [{ page: 1, rect: [100, 100, 150, 150] }], ['Nothing like this'])
 		expect(result.checks.find((c) => c.name === 'nothing-left-behind')?.problems).toEqual([])
-		expect(result.notes).toEqual([expect.stringContaining('Page 2: font F9 uses an encoding (90ms-RKSJ-H)')])
-		expect(result.notes[0]).toContain('searched for the phrases as raw bytes only')
+		expect(result.notes).toEqual([])
+		// (Four bytes nobody can read hold no phrase of twelve letters or more.)
+		expect(result.unread).toEqual([])
+		expect((await check(await savedPlain(doc), [{ page: 1, rect: [100, 100, 150, 150] }], ['Nothing'])).unread).toEqual([2])
+	})
+
+	describe('letters a page draws in a font that doesn’t say them', () => {
+		/** What the check says of a page that draws `codes` (hexadecimal) in `font`, beside a page with a mark for `phrase`. */
+		const told = async (font: (context: PDFContext) => object, codes: string, phrase: string) => {
+			const doc = await strippedCopy('offsetBoxes')
+			const page = doc.addPage([612, 792])
+			page.node.set(PDFName.of('Resources'), doc.context.obj({ Font: { F9: doc.context.register(doc.context.obj(font(doc.context) as never)) } }))
+			appendContent(page, `BT /F9 12 Tf 72 700 Td <${codes}> Tj ET`)
+			const { unread, checks } = await check(await savedPlain(doc), [{ page: 1, rect: [100, 100, 150, 150] }], [phrase])
+			return { unread, found: checks.find((c) => c.name === 'nothing-left-behind')!.problems.some((problem) => problem.startsWith(`"${phrase}"`)) }
+		}
+		const widths = { FirstChar: 0, LastChar: 255, Widths: Array.from({ length: 256 }, () => 500) }
+		const simple = (more: object) => () => ({ Type: 'Font', Subtype: 'TrueType', BaseFont: 'ABCDEF+Own', ...widths, ...more })
+		const type0 = (map?: string) => (context: PDFContext) => ({
+			Type: 'Font', Subtype: 'Type0', BaseFont: 'ABCDEF+Own', Encoding: 'Identity-H',
+			DescendantFonts: [{ Type: 'Font', Subtype: 'CIDFontType2', BaseFont: 'ABCDEF+Own', CIDSystemInfo: { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 } }],
+			...(map ? { ToUnicode: context.register(context.flateStream(`begincodespacerange <0000> <ffff> endcodespacerange 3 beginbfchar ${map} endbfchar`)) } : {})
+		})
+		const own = { FontDescriptor: { Type: 'FontDescriptor', FontName: 'ABCDEF+Own', Flags: 4 } }
+		const names = (...of: string[]) => ({ Encoding: { Type: 'Encoding', Differences: [1, ...of] } })
+
+		const [page, none] = [[2], [] as number[]]
+		for (const [what, font, codes, phrase, unread, found] of [
+			['glyph numbers without a table', type0(), '000100020003', 'Bob', page, false],
+			['glyph numbers with one', type0('<0001> <0042> <0002> <006f> <0003> <0062>'), '000100020003', 'Bob', none, true],
+			['with one that lacks a letter', type0('<0001> <0042> <0003> <0062>'), '000100020003', 'Bob', page, false],
+			['with one that says a letter is none', type0('<0001> <0042> <0002> <fffd> <0003> <0062>'), '000100020003', 'Bob', page, false],
+			['with one for other words', type0('<0001> <0042> <0002> <0069> <0003> <0062>'), '000100020003', 'Bob', none, false],
+			['a font with codes of its own', simple(own), '212223', 'Bob', page, false],
+			['one that is a plain one', simple({}), '426f62', 'Bob', none, true],
+			['one that says it is', simple({ FontDescriptor: { ...own.FontDescriptor, Flags: 32 } }), '426f62', 'Bob', none, true],
+			['one that says nothing of itself', simple({ FontDescriptor: { ...own.FontDescriptor, Flags: 0 } }), '426f62', 'Bob', page, true],
+			['codes past the plain ones, of no encoding', simple({}), '4a6f738e', 'José', page, false],
+			['of the Mac’s', simple({ Encoding: 'MacRomanEncoding' }), '4a6f738e', 'José', none, true],
+			['and of a known one', simple({ Encoding: 'WinAnsiEncoding' }), '8a696d', 'Šim', none, true],
+			['glyphs with names', simple(names('B', 'o', 'b')), '010203', 'Bob', none, true],
+			['with names in other forms', simple(names('uni0042', 'o.sc', 'u0062')), '010203', 'Bob', none, true],
+			['one name for two letters', simple(names('B', 'o_b')), '0102', 'Bob', none, true],
+			['with names that say nothing', simple({ ...own, ...names('g1', 'g2', 'g3') }), '010203', 'Bob', page, false],
+			['signs', () => ({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Symbol' }), '424f42', 'Rob', page, false]
+		] as const) test(what, async () => expect(await told(font, codes, phrase)).toEqual({ unread: [...unread], found }))
 	})
 
 	test('a labelled copy: checked before its boxes, and the boxes change nothing outside the marks', async () => {

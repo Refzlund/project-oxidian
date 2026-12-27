@@ -1,7 +1,8 @@
 import { Notice } from 'obsidian'
 import type { CopyInclude } from '../write/copy'
 import { isOwnerPassword, openForWrite, PasswordError, readEncryption } from '../write/load'
-import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, printNotice, textNotes, type CopyChoices, type CopyKind } from './copy-choices'
+import { comparedWith, holds, type Compared } from '../write/same-words'
+import { checkSummary, cleanFileName, copyOptions, defaultChoices, freePath, passwordProblem, printNotice, stem, textNotes, unreadNote, type CopyChoices, type CopyKind } from './copy-choices'
 import { copyRuntime } from './copy-deps'
 import { sortPasswords } from './copy-passwords'
 import type { SaveContext } from './save-context'
@@ -38,6 +39,8 @@ export interface CopyOutcome {
 	/** The redaction check's parts in words, when something was redacted. */
 	passed: string[]
 	failed: { title: string; problems: string[] }[]
+	/** The pages the check couldn't read, in words; null when it read all. */
+	unread: string | null
 }
 
 /** The errors `encrypt.ts` refuses a password choice with: their words are for the person as they are. */
@@ -57,6 +60,8 @@ export class CopyDialogModel {
 	readonly moved: boolean
 
 	#bytes: Uint8Array | null = null
+	/** The words marked for redaction. */
+	readonly #marked: Compared[]
 
 	constructor(
 		private ctx: SaveContext,
@@ -67,6 +72,7 @@ export class CopyDialogModel {
 		this.choices = defaultChoices(kind, ctx.pdfFile.name, ctx.password ?? '')
 		const annotations = ctx.store.companion.annotations
 		this.marks = annotations.filter((a) => a.type === 'redaction').length
+		this.#marked = annotations.flatMap((a) => (a.type === 'redaction' && a.text ? [comparedWith(a.text)] : [])).filter((phrase) => phrase !== null)
 		this.covers = annotations.filter((a) => a.type === 'cover').length
 		this.moved = annotations.some((a) => a.type === 'piece')
 	}
@@ -112,6 +118,12 @@ export class CopyDialogModel {
 		return null
 	}
 
+	/** What to say of the copy's file name: that it repeats words marked in the PDF; null when it doesn't. */
+	get nameNote(): string | null {
+		if (this.kind === 'print' || !this.choices.include.redactions || !holds([stem(this.choices.fileName)], this.#marked)) return null
+		return 'This name repeats words you marked for redaction.'
+	}
+
 	/** Writes the copy (or prints it), and shows what came of it. */
 	async submit(): Promise<void> {
 		const bytes = this.#bytes
@@ -145,9 +157,10 @@ export class CopyDialogModel {
 				// (Once each: the dialog tells them apart by their words.)
 				const notes = [...new Set([...runtime.notes, ...(result.bytes ? textNotes(this.kind, runtime.texts(result.leftOut)) : []), ...result.notes, ...(result.redactionReport?.check.notes ?? [])])]
 				const problems = result.redactionReport?.finishProblems ?? []
+				const unread = result.redactionReport ? unreadNote(result.redactionReport.check) : null
 				if (!result.bytes) {
 					if (problems.length) summary.failed.push({ title: 'The finished copy', problems })
-					this.outcome = { notes, ...summary }
+					this.outcome = { notes, unread, ...summary }
 					this.phase = 'done'
 					return
 				}
@@ -164,7 +177,7 @@ export class CopyDialogModel {
 				const path = freePath(folder, cleanFileName(this.choices.fileName), (p) => app.vault.getAbstractFileByPath(p) !== null)
 				const file = await app.vault.createBinary(path, result.bytes.slice().buffer)
 				await app.workspace.getLeaf('tab').openFile(file)
-				this.outcome = { path, notes, ...summary }
+				this.outcome = { path, notes, unread, ...summary }
 				if (!notes.length && !summary.passed.length) {
 					new Notice(`Saved “${file.name}”.`)
 					this.close()

@@ -12,6 +12,7 @@
 */
 
 import { lookNote, saysLeftOut, saysLook } from '../core/left-out'
+import { pageListText } from '../tools/naming'
 import type { ExportComment } from '../write/annotations'
 import type { CopyInclude, CopyOptions, CopyPassword } from '../write/copy'
 import type { CheckName, RedactionCheck } from '../write/redact-check'
@@ -136,7 +137,7 @@ export function copyOptions(kind: CopyKind, choices: CopyChoices, encrypted: boo
 */
 
 /** A PDF's name without its extension: `Paper.pdf` → `Paper`. */
-const stem = (name: string) => name.replace(/\.pdf$/i, '')
+export const stem = (name: string) => name.replace(/\.pdf$/i, '')
 
 /** The copy's default name: `Paper (annotated).pdf`, `Paper (redacted).pdf`. */
 export const copyName = (pdfName: string, what: 'annotated' | 'redacted') => `${stem(pdfName)} (${what}).pdf`
@@ -197,10 +198,17 @@ export const checkTitles: Record<CheckName, string> = {
 	'nothing-left-behind': 'Nothing left behind in the file'
 }
 
+/** What to say of the pages the check couldn't read; null when it read all. */
+export function unreadNote({ unread }: RedactionCheck): string | null {
+	if (!unread.length) return null
+	const [pages, they, them] = unread.length === 1 ? [`Page ${unread[0]}`, 'it has', 'it'] : [`Pages ${pageListText(unread)}`, 'they have', 'them']
+	return `${pages} couldn’t be checked for the words you marked: ${they} letters whose font doesn’t say what they are. Read ${them} yourself before you give the copy to anyone.`
+}
+
 /** The parts of the check that passed (the dialog lists only these as done), and those that didn't, with why. */
 export function checkSummary(check: RedactionCheck): { passed: string[]; failed: { title: string; problems: string[] }[] } {
 	return {
-		passed: check.checks.filter((c) => c.status === 'passed').map((c) => checkTitles[c.name]),
+		passed: check.checks.filter((c) => c.status === 'passed').map((c) => (c.name === 'nothing-left-behind' && check.unread.length ? 'Nothing left behind in what could be read of the file' : checkTitles[c.name])),
 		failed: check.checks.filter((c) => c.status !== 'passed').map((c) => ({ title: checkTitles[c.name], problems: c.status === 'not-run' ? ['It couldn’t run.', ...c.problems] : c.problems }))
 	}
 }

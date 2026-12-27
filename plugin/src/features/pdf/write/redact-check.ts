@@ -39,6 +39,7 @@ import type { UserRect } from '../core/types'
 import { apply, contains, invert, isName, isString, pageContentBytes, parseContent, walkContent, walkPage, type ContentEvent, type Matrix, type Operand } from './content'
 import { drawnGroups, reachableRefs, resourceUses } from './objects'
 import { decodeStream, filtersOf, latin1 } from './streams'
+import { couldStand, type Drawn } from './unread-letters'
 
 /** One redacted area: a page (1-based) and a rectangle in its user space. */
 export interface RedactMark {
@@ -64,6 +65,8 @@ export interface RedactionCheck {
 	checks: CheckReport[]
 	/** What the check couldn't look for, said rather than skipped silently (phrases too short to search). */
 	notes: string[]
+	/** The pages where a phrase could stand in letters whose font doesn't say what they are: nobody can call these checked for it. */
+	unread: number[]
 }
 
 /** Pixels of a rendered area, RGBA, row by row from the top. */
@@ -346,11 +349,11 @@ function isBinary(stream: PDFStream, fontPrograms: Set<PDFObject>): boolean {
 }
 
 /**
- * Check 3 on a parsed file and its raw bytes.
+ * Check 3 on a parsed file and its raw bytes, and the pages it couldn't read all letters of (`RedactionCheck.unread`).
  *
  * @param phrases - the redacted text; phrases shorter than 3 letters and digits are too common to search
  */
-function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): { report: CheckReport; notes: string[] } {
+function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): { report: CheckReport; unread: number[] } {
 	const problems: string[] = []
 	const rawText = latin1(raw)
 
@@ -402,15 +405,16 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 
 	// Marked content that carries replacement text, and the text every page shows. Content a walk can't
 	// read (a missing resource, a stream that doesn't decode) can't be searched, so it fails the check. A
-	// font whose glyphs can't be measured only matters under a mark (check 2): its text is searched as
-	// raw bytes, and a note says so.
+	// font whose glyphs can't be measured only matters under a mark (check 2); one that doesn't say its
+	// letters is searched as raw bytes, and the page is told of where a phrase could stand in them.
 	const contentTexts: string[] = []
-	const unmeasured: string[] = []
-	const contentEvents = (where: string) => (event: ContentEvent) => {
+	const wanted = phrases.map((p) => ({ phrase: p, squeezed: squeeze(p) }))
+	const unread = new Set<number>()
+	const contentEvents = (where: string, drawn: Drawn) => (event: ContentEvent) => {
 		if (event.kind === 'marked' && event.keys.some((k) => textProperties.has(k))) problems.push(`Marked content still carries ${event.keys.filter((k) => textProperties.has(k)).join(' and ')}`)
 		if (event.kind === 'text') contentTexts.push(event.text)
-		if (event.kind === 'problem' && event.measuring) unmeasured.push(`${where}: ${event.message}`)
-		else if (event.kind === 'problem') problems.push(`${where} can't be read to search it: ${event.message}`)
+		if (event.kind === 'glyph' && !(event.blank && event.isKnown)) drawn.push(event.isKnown ? squeeze(event.unicode) : null)
+		if (event.kind === 'problem' && !event.measuring) problems.push(`${where} can't be read to search it: ${event.message}`)
 	}
 
 	// Each page with everything it draws: its forms (walked with it), and the patterns, Type 3 glyphs and
@@ -427,13 +431,18 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 				}
 			}
 		}
-		walkPage(page, contentEvents(where))
-		for (const content of reached) if (content.kind !== 'form') walkContent(doc, content.contents, content.resources, [1, 0, 0, 1, 0, 0] as Matrix, contentEvents(content.where))
+		/** Walks one content, and looks whether a phrase could stand in what it draws. */
+		const read = (walk: (drawn: Drawn) => void) => {
+			const drawn: Drawn = []
+			walk(drawn)
+			if (wanted.some(({ squeezed }) => squeezed.length >= 3 && couldStand(drawn, squeezed))) unread.add(i + 1)
+		}
+		read((drawn) => walkPage(page, contentEvents(where, drawn)))
+		for (const content of reached) if (content.kind !== 'form') read((drawn) => walkContent(doc, content.contents, content.resources, [1, 0, 0, 1, 0, 0] as Matrix, contentEvents(content.where, drawn)))
 	})
 
 	// The phrases: in every string and name, every decoded text stream and the strings it shows (even
 	// without a font, plain bytes give Latin text away), the text the pages show, the raw file.
-	const wanted = phrases.map((p) => ({ phrase: p, squeezed: squeeze(p) }))
 	if (wanted.some((p) => p.squeezed.length >= 3)) {
 		const haystacks: { where: string; text: string }[] = [
 			{ where: 'the text the pages show', text: squeeze(contentTexts.join('')) },
@@ -460,9 +469,7 @@ function checkLeftBehind(doc: PDFDocument, raw: Uint8Array, phrases: string[]): 
 			if (hit) problems.push(`"${phrase}" is still in ${hit.where}`)
 		}
 	}
-	const searched = wanted.some((p) => p.squeezed.length >= 3)
-	const notes = searched ? [...new Set(unmeasured)].map((u) => `${u}; its text was searched for the phrases as raw bytes only`) : []
-	return { report: { name: 'nothing-left-behind', status: problems.length ? 'failed' : 'passed', problems: [...new Set(problems)] }, notes }
+	return { report: { name: 'nothing-left-behind', status: problems.length ? 'failed' : 'passed', problems: [...new Set(problems)] }, unread: [...unread] }
 }
 
 /*
@@ -484,13 +491,13 @@ export async function checkRedaction(bytes: Uint8Array, options: CheckOptions): 
 		doc = await PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: true })
 	} catch (error) {
 		const reason = `The file can't be read: ${error instanceof Error ? error.message : String(error)}`
-		return { passed: false, checks: checkNames.map((name) => ({ name, status: 'failed', problems: [reason] })), notes: [] }
+		return { passed: false, checks: checkNames.map((name) => ({ name, status: 'failed', problems: [reason] })), notes: [], unread: [] }
 	}
 	const leftBehind = checkLeftBehind(doc, bytes, options.phrases ?? [])
 	const checks = [await checkVisible(bytes, options), checkHidden(doc, options.marks), leftBehind.report]
 	// Two letters or digits occur by chance in any file: such a phrase is checked by position only.
 	const short = (options.phrases ?? []).filter((p) => squeeze(p).length < 3).map((p) => `"${p}" is too short to search the file for; only its marked area was checked`)
-	return { passed: checks.every((c) => c.status === 'passed'), checks, notes: [...short, ...leftBehind.notes] }
+	return { passed: checks.every((c) => c.status === 'passed'), checks, notes: short, unread: leftBehind.unread }
 }
 
 /** A drawn thing reduced to what identifies it, for comparing two versions of a page. */

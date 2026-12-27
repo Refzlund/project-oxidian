@@ -69,8 +69,11 @@ const copyPath = join(import.meta.dir, '../write/copy.ts')
 const realCopy = { ...(await import(copyPath)) }
 /** What the finished copy's check finds, instead of making one. */
 let foundLast: string[] | undefined
-const refusedCopy = () => ({ notes: ['No copy was written'], leftOut: [], redactionReport: { check: { passed: true, checks: [{ name: 'nothing-visible', status: 'passed', problems: [] }] }, finishProblems: foundLast } })
-mock.module(copyPath, () => ({ ...realCopy, buildCopy: async (...args: unknown[]) => (foundLast ? refusedCopy() : realCopy.buildCopy(...args)) }))
+const refusedCopy = () => ({ notes: ['No copy was written'], leftOut: [], redactionReport: { check: { passed: true, checks: [{ name: 'nothing-visible', status: 'passed', problems: [] }], unread: [] }, finishProblems: foundLast } })
+/** The pages the check can't read, instead of looking. */
+let unreadNext: number[] | undefined
+const unreadCopy = (bytes: unknown) => ({ bytes, notes: [], leftOut: [], redactionReport: { check: { passed: true, checks: [{ name: 'nothing-left-behind', status: 'passed', problems: [] }], notes: [], unread: unreadNext }, finishProblems: [] } })
+mock.module(copyPath, () => ({ ...realCopy, buildCopy: async (...args: unknown[]) => (foundLast ? refusedCopy() : unreadNext ? unreadCopy(args[0]) : realCopy.buildCopy(...args)) }))
 
 let runes: CompiledRunes
 let dialog: typeof Dialog
@@ -162,6 +165,8 @@ async function view(annotations: Annotation[], settings: { variables?: boolean; 
 			await Bun.sleep(0)
 			return el.textContent!
 		},
+		/** One of the dialogs, as it opens. */
+		model: (kind: CopyKind) => new dialog.CopyDialogModel(saveContext(ctx)!, kind, () => {}),
 		/** What one of the dialogs writes and says when its button is pressed straight away; `notes` are those of a print's notice, or the dialog's. */
 		async copy(kind: CopyKind) {
 			written = undefined
@@ -266,8 +271,8 @@ describe('a copy with redactions', () => {
 		const text = await read(result.bytes!)
 		expect(text).toContain('By Ada')
 		for (const words of [text, await allShownText(result.bytes!)]) expect(squeeze(words)).not.toContain(squeeze('1234-5678-9012'))
-		// (Its whole text, two values side by side, and a shape's label.)
-		expect(result.notes).toEqual(['Page 1: a text box (3 of them) is left out: its words repeat a redacted phrase'])
+		// (Its whole text, two halves of it, both side by side, and a shape's label.)
+		expect(result.notes).toEqual(['Page 1: a text box (4 of them) is left out: its words repeat a redacted phrase'])
 	}, 60_000)
 
 	test('says of a text that isn’t in the copy only that', async () => {
@@ -286,6 +291,35 @@ test('the dialog says each note once, with what the check couldn’t look for', 
 	const { copy } = await view([box('a', 'One', 500, { angle: 30 }), box('b', 'Two', 300, { angle: 30 }), { id: 'r', type: 'redaction', page: 1, map: 0, rects: [[400, 100, 440, 120]], text: 'QX' } as unknown as Annotation])
 	const { notes } = await copy('annotated')
 	expect(notes).toEqual(['Page 1: a text box is written upright', '"QX" is too short to search the file for; only its marked area was checked'])
+})
+
+test('the dialog says of a file name that repeats marked words that it does', async () => {
+	const mark = { id: 'r', type: 'redaction', page: 1, map: 0, rects: [[400, 100, 440, 120]], text: 'The lease with Jane Doe' } as unknown as Annotation
+	const { model } = await view([mark])
+	const says = (kind: 'redacted' | 'annotated' | 'print', name: string) => {
+		const asked = model(kind)
+		asked.choices.fileName = name
+		return asked.nameNote
+	}
+	expect(says('redacted', 'Lease Jane Doe (redacted).pdf')).toBe('This name repeats words you marked for redaction.')
+	expect(says('annotated', 'jane-doe')).not.toBeNull()
+	for (const name of ['Lease (redacted)', 'The lease', '']) expect(says('redacted', name)).toBeNull()
+	expect(says('print', 'Jane Doe')).toBeNull()
+	const without = model('annotated')
+	without.choices.fileName = 'Jane Doe'
+	without.include('redactions', false)
+	expect(without.nameNote).toBeNull()
+})
+
+test('the dialog says which pages the check couldn’t read', async () => {
+	const { model } = await view([box('a', 'One')])
+	const asked = model('annotated')
+	await asked.load()
+	unreadNext = [2]
+	await asked.submit().finally(() => (unreadNext = undefined))
+	expect(asked.outcome?.path).toBeDefined()
+	expect(asked.outcome?.unread).toStartWith('Page 2 couldn’t be checked')
+	expect(asked.outcome?.passed).toEqual(['Nothing left behind in what could be read of the file'])
 })
 
 test('a copy that fails its last check is said to have failed it', async () => {

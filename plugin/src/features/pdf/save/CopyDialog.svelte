@@ -31,6 +31,9 @@
 <div class="oxidian-pdf-copy">
 	{#if model.phase === 'done' && model.outcome}
 		{@const outcome = model.outcome}
+		{#if outcome.path && outcome.unread}
+			<p class="mod-warning">{outcome.unread}</p>
+		{/if}
 		{#if outcome.path}
 			<p>Saved <strong>{outcome.path}</strong>.</p>
 		{:else}
@@ -154,6 +157,9 @@
 			<SettingItem name="File name" description="Saved next to the original. A number is added when the name is taken.">
 				<TextInput label="File name" value={choices.fileName} onchange={(value) => (model.choices.fileName = value)} />
 			</SettingItem>
+			{#if model.nameNote}
+				<p class="mod-warning">{model.nameNote}</p>
+			{/if}
 		{/if}
 
 		{#if model.error}
