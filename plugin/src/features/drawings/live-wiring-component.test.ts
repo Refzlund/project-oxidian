@@ -762,6 +762,79 @@ describe('what somebody else changes while it is in hand here', () => {
 		done()
 	})
 
+	/** Undoes and does again what was done here, and gives what is there after each. */
+	const thereAndBack = async ({ session, undo, ids }: Pick<Awaited<ReturnType<typeof shared>>, 'session' | 'undo' | 'ids'>) => {
+		await undo()
+		const undone = ids()
+		session.handleShortcut!('z', true)
+		await settle()
+		return [undone, ids()]
+	}
+
+	const arrow = { ...line('l', 130), type: 'arrow', x: 200, start: { id: 'a' }, end: { id: 'b' } } as unknown as DrawingElement
+
+	test.each([['dragged', ['a', 'b']], ['deleted', ['b']]] as const)('an arrow they delete after the box it is on was %s here stays deleted, undone and done again', async (how, left) => {
+		const editor = await shared([box('a', 100), box('b', 400), arrow])
+		const { session, target, get, deletes } = editor
+		if (how === 'dragged') await drag(editor, [120, 120], [160, 150])
+		else {
+			session.select!(['a'])
+			await settle()
+			pressKey(target.querySelector('.oxidian-drawing-editor')!, 'Delete')
+			await settle()
+		}
+		expect(get('l')).not.toEqual(arrow)
+		await deletes('l')
+		expect(await thereAndBack(editor)).toEqual([['a', 'b'], [...left]])
+		editor.done()
+	})
+
+	/** A map of three ideas, sized as its device measures text. */
+	const mapOf = (measure: typeof estimateText) => {
+		let map: DrawingElement[] = [newRoot('root', { x: 500, y: 500 }, measure)]
+		for (const id of ['one', 'two', 'three']) map = addIdea(map, 'root', id, measure, { side: 'right' })!
+		return asSaved(settleMindMaps(map.map((el) => ({ ...el, text: `Idea ${el.id}` }) as DrawingElement), measure))
+	}
+
+	test('an idea they delete after another was deleted here, which only moved it up, stays deleted', async () => {
+		const editor = await shared(mapOf(estimateText))
+		const { session, target, get, deletes, done } = editor
+		const { y } = get('three')!
+		session.select!(['one'])
+		await settle()
+		pressKey(target.querySelector('.oxidian-drawing-editor')!, 'Delete')
+		await settle()
+		expect(get('three')!.y).toBeLessThan(y)
+		await deletes('three')
+		expect(await thereAndBack(editor)).toEqual([['root', 'one', 'two'], ['root', 'two']])
+		done()
+	})
+
+	test('an idea they delete after its map was only measured in other fonts here stays deleted', async () => {
+		const editor = await shared([box('a', 100), ...mapOf((text, size) => estimateText(text, size) * 1.3)])
+		const { get, deletes, done } = editor
+		const was = [get('root'), get('three')]
+		await drag(editor, [120, 120], [160, 150])
+		expect(get('root')!.w).toBeLessThan(was[0]!.w)
+		expect(get('three')!.w).toBeLessThan(was[1]!.w)
+		await deletes('three')
+		expect(await thereAndBack(editor)).toEqual([['a', 'root', 'one', 'two'], ['a', 'root', 'one', 'two']])
+		done()
+	})
+
+	test('a map they delete after it was dragged here is there again as a whole with undo', async () => {
+		const editor = await shared(mapOf(estimateText))
+		const { session, get, ids, undo, done } = editor
+		const { x, y, w, h } = get('root') as BoxElement
+		await drag(editor, [x + w / 2, y + h / 2], [x + w / 2 + 60, y + h / 2 + 40])
+		expect(get('root')!.x).toBeCloseTo(x + 60)
+		session.drawing = { ...session.drawing!, elements: [] }
+		await settle()
+		await undo()
+		expect(ids()).toEqual(['root', 'one', 'two', 'three'])
+		done()
+	})
+
 	test.each([['a drag', null, 150, 130], ['a resize', 'se', 200, 160], ['a turn', 'rotate-ne', 205, 95]] as const)('%s there and back saves nothing, takes no undo step and leaves redo', async (_, handle, x, y) => {
 		const { session, target, press, saved, get, undo, done } = await shared([box('a', 100), box('b', 400)])
 		await drag({ session, press }, [450, 130], [450, 330])

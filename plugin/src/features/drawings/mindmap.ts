@@ -1383,7 +1383,7 @@ function pinRootSides(elements: readonly DrawingElement[], tree: MindTree): Draw
 }
 
 /** An idea's siblings in order, itself included: on its own side of the root, for the map layout's first ideas. */
-function siblingsOf(tree: MindTree, id: string): string[] {
+export function siblingsOf(tree: MindTree, id: string): string[] {
 	const parentId = tree.parent.get(id)
 	if (!parentId) return [id]
 	const all = (tree.children.get(parentId) ?? []).map((k) => k.id)

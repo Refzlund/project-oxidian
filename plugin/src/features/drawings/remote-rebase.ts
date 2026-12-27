@@ -16,6 +16,7 @@
 	  the shape being dragged doesn't jump when someone else moves it, and the drag wins when it's dropped.
 */
 
+import { followedBy, onlyFollowed } from './followed'
 import { asSaved } from './format'
 import { mergeDrawings } from './merge'
 import type { DrawingElement } from './model'
@@ -26,6 +27,8 @@ import { measuredAs } from './text-size'
 export interface RemoteChange {
 	/** The elements as this editor last saved them, by id: the base both sides started from. */
 	saved: ReadonlyMap<string, DrawingElement>
+	/** Those, in their order. */
+	savedOrder: readonly DrawingElement[]
 	/** The elements as they arrived, by id. */
 	incoming: ReadonlyMap<string, DrawingElement>
 	/** The elements as they arrived, in their order there. */
@@ -125,7 +128,7 @@ export function remoteChange(saved: readonly DrawingElement[], incoming: readonl
 		listed.add(el.id)
 		arriving.push({ id: el.id, index })
 	})
-	return { saved: savedById, incoming: incomingById, order: incoming, touched, arrives, reordered, arriving }
+	return { saved: savedById, savedOrder: saved, incoming: incomingById, order: incoming, touched, arrives, reordered, arriving }
 }
 
 /** How a list held by the editor takes a change from elsewhere (`rebased`). */
@@ -146,9 +149,9 @@ export interface RebaseOptions {
  * @description A list of elements the editor holds (shown, a gesture's start, an undo step), with the change
  *   from elsewhere played onto it. Elements the other side didn't touch stay exactly as the list has them; one
  *   it changed takes its version where the list has this editor's saved version, and is merged field by field
- *   (this side's fields winning) where the list differs; one it deleted goes, unless the list changed it or
- *   it's `kept`; one it added, or changed where the list has none, is added. `pinned` ids stay as the list has
- *   them, present or not.
+ *   (this side's fields winning) where the list differs; one it deleted goes, unless this person changed
+ *   it (not when it only followed a change of theirs to something else, `followed.ts`) or it's `kept`; one it added, or
+ *   changed where the list has none, is added. `pinned` ids stay as the list has them, present or not.
  * @returns the same list when the change only deleted what the list doesn't hold, or gave an order it doesn't take
  * @example rebased(shown, change, { order: 'incoming', pinned: new Set([dragged.id]) })
  */
@@ -158,6 +161,20 @@ export function rebased(list: readonly DrawingElement[], change: RemoteChange, o
 	const pinned = options.pinned ?? new Set<string>()
 	const kept = options.kept ?? new Set<string>()
 
+	/**
+	 * Whether `o` is otherwise than this editor saved it (`b`) by what this person did to it. Or to what it follows, where they
+	 * deleted that too: a map that was moved here comes back with its ideas.
+	 */
+	const changedHere = (o: DrawingElement, b: DrawingElement): boolean => {
+		// (Another device's fonts give a text another size: nobody changed that.)
+		if (same(measuredAs(o, b), b)) return false
+		if (!onlyFollowed(o, b, list, change.savedOrder)) return true
+		const id = followedBy(b, change.savedOrder)
+		const leader = id !== undefined && !change.incoming.has(id) ? change.saved.get(id) : undefined
+		const here = leader && list.find((el) => el.id === id)
+		return !!here && changedHere(here, leader)
+	}
+
 	/** The element `id` takes in the result, or null for none, where the list has it as `o` (null: not at all). */
 	const decide = (id: string, o: DrawingElement | null): DrawingElement | null => {
 		if (pinned.has(id) || !change.touched.has(id)) return o
@@ -165,8 +182,8 @@ export function rebased(list: readonly DrawingElement[], change: RemoteChange, o
 		const t = change.incoming.get(id)
 		// Added over there (the same id added here too: this side's; a text being typed in that they deleted before: put back as theirs).
 		if (!b) return (kept.has(id) ? t : null) ?? o ?? t ?? null
-		// Deleted over there: gone, unless changed here (more than measured in this device's fonts) or kept.
-		if (!t) return o && (kept.has(id) || !same(measuredAs(o, b), b)) ? o : null
+		// Deleted over there: gone, unless changed here or kept.
+		if (!t) return o && (kept.has(id) || changedHere(o, b)) ? o : null
 		// Changed over there and deleted here: the change wins, as in sync's merge.
 		if (!o) return t
 		if (same(o, b)) return t

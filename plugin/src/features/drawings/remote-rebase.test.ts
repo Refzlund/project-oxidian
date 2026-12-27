@@ -152,6 +152,22 @@ describe('a text only measured here, in other fonts, that they delete', () => {
 	})
 })
 
+describe('what only followed a change made here, that they delete', () => {
+	const box = rect('a')
+	const pin = { id: 'p', type: 'comment', x: 50, y: 25, w: 0, h: 0, thread: 't', on: { id: 'a', fx: 0.5, fy: 0.5 } } as DrawingElement
+	const line = { id: 'l', type: 'line', x: 100, y: 25, w: 200, h: 0, points: [[0, 0], [200, 0]], start: { id: 'a' } } as unknown as DrawingElement
+	/** The drawing as saved once the box was dragged, and what undoing that gives after they deleted some. */
+	const saved = [rect('a', 0, 40), { ...pin, y: 65 }, { ...line, y: 25, h: 40, points: [[0, 40], [200, 0]] }] as DrawingElement[]
+	const undone = (before: DrawingElement[], ...deleted: string[]) => ids(rebased(before, remoteChange(saved, saved.filter((el) => !deleted.includes(el.id)))!, { order: 'list' }))
+
+	test('stays deleted; what was changed here is there again, with the pin on it', () => {
+		expect(undone([box, pin, line], 'l')).toEqual(['a', 'p'])
+		expect(undone([box, pin, line], 'p')).toEqual(['a', 'l'])
+		expect(undone([box, pin, line], 'a', 'p', 'l')).toEqual(['a', 'p'])
+		expect(undone([box, pin, { ...line, stroke: 'red' }], 'l')).toEqual(['a', 'p', 'l'])
+	})
+})
+
 describe('letGo', () => {
 	const a = rect('a')
 	const b = rect('b')
