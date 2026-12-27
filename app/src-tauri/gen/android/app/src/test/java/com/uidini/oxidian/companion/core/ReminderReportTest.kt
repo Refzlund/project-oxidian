@@ -76,6 +76,24 @@ class ReminderReportTest {
     }
 
     @Test
+    fun theSameIsSaidAgainAfterSixHours() {
+        val report = reminderReport(true, 100, listOf(birthdays))
+        val last = acceptedReport(null, report, 1_000_000)
+        assertTrue(reportDue(null, report, 1_000_000))
+        assertFalse(reportDue(last, report, 1_000_000 + 21_599_999))
+        assertTrue(reportDue(last, report, 1_000_000 + 21_600_000))
+        assertTrue(reportDue(last, reminderReport(true, 100, emptyList()), 1_000_001))
+    }
+
+    @Test
+    fun onlyAReportThatLeavesAViewOutHandsItOver() {
+        val first = acceptedReport(null, reminderReport(true, 100, listOf(birthdays)), 1_000_000)
+        assertFalse(handsOver(first))
+        assertFalse(handsOver(acceptedReport(first, reminderReport(true, 101, listOf(birthdays)), 2_000_000)))
+        assertTrue(handsOver(acceptedReport(first, reminderReport(true, 101, emptyList()), 2_000_000)))
+    }
+
+    @Test
     fun itIsSentAgainWhenAnythingItSaysChanged() {
         val report = reminderReport(true, 100, listOf(birthdays))
         assertTrue(sameReport(sent(report), report))

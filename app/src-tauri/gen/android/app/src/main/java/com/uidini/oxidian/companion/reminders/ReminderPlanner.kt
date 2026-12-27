@@ -10,7 +10,6 @@ import com.uidini.oxidian.companion.core.Core
 import com.uidini.oxidian.companion.core.DeviceState
 import com.uidini.oxidian.companion.core.RuleView
 import com.uidini.oxidian.companion.core.Store
-import com.uidini.oxidian.companion.core.Told
 import com.uidini.oxidian.companion.core.long
 import com.uidini.oxidian.companion.work.Background
 import org.json.JSONArray
@@ -38,7 +37,8 @@ data class ReminderPlan(
 	alarms; nothing is ever sent from the server at reminder time.
 
 	→ They are the notes' own (or the defaults) for the Calendar Folders, and those the reminder rules of the calendar
-	  view shown, and of the calendars it brings in, give their entries: `planRings` works them out.
+	  view shown, and of the calendars it brings in, give their entries: `planRings` works them out,
+	  and `planAlarms` what to set, show and store for them.
 	→ KEY: the next 14 days or the next 100 reminders, whichever comes first, planned again after every
 	  fetch, at midnight, after a restart, and after a time, zone or permission change.
 	→ KEY: a reminder rings once per ring time (`RangLog`), so planning again (or a reboot) never rings it a
@@ -70,40 +70,20 @@ object ReminderPlanner {
             cancelAll(context)
             return ReminderPlan(false, null, 0)
         }
-        val fetched = store.readJson(Store.STATE)?.long("lastSync") != null
-        val alarms = store.readJson(Store.ALARMS) ?: JSONObject()
         val now = Instant.now()
-        val zone = ZoneId.systemDefault()
-        val model = CalendarModel.load()
-
-        val rang = RangLog(alarms)
-        val (future, late, past, plannedUntil) = planRings(model, rang, now, zone, rings(alarms.optJSONArray("scheduled")), Told.from(store.readJson(Store.STATE)?.optJSONObject("reminderReport")))
+        val exact = DeviceState.exactAlarms(context)
+        val plan = planAlarms(
+            store.readJson(Store.ALARMS) ?: JSONObject(), store.readJson(Store.STATE), CalendarModel.load(),
+            now, ZoneId.systemDefault(), exact, DeviceState.notifications(context),
+        )
 
         val manager = context.getSystemService(AlarmManager::class.java)
-        val exact = DeviceState.exactAlarms(context)
-        val wanted = future.map { it.code }.toSet()
-        for (old in rings(alarms.optJSONArray("scheduled"))) if (old.code !in wanted) cancel(context, old.code)
-        for (ring in future) set(context, manager, ring, exact)
-        val snoozes = rings(alarms.optJSONArray("snoozes")).filter { it.at > now.toEpochMilli() - LATE_MS }
-        for (ring in snoozes) set(context, manager, ring, exact)
-
-        // Late ones ring now, once.
-        val nowMs = now.toEpochMilli()
-        for (ring in past) rang.record(ring.key, ring.at)
-        for (ring in late) {
-            if (rang.firstRing(ring)) Notifier.show(context, ring)
-        }
-
-        val on = fetched && DeviceState.notifications(context)
-        val stored = JSONObject()
-            .put("scheduled", JSONArray(future.map { it.toJson() }))
-            .put("snoozes", JSONArray(snoozes.map { it.toJson() }))
-            .put("plannedUntil", if (fetched) plannedUntil else JSONObject.NULL)
-            .put("exact", exact)
-        rang.writeTo(stored, nowMs)
-        store.writeJson(Store.ALARMS, stored)
+        for (code in plan.cancel) cancel(context, code)
+        for (ring in plan.set) set(context, manager, ring, exact)
+        for (ring in plan.show) Notifier.show(context, ring)
+        store.writeJson(Store.ALARMS, plan.stored)
         Background.scheduleMidnight(context)
-        return ReminderPlan(on, if (fetched) plannedUntil else null, future.size + snoozes.size, model.ruleViews)
+        return plan.summary
     }
 
     /** @description The current plan's summary, from what was stored when it was made. */
@@ -122,7 +102,7 @@ object ReminderPlanner {
     /** @description `cancelAll`'s body, run under the lock. */
     private fun cancelEverything(context: Context) {
         val alarms = Core.store.readJson(Store.ALARMS) ?: return
-        for (ring in rings(alarms.optJSONArray("scheduled")) + rings(alarms.optJSONArray("snoozes"))) {
+        for (ring in ringsFrom(alarms.optJSONArray("scheduled")) + ringsFrom(alarms.optJSONArray("snoozes"))) {
             cancel(context, ring.code)
             Notifier.cancel(context, ring)
         }
@@ -137,12 +117,12 @@ object ReminderPlanner {
         var fresh = true
         Core.store.update(Store.ALARMS) { alarms ->
             if (ring.snoozed) {
-                alarms.put("snoozes", JSONArray(rings(alarms.optJSONArray("snoozes")).filter { it.code != ring.code }.map { it.toJson() }))
+                alarms.put("snoozes", JSONArray(ringsFrom(alarms.optJSONArray("snoozes")).filter { it.code != ring.code }.map { it.toJson() }))
             } else {
                 val rang = RangLog(alarms)
                 fresh = rang.firstRing(ring)
                 rang.writeTo(alarms, System.currentTimeMillis())
-                alarms.put("scheduled", JSONArray(rings(alarms.optJSONArray("scheduled")).filter { it.code != ring.code }.map { it.toJson() }))
+                alarms.put("scheduled", JSONArray(ringsFrom(alarms.optJSONArray("scheduled")).filter { it.code != ring.code }.map { it.toJson() }))
             }
         }
         fresh
@@ -156,7 +136,7 @@ object ReminderPlanner {
     fun snooze(context: Context, ring: Ring, minutes: Int) = synchronized(lock) {
         val again = ring.copy(code = snoozeCode(ring.key), at = System.currentTimeMillis() + minutes * 60_000L, snoozed = true, missed = false)
         Core.store.update(Store.ALARMS) { alarms ->
-            val others = rings(alarms.optJSONArray("snoozes")).filter { it.key != ring.key }
+            val others = ringsFrom(alarms.optJSONArray("snoozes")).filter { it.key != ring.key }
             alarms.put("snoozes", JSONArray((others + again).map { it.toJson() }))
         }
         set(context, context.getSystemService(AlarmManager::class.java), again, DeviceState.exactAlarms(context))
@@ -166,15 +146,12 @@ object ReminderPlanner {
     /** @description Dismisses a reminder: its notification goes, and any snooze of it is cancelled. */
     fun dismiss(context: Context, ring: Ring) = synchronized(lock) {
         Core.store.update(Store.ALARMS) { alarms ->
-            val snoozes = rings(alarms.optJSONArray("snoozes"))
+            val snoozes = ringsFrom(alarms.optJSONArray("snoozes"))
             snoozes.filter { it.key == ring.key }.forEach { cancel(context, it.code) }
             alarms.put("snoozes", JSONArray(snoozes.filter { it.key != ring.key }.map { it.toJson() }))
         }
         Notifier.cancel(context, ring)
     }
-
-    /** @description The rings in a stored array. */
-    private fun rings(arr: JSONArray?): List<Ring> = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { Ring.from(arr.optJSONObject(it)) }
 
     /** @description The alarm's PendingIntent for a ring (or, with `create` false, the existing one or null). */
     private fun pending(context: Context, code: Int, ring: Ring?, create: Boolean): PendingIntent? {

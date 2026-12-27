@@ -1678,7 +1678,7 @@ object Core {
         val state = store.readJson(Store.STATE) ?: JSONObject()
         val last = state.optJSONObject("reminderReport")
         val now = System.currentTimeMillis()
-        if (sameReport(last, report) && now - (last?.long("at") ?: 0L) < 6 * 3_600_000L) return@withContext
+        if (!reportDue(last, report, now)) return@withContext
         store.update(Store.STATE) { it.put("reminderReport", sendingReport(last, report)) }
         try {
             sync.withLock {
@@ -1687,7 +1687,7 @@ object Core {
             val accepted = acceptedReport(sendingReport(last, report), report, now)
             store.update(Store.STATE) { it.put("reminderReport", accepted) }
             // Their rings were kept until the server knew (`planRings`); Obsidian rings them from here on.
-            if (accepted.optJSONArray("left")?.length() != 0) ReminderPlanner.replan(appContext)
+            if (handsOver(accepted)) ReminderPlanner.replan(appContext)
         } catch (e: ApiError) {
             Log.w(TAG, "[oxidian-companion] couldn't report reminder status (${e.code}); trying again with the next refresh", e)
         }

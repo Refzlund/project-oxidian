@@ -22,6 +22,9 @@ private const val MAX_VIEW = 500
 /** How long Obsidian may go by a report after a newer one (the plugin's `PHONE_STATUS_MAX_AGE_MS`). */
 private const val HEARD_LATER_MS = 5 * 60_000L
 
+/** The same is said again after this long: Obsidian goes by a report for a day. */
+private const val AGAIN_MS = 6 * 3_600_000L
+
 /** What a report says; the rest of the stored one is when it was sent, and the views it named no more. */
 private val SAID = listOf("on", "plannedUntil", "ruleViews")
 
@@ -93,3 +96,9 @@ fun acceptedReport(last: JSONObject?, report: JSONObject, now: Long): JSONObject
  */
 fun sameReport(last: JSONObject?, report: JSONObject): Boolean =
     last != null && !last.has(SENDING) && sameSpec(JSONObject(SAID.associateWith { last.opt(it) }), JSONObject(SAID.associateWith { report.opt(it) }))
+
+/** @description Whether a report is to be sent: it says something new, or the last one is `AGAIN_MS` old. */
+fun reportDue(last: JSONObject?, report: JSONObject, now: Long): Boolean = !sameReport(last, report) || now - (last?.long("at") ?: 0L) >= AGAIN_MS
+
+/** @description Whether an accepted report (`acceptedReport`) left out views named before: their rings, kept until then, are planned anew. */
+fun handsOver(accepted: JSONObject): Boolean = accepted.optJSONArray("left")?.length() != 0
