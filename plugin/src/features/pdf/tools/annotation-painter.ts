@@ -220,7 +220,7 @@ function replaceTextBoxes(svg: SVGSVGElement, host: HTMLElement): void {
 		const w = Number(box.getAttribute('width'))
 		const text = doc.createElementNS('http://www.w3.org/2000/svg', 'text')
 		text.setAttribute('text-anchor', align)
-		text.setAttribute('style', `fill: ${color || '#000'}; opacity: ${opacity || '1'}; font-size: ${size}px; font-family: ${fontFamily || 'sans-serif'}`)
+		text.setAttribute('style', `fill: ${color || '#000'}; opacity: ${opacity || '1'}; font-size: ${size}px; font-family: ${fontFamily || 'sans-serif'}; white-space: pre`)
 		for (const [i, line] of laidOutLines(div, w, host).entries()) {
 			const span = doc.createElementNS('http://www.w3.org/2000/svg', 'tspan')
 			span.setAttribute('x', String(align === 'middle' ? x + w / 2 : align === 'end' ? x + w : x))

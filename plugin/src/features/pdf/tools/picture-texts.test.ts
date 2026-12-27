@@ -156,7 +156,7 @@ describe('text boxes and shape labels in the pictures of pages', () => {
 		expect(notices).toEqual([])
 	})
 
-	/** Lays texts out as a browser does while `work` runs: a letter 8 wide, lines 28 apart, broken after spaces and hyphens and in a word too long. */
+	/** Lays texts out as a browser does while `work` runs: a letter 8 wide, lines 28 apart, broken after spaces and hyphens (soft ones too) and in a word too long. */
 	async function laidOut(height: number, work: () => Promise<void>) {
 		const { HTMLElement, Range } = doc.defaultView!
 		const lineAt = (range: Range) => {
@@ -167,7 +167,7 @@ describe('text boxes and shape labels in the pictures of pages', () => {
 			let line = 0
 			let used = 0
 			let at = 0
-			for (const word of box.textContent!.split(/(?<=[\s-])/)) {
+			for (const word of box.textContent!.split(/(?<=[\s\u00ad-])/)) {
 				if (used + word.trimEnd().length > fits) [line, used] = [line + 1, 0]
 				for (const letter of word) {
 					if (used >= fits && letter !== ' ') [line, used] = [line + 1, 0]
@@ -180,8 +180,13 @@ describe('text boxes and shape labels in the pictures of pages', () => {
 		}
 		const standIns = [
 			spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(height),
-			spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
-				return { top: lineAt(this) * 28, height: 23 } as DOMRect
+			spyOn(Range.prototype, 'getClientRects').mockImplementation(function (this: Range) {
+				const text = this.startContainer.textContent!
+				const at = (line: number) => ({ top: line * 28, height: 23 })
+				const line = lineAt(this)
+				// (A soft hyphen is laid out only where a line breaks at it, and there with the letter after it too.)
+				if (text[this.startOffset] === '\u00ad') return [] as never
+				return (text[this.startOffset - 1] === '\u00ad' ? [at(line - 1), at(line)] : [at(line)]) as never
 			})
 		]
 		try {
@@ -190,10 +195,10 @@ describe('text boxes and shape labels in the pictures of pages', () => {
 			for (const standIn of standIns) standIn.mockRestore()
 		}
 	}
-	/** The last picture's first text: each line's place from the top of the page, and what turns it. */
+	/** The last picture's first text: its lines' places across and down the page, its styling, and what turns it. */
 	const lastWritten = async () => {
 		const svg = await [...markup.values()].at(-1)!.text()
-		return { lines: [...svg.matchAll(/<tspan[^>]* y="([\d.]+)"/g)].map((m) => Number(m[1])), turned: /rotate\([^)]*\)/.exec(svg)?.[0] }
+		return { svg, across: [...svg.matchAll(/<tspan[^>]* x="([\d.]+)"/g)].map((m) => Number(m[1])), lines: [...svg.matchAll(/<tspan[^>]* y="([\d.]+)"/g)].map((m) => Number(m[1])), turned: /rotate\([^)]*\)/.exec(svg)?.[0] }
 	}
 
 	test('one longer than what was typed is written in the lines it has in its box, a turned one about their middle', () =>
@@ -212,6 +217,23 @@ describe('text boxes and shape labels in the pictures of pages', () => {
 			expect(await pictures(1)).toEqual([['A well-considered-and-', 'long-word here', '', 'abcdefghijklmnopqrstuvwxy', 'z1234']])
 			// (Its size, 20, under its top at 272, then 1.4 of it from line to line, as in the view.)
 			expect((await lastWritten()).lines).toEqual([292, 320, 348, 376, 404])
+		}))
+
+	test('a soft hyphen is a hyphen where a line breaks at it, and nothing elsewhere', () =>
+		laidOut(56, async () => {
+			const { pictures } = vault([box('a', 'so\u00adme words are hyphen\u00adated\u00ad')])
+			expect(await pictures(1)).toEqual([['some words are hyphen-', 'ated']])
+		}))
+
+	test('spaces beside each other are kept, and lines stand at their box’s left, middle or right', () =>
+		laidOut(28, async () => {
+			const { pictures } = vault(['left', 'center', 'right'].map((align, i) => box(align, '  two  spaces  \nand more', 500, i + 1, { align })))
+			for (const [page, anchor, x] of [[1, 'start', 72], [2, 'middle', 172], [3, 'end', 272]] as const) {
+				expect(await pictures(page)).toEqual([['  two  spaces', 'and more']])
+				const { svg, across } = await lastWritten()
+				expect([across, svg.includes(`text-anchor="${anchor}"`), svg.includes('white-space: pre"')]).toEqual([[x, x], true, true])
+			}
+			expect(doc.body.querySelectorAll('[aria-hidden]')).toHaveLength(0)
 		}))
 
 	test('so does a text on the only page that has one', async () => {
