@@ -134,6 +134,8 @@ export type CommitOp =
 			segments?: string[];
 			/** Obsidian made it empty: held from others while it's typed, whatever it holds now (servers 0.1.35+). */
 			madeEmpty?: boolean;
+			/** A PDF's annotations note: what its device sent of it before with no answer (each text's SHA-256). Answered by `CommitResult.had`. */
+			unanswered?: string[];
 			/** As a `put`'s. */
 			mayBe?: FileId[];
 			alike?: FileId[];
@@ -272,8 +274,9 @@ export interface OthersSeeAnswer {
 export type CommitResult =
 	/** `waits`, on one of a commit's: something new waits for the caller, or was marked Private for them (`GET held`). */
 	| { ok: true; fileId: FileId; version: number; waits?: true }
-	/** `joined`, with `path-taken`: a PDF's second annotations note, which is in `current` now with all it held: nothing of it is left to keep. */
-	| { ok: false; code: import('./errors').ErrorCode; current?: FileMeta; joined?: true };
+	/** `joined`, with `path-taken`: a PDF's second annotations note, which is in `current` now with all it held: nothing of it is left to keep. `had`: that note held one
+	 * of the op's `unanswered` already, this one. Nothing was done with what the op brought: it's an edit of that text, for its device to make. */
+	| { ok: false; code: import('./errors').ErrorCode; current?: FileMeta; joined?: true; had?: string };
 
 /**
  * `POST files/over`: `edit`, it's a change like any other; `replace`, the caller's file there goes, and what is there now goes up as a new

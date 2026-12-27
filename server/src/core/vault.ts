@@ -2098,7 +2098,7 @@ export class VaultCore {
 			ops,
 			{
 				create: (fileId, updates, path) => {
-					this.pdfNotes.made(fileId, path);
+					this.pdfNotes.made(fileId, path, p.device, updates);
 					return this.segments.create(fileId, updates, path);
 				},
 				annotations: (reader, op, updates, isUnsure) =>

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { toBase64, type CommitResult } from '@oxidian/protocol';
 import { freshDocument } from '@oxidian/notes';
 import { idsIn } from '@oxidian/notes/pdf-notes';
+import { textHash } from '../src/core/text-hash';
 import { offline, online, World, type TestDevice } from './harness';
 
 /**
@@ -41,8 +42,8 @@ const notesOf = (d: TestDevice) =>
 	Object.fromEntries([...d.fs.files.keys()].filter((path) => path.includes('.annotations')).map((path) => [path, [...idsIn(d.fs.text(path)!)].sort()]));
 
 /** What a device answers to a new note it sends, without an engine in between. */
-async function sent(d: TestDevice, path: string, text: string): Promise<CommitResult> {
-	const [result] = await d.engine.api.commit([{ op: 'note', path, update: toBase64(freshDocument(text)), mtime: 1 }]);
+async function sent(d: TestDevice, path: string, text: string, ...unanswered: string[]): Promise<CommitResult> {
+	const [result] = await d.engine.api.commit([{ op: 'note', path, update: toBase64(freshDocument(text)), mtime: 1, ...(unanswered.length ? { unanswered: unanswered.map(textHash) } : {}) }]);
 	return result;
 }
 
@@ -107,6 +108,16 @@ describe('the answer to a second note', () => {
 		expect(arthur.fs.text(note)).toBe(text);
 	});
 
+	test('its marks and its own words both arrive, wherever they stand in the first one', async () => {
+		await withNote('a1');
+		expect(await sent(basia, note, `${noteWith(stroke('b1'))}\nMy words.\n`)).toMatchObject({ joined: true });
+		await world.settle();
+		for (const d of [arthur, basia, carl]) {
+			expect(notesOf(d)).toEqual({ [note]: ['a1', 'b1'] });
+			expect(d.fs.text(note)).toContain('\nMy words.\n');
+		}
+	});
+
 	test('keeps its text in the first oneâ€™s history', async () => {
 		await withNote('a1');
 		await sent(basia, note, noteWith(stroke('b1')));
@@ -132,12 +143,39 @@ describe('the answer to a second note', () => {
 		await withNote('a1', 'a2');
 		arthur.fs.put(note, noteWith(stroke('a2'), stroke('a1', { x: 9 })));
 		await world.settle();
-		await sent(basia, note, noteWith(stroke('a1'), stroke('a2')));
+		const text = arthur.fs.text(note);
+		// (Which version of a1 is newer can't be told.)
+		expect('joined' in (await sent(basia, note, noteWith(stroke('a1'), stroke('a2'))))).toBe(false);
 		await world.settle();
+		expect(arthur.fs.text(note)).toBe(text);
 		// (Nothing is written down of one that is there still: it would be a row for every mark ever moved.)
 		expect(world.server.core(world.vault)['sql'].all("SELECT id FROM pdf_deleted WHERE id != ''")).toEqual([]);
-		// (The first one's stands in it, and the other version after it, not shown.)
-		expect(arthur.fs.text(note)).toBe(noteWith(stroke('a2'), stroke('a1', { x: 9 }), stroke('a1')));
+	});
+
+	test('says which of the texts sent before with no answer it had, and nothing more is done', async () => {
+		await withNote('a1');
+		const first = noteWith(stroke('b1'), stroke('b2'));
+		await sent(basia, note, first);
+		await world.settle();
+		const text = arthur.fs.text(note);
+		const now = noteWith(stroke('b1', { x: 9 }), stroke('b3'));
+		expect(await sent(basia, note, now, noteWith(stroke('b0')), first)).toMatchObject({ code: 'path-taken', joined: true, had: textHash(first) });
+		await world.settle();
+		expect(arthur.fs.text(note)).toBe(text);
+	});
+
+	test('of one it made, too; and not of a text that another device sent, or that never came', async () => {
+		const first = noteWith(stroke('a1'), stroke('a2'));
+		await sent(arthur, note, first);
+		await world.settle();
+		const now = noteWith(stroke('a1'), stroke('a3'));
+		expect(await sent(arthur, note, now, first)).toMatchObject({ joined: true, had: textHash(first) });
+		for (const result of [await sent(basia, note, now, first), await sent(arthur, note, now, noteWith(stroke('a0')))]) {
+			expect(result).toMatchObject({ joined: true });
+			expect('had' in result).toBe(false);
+		}
+		await world.settle();
+		expect(notesOf(arthur)).toEqual({ [note]: ['a1', 'a2', 'a3'] });
 	});
 
 	test('one placed on another version of the PDF is refused, and nothing is touched', async () => {
@@ -190,6 +228,32 @@ describe('a PDF that moved or went', () => {
 		await online(carl);
 		await world.settle();
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['a1', 'b1'] });
+	});
+
+	test('without its first note, whose place is taken: the second one goes in once, and for good', async () => {
+		await withNote('a1');
+		await offline(carl);
+		await arthur.fs.rename(pdf, 'Read/Paper.pdf');
+		arthur.engine.fileRenamed(pdf, 'Read/Paper.pdf');
+		await world.settle();
+		const there = 'Read/Paper.pdf.annotations.md';
+		arthur.fs.put(there, noteWith(stroke('a2')));
+		await world.settle();
+
+		expect(await sent(basia, note, noteWith(stroke('b1')))).toMatchObject({ ok: false, code: 'path-taken' });
+		// (What the server has in memory is what is stored.)
+		const core = world.server.core(world.vault);
+		const { fileId } = (await arthur.engine.api.snapshot()).files.find(({ path }) => path === there)!;
+		const stored = () => (core['segments'].forget(fileId), [...idsIn(core['segments'].text(fileId))].sort());
+		expect(core['segments'].text(fileId)).not.toContain('"b1"');
+		expect(stored()).toEqual(['a2']);
+
+		await sent(basia, `${pdf}.annotations (conflict Basia's laptop 2026-12-24 0900).md`, noteWith(stroke('b1')));
+		await world.settle();
+		expect(stored()).toEqual(['a2', 'b1']);
+		await online(carl);
+		await world.settle();
+		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ [note]: ['a1'], [there]: ['a2', 'b1'] });
 	});
 
 	test('one for a PDF that was deleted is kept', async () => {
@@ -313,6 +377,13 @@ describe('a conflict copy, made where the server joined by a device that doesnâ€
 		await sent(basia, copy, noteWith(stroke('b1')).replace('"pageMap":0', '"pageMap":1'));
 		await world.settle();
 		expect(notesOf(arthur)).toEqual({ [note]: ['a1'], [copy]: ['b1'] });
+	});
+
+	test('stays when it has a mark as it was drawn on since', async () => {
+		await withNote('a1');
+		await sent(basia, copy, noteWith(stroke('a1', { x: 50 }), stroke('b1')));
+		await world.settle();
+		expect(notesOf(arthur)).toEqual({ [note]: ['a1'], [copy]: ['a1', 'b1'] });
 	});
 
 	test('stays when the note it is of is gone', async () => {

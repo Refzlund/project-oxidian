@@ -21,8 +21,11 @@ import { textHash } from './text-hash';
 
 	→ KEY: joined only where that shows nobody more than the two apart would (`Sharing.mayStandIn`). Where it would, or it can't be told, both are
 	  kept, as two files of any other kind are.
+	→ KEY: nor where a mark of the second would be kept out of sight, as the first has another version of it: which one is newer can't be told.
 	→ KEY: the server remembers which marks and comments were deleted from each annotations note: a device that comes back with an older
 	  copy, or sends a first save again because the answer got lost, must not bring them back. Nothing but their ids is kept.
+	→ KEY: and, of each device, which text the note last got from it (`had`). A device whose answer got lost goes on from that text: what it
+	  has by then would be a second note, with other versions of its own marks and without those deleted since.
 	→ NOTE: a note from before the server remembered them has no row saying it was made since (`made`). Joining is then left out
 	  whenever a deleted mark could come back with it.
 	→ NOTE: only what a person's device sends. An access is told that the path is taken, as of any note: it reads that one and writes in it.
@@ -66,11 +69,16 @@ export class PdfNotes {
 		const first = this.firstOf(reader, place);
 		if (first) {
 			if (!mayStandIn([sent, there], first)) return { atOnce };
-			const joined = joinPdfNotes(live.textOf(first.file_id), text, this.deleted(first.file_id));
-			if (!joined) return { atOnce };
-			if (this.sharing.opensSoon(reader.person, first)) this.sharing.openNow(first);
-			live.join(first, joined, text);
-			return { joined: first, atOnce };
+			const had = op.path === place.path ? this.had(first.file_id, device, op.unanswered) : undefined;
+			const joined = had ? null : joinPdfNotes(live.textOf(first.file_id), text, this.deleted(first.file_id));
+			if (!had && (!joined || joined.hides)) return { atOnce };
+			const join = () => {
+				if (this.sharing.opensSoon(reader.person, first)) this.sharing.openNow(first);
+				if (!joined) return;
+				live.join(first, joined, text);
+				this.sent(first.file_id, device, text);
+			};
+			return { joins: { first, join, had }, atOnce };
 		}
 		// The PDF moved while its first note was on its way: that goes beside it.
 		const follows = place.path !== op.path && !parseConflictName(op.path) && !this.files.seenAt(reader, place.path) && mayStandIn([sent], there);
@@ -109,9 +117,23 @@ export class PdfNotes {
 	}
 
 	/** An annotations note was made: from now on every deletion in it is known. Any other note is passed over. */
-	made(fileId: string, path: string): void {
+	made(fileId: string, path: string, device: string | null, updates: readonly Uint8Array[]): void {
+		if (pdfOfNote(path) === null) return;
 		// (An empty id stands for "since it was made".)
-		if (pdfOfNote(path) !== null) this.remember(fileId, ['']);
+		this.remember(fileId, ['']);
+		this.sent(fileId, device, textIn(updates));
+	}
+
+	/** A note holds what a device sent of it. Its answer may not get there: see `had`. */
+	private sent(fileId: string, device: string | null, text: string): void {
+		if (device) this.sql.run('INSERT OR REPLACE INTO pdf_sent (file_id, device, hash) VALUES (?, ?, ?)', fileId, device, textHash(text));
+	}
+
+	/** Which of the texts a device sent before with no answer the note got from it: the device knows best what it changed since. */
+	private had(fileId: string, device: string | null, unanswered: readonly string[] = []): string | undefined {
+		if (!device || !unanswered.length) return undefined;
+		const [row] = this.sql.all<{ hash: string }>('SELECT hash FROM pdf_sent WHERE file_id = ? AND device = ?', fileId, device);
+		return row && unanswered.includes(row.hash) ? row.hash : undefined;
 	}
 
 	/**

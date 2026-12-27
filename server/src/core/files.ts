@@ -61,8 +61,13 @@ export interface NoteSink {
 
 /** What becomes of a new annotations note. */
 export interface Annotations {
-	/** The PDF's first one, which holds all of it now. */
-	joined?: FileRow;
+	/** The PDF's first one, and what puts all of this one into it. Live, so it can't be undone: the last thing its commit does. */
+	joins?: {
+		first: FileRow;
+		join: () => void;
+		/** It got one from this device before, this text (`CommitOp.unanswered`): then nothing is put into it, and the device goes on from that. */
+		had?: string;
+	};
 	/** Where it goes instead, beside the PDF that moved. */
 	path?: string;
 	/** Its PDF is with the others, so it goes to them with no hold. */
@@ -836,13 +841,18 @@ export class Files {
 		if (this.classify(reader, op.path) !== 'note') throw new SyncError('bad-request');
 		const updates = op.segments?.length ? op.segments.map(fromBase64) : [fromBase64(op.update)];
 		const pdfs = notes.annotations(reader, op, updates, () => this.isUnsure(reader.person, !!op.mayBe, op.copyOf));
-		const first = pdfs?.joined;
-		if (first && first.path_key === pathKey(op.path, first.scope, first.owner))
-			return { ok: false, code: 'path-taken', current: this.meta(reader, getFile(this.sql, first.file_id)!, 'edit'), joined: true };
+		const joins = pdfs?.joins;
+		if (joins && joins.first.path_key === pathKey(op.path, joins.first.scope, joins.first.owner)) {
+			joins.join();
+			return { ok: false, code: 'path-taken', current: this.meta(reader, getFile(this.sql, joins.first.file_id)!, 'edit'), joined: true, ...(joins.had ? { had: joins.had } : {}) };
+		}
 		const made = this.makeNote(reader, pdfs?.path ? { ...op, path: pdfs.path } : op, updates, notes, !!pdfs?.atOnce);
+		if (!joins) return made;
 		// → KEY: joined, but not at the path its device has it at: made there and deleted at once. That is what every device understands: it
 		//   takes its file away, or sends it again if more was drawn in it meanwhile.
-		return first ? this.remove(reader, { op: 'delete', fileId: made.fileId, base: made.version }) : made;
+		const gone = this.remove(reader, { op: 'delete', fileId: made.fileId, base: made.version });
+		joins.join();
+		return gone;
 	}
 
 	/** `atOnce`: `Annotations.atOnce`. */
