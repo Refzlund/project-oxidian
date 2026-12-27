@@ -1,9 +1,9 @@
 /*
 	──────────────────────────────
-	   Criteria and wildcards
+	           Criteria
 	──────────────────────────────
-	The tests behind SUMIF, COUNTIFS and friends (`">5"`, `"<>"`, `"a*"`, `5`, `TRUE`), and the
-	`*` / `?` / `~` wildcards they share with MATCH, VLOOKUP, XLOOKUP and SEARCH.
+	The tests behind SUMIF, COUNTIFS and friends (`">5"`, `"<>"`, `"a*"`, `5`, `TRUE`). Their wildcards
+	are `wildcards.ts`.
 
 	→ NOTE: text matching ignores case, as in Sheets. A criterion's value is read like typed input,
 	  so `">2026-01-01"` and `">"&DATE(2026,1,1)` both compare dates.
@@ -14,26 +14,7 @@ import { isRich } from '../../math/value'
 import { isCellError } from '../model'
 import { parseLiteral } from './literal'
 import { compareText, rangeNumber, type Scalar } from './values'
-
-/** A wildcard pattern (`*` any text, `?` one character, `~` escapes them) as a whole-text, case-insensitive regex. */
-export function wildcardRegex(pattern: string): RegExp {
-	let source = ''
-	for (let i = 0; i < pattern.length; i++) {
-		const char = pattern[i]
-		if (char === '~' && i + 1 < pattern.length && '*?~'.includes(pattern[i + 1])) {
-			source += escapeRegex(pattern[++i])
-		} else if (char === '*') source += '[\\s\\S]*'
-		else if (char === '?') source += '[\\s\\S]'
-		else source += escapeRegex(char)
-	}
-	return new RegExp(`^${source}$`, 'i')
-}
-
-/** Whether a pattern uses wildcards (`*` or `?`, or `~` escaping one of them). */
-export const hasWildcards = (pattern: string) => /[*?~]/.test(pattern)
-
-/** A literal string escaped for use inside a regex. */
-const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+import { hasWildcards, wildcardTest } from './wildcards'
 
 /** One comparison a criterion makes. */
 type Comparison = '=' | '<>' | '<' | '>' | '<=' | '>='
@@ -82,9 +63,7 @@ export function criterionTest(criterion: Scalar): (value: Scalar) => boolean {
 	}
 
 	if (op === '=' || op === '<>') {
-		const matches = hasWildcards(rest)
-			? ((regex) => (text: string) => regex.test(text))(wildcardRegex(rest))
-			: (text: string) => compareText(text, rest) === 0
+		const matches = hasWildcards(rest) ? wildcardTest(rest) : (text: string) => compareText(text, rest) === 0
 		const equal = (value: Scalar) => typeof value === 'string' && matches(value)
 		return op === '=' ? equal : (value) => !equal(value)
 	}

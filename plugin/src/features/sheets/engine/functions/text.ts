@@ -9,10 +9,10 @@
 import { richToNumber } from '../../../math/coerce'
 import { isRich } from '../../../math/value'
 import { isCellError, type CellError } from '../../model'
-import { hasWildcards, wildcardRegex } from '../criteria'
 import { formatWithCode } from '../../number-format'
 import { parseLiteral } from '../literal'
 import { err, isMatrix, isRange, textToNumber, toBoolean, toMatrix, toNumber, toText, type Scalar, type Value } from '../values'
+import { hasWildcards, wildcardSearch } from '../wildcards'
 import { roundTo } from './math'
 import { booleanArg, collectValues, failed, lifted, numeric, textArg } from './arguments'
 import { define, type FunctionDefinition } from './definition'
@@ -64,10 +64,7 @@ function joinTexts(values: Scalar[], separator: string): string | CellError {
 /** SEARCH's match: case-insensitive, with wildcards. Returns the 0-based index or -1. */
 function searchIndex(needle: string, haystack: string, from: number): number {
 	if (!hasWildcards(needle)) return haystack.toLowerCase().indexOf(needle.toLowerCase(), from)
-	const anchored = wildcardRegex(needle)
-	const regex = new RegExp(anchored.source.slice(1, -1), 'i')
-	const match = regex.exec(haystack.slice(from))
-	return match ? from + match.index : -1
+	return wildcardSearch(needle, haystack, from)
 }
 
 /** FIND / SEARCH: the 1-based position of `needle` in `haystack` from `start`. */

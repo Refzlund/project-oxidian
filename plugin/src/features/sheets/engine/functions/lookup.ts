@@ -11,7 +11,6 @@
 
 import { totalRank } from '../../../math/compare'
 import { isCellError } from '../../model'
-import { hasWildcards, wildcardRegex } from '../criteria'
 import {
 	compareValues,
 	err,
@@ -29,6 +28,7 @@ import {
 	type Scalar,
 	type Value
 } from '../values'
+import { hasWildcards, wildcardTest } from '../wildcards'
 import { booleanArg, failed, numberArg } from './arguments'
 import { define, defineLazy, type FunctionDefinition, type Thunk } from './definition'
 
@@ -51,8 +51,8 @@ const notFound = (key: Scalar, name: string) => err('#N/A', `Did not find value 
 export function exactIndex(list: Scalar[], key: Scalar, wildcards: boolean, reverse = false): number {
 	let test: (value: Scalar) => boolean
 	if (typeof key === 'string' && wildcards && hasWildcards(key)) {
-		const regex = wildcardRegex(key)
-		test = (value) => typeof value === 'string' && regex.test(value)
+		const fits = wildcardTest(key)
+		test = (value) => typeof value === 'string' && fits(value)
 	} else test = (value) => sameKind(value, key) && compareValues(value, key) === 0
 	if (reverse) {
 		for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return i
