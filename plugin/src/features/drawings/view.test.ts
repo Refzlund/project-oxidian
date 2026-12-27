@@ -722,6 +722,34 @@ describe('two people in one drawing, live', () => {
 		expect(elementsIn(b.vault.disk('Sketch')).map((e) => e.id)).toEqual(['r1'])
 	})
 
+	test('it says that the file changed until it has read it, also where reading it fails', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const { a } = await pair(noteText([rect]))
+		const { view, vault } = a
+		const files = (view as unknown as { app: { vault: { read: (file: TFile) => Promise<string> } } }).app.vault
+		const read = files.read.bind(files)
+		expect(view.liveUnread()).toBe(false)
+		let release = () => {}
+		files.read = async (file) => (await new Promise<void>((done) => (release = done)), read(file))
+		vault.outside('Sketch', noteText([{ ...rect, x: 40 }]))
+		expect(view.liveUnread()).toBe(true)
+		await Bun.sleep(5)
+		expect(view.liveUnread()).toBe(true)
+		release()
+		await Bun.sleep(5)
+		expect([view.liveUnread(), shapes(a).r1.x]).toEqual([false, 40])
+
+		files.read = async () => Promise.reject(new Error('put in by a test'))
+		vault.outside('Sketch', noteText([{ ...rect, x: 50 }]))
+		await Bun.sleep(5)
+		expect(view.liveUnread()).toBe(true)
+		files.read = read
+		vault.outside('Sketch', noteText([{ ...rect, x: 60 }]))
+		await Bun.sleep(5)
+		expect([view.liveUnread(), shapes(a).r1.x]).toEqual([false, 60])
+		said.mockRestore()
+	})
+
 	test('two people moving different shapes at the same moment keep both moves', async () => {
 		const two: DrawingElement = { id: 'r2', type: 'rectangle', x: 200, y: 0, w: 10, h: 10 }
 		const { a, b } = await pair(noteText([rect, two]), 20)

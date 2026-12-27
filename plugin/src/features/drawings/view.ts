@@ -73,6 +73,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	})
 	/** The file changed elsewhere and that isn't taken in yet (it failed): no save writes over it (`#fileChanged`). */
 	#unread = false
+	/** How many changes of the file it was told of are still to be looked at (`onModify`). */
+	#toRead = 0
 	/** The view is closing (`onClose`): already gone from its pane, so a failed last save can't keep the note here. */
 	#leaving = false
 	/** It closed and its last save failed: the next is the only other try (`#writeLate`). */
@@ -471,6 +473,10 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#pending = this.data !== text
 	}
 
+	liveUnread(): boolean {
+		return this.#toRead > 0 || this.#unread
+	}
+
 	liveFailing(failing: boolean): void {
 		this.#recovering = failing
 		// (Someone who may only read has nothing to save.)
@@ -500,10 +506,13 @@ export class DrawingView extends TextFileView implements LiveHost {
 		if (!this.file || file.path !== this.file.path) return
 		// Also our own save's write, and a change landing while we save: looked at once the save is done (our
 		// own then matches `#onDisk`). Skipping them during a save lost the other device's change until the next.
-		this.#serial(() => this.#fileChanged(file)).catch((error: unknown) => {
-			this.#notSaved.tell('file', true)
-			console.error(`[Oxidian] Drawing: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
-		})
+		this.#toRead++
+		this.#serial(() => this.#fileChanged(file))
+			.catch((error: unknown) => {
+				this.#notSaved.tell('file', true)
+				console.error(`[Oxidian] Drawing: could not take in ${file.path} after it changed. ${kindAndPlace(error)}`)
+			})
+			.finally(() => this.#toRead--)
 	}
 
 	/**
