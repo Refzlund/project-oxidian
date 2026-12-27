@@ -1,4 +1,4 @@
-import { Notice, Platform, TFile, TFolder, type FileSystemAdapter, type TAbstractFile } from 'obsidian'
+import { Notice, Platform, TFile, TFolder, type App, type FileSystemAdapter, type TAbstractFile } from 'obsidian'
 import {
 	claimInvite,
 	FolderReplaced,
@@ -101,6 +101,10 @@ export class SyncController {
 	agents: AgentsFeature | null = null
 	/** Files on demand: downloading placeholders when used, clearing unused ones, the explorer's marks. */
 	onDemand: OnDemand | null = null
+	/** Obsidian, for the settings' questions. */
+	get app(): App {
+		return this.plugin.app
+	}
 	/** What removing setup's copy of localStorage goes through, or null off the desktop (see setup-backup.ts). Tests replace it. */
 	setupBackupPorts: () => SetupBackupPorts | null = () => (Platform.isDesktopApp ? desktopPorts() : null)
 	state: SyncState = 'off'

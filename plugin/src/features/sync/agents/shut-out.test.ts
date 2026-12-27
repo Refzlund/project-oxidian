@@ -9,7 +9,7 @@ const agent = (id: string, more: Partial<Agent> = {}) => ({ agentId: id, name: `
 async function run(more: { agents?: Agent[]; list?: () => never; revoke?: () => never; yes?: boolean; cantEnd?: string }) {
 	const did: string[] = []
 	const said: string[] = []
-	const asked: string[] = []
+	const asked: string[][] = []
 	const error = await shutOut(PHONE, {
 		revoke: async (id) => (more.revoke?.(), did.push(`revoke ${id}`)),
 		agents: {
@@ -20,7 +20,7 @@ async function run(more: { agents?: Agent[]; list?: () => never; revoke?: () => 
 				return { ok: true }
 			}
 		},
-		confirm: (text) => (asked.push(text), more.yes ?? true),
+		confirm: async (...question) => (asked.push(question), more.yes ?? true),
 		notice: (text, stay) => void said.push((stay ? '! ' : '') + text),
 		now: () => 50
 	}).then(
@@ -37,7 +37,7 @@ describe('shutting a device out', () => {
 	test("only the agents added on it that still work are offered, and ended once the person says so", async () => {
 		const agents = [agent('a'), agent('b', { madeOn: 'd2' }), agent('c', { ended: 1 }), agent('d', { expires: 50 }), agent('e', { madeOn: undefined })]
 		const yes = await run({ agents })
-		expect(yes.asked[0]).toContain('AI access was given on "Old phone": "Agent a".')
+		expect(yes.asked).toEqual([['End it too?', 'AI access was given on "Old phone": "Agent a". Whoever has that device may have its key, which still works.', 'End it']])
 		expect(yes.did).toEqual(['revoke d1', 'end a'])
 		expect(yes.said).toEqual(['"Old phone" is shut out.', 'Ended "Agent a".'])
 		expect((await run({ agents, yes: false })).did).toEqual(['revoke d1'])

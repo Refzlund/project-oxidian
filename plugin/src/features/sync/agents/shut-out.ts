@@ -16,7 +16,8 @@ import { cut, isOldServer, listed } from './wording'
 export interface ShutOutPorts {
 	revoke(deviceId: string): Promise<unknown>
 	agents: Pick<AgentApi, 'list' | 'end'>
-	confirm(text: string): boolean
+	/** Asks; `action` is what the button that goes ahead says. */
+	confirm(title: string, text: string, action: string): Promise<boolean>
 	/** `stay`: until it's closed, for something left to do. */
 	notice(text: string, stay?: boolean): void
 	now(): number
@@ -44,7 +45,7 @@ export async function shutOut(device: { deviceId: string; name: string }, ports:
 
 	const names = quoted(made.map((a) => a.name))
 	const [keys, them] = made.length === 1 ? ['its key, which still works', 'it'] : ['their keys, which still work', 'them']
-	if (!ports.confirm(`AI access was given on "${device.name}": ${names}. Whoever has that device may have ${keys}.\n\nEnd ${them} too?`)) return
+	if (!(await ports.confirm(`End ${them} too?`, `AI access was given on "${device.name}": ${names}. Whoever has that device may have ${keys}.`, `End ${them}`))) return
 
 	const ended: string[] = []
 	const left: string[] = []

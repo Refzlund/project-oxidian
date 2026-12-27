@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { Notice } from 'obsidian'
-	import { untrack } from 'svelte'
+	import { onDestroy, untrack } from 'svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import TextInput from '../../ui/TextInput.svelte'
 	import type { SettingsStore } from '../../settings/settings-store.svelte'
 	import { personColor } from '../../shared/person-color'
+	import { confirmChoice } from '../../shared/confirm-choice'
+	import { askSync } from './ask'
 	import type { SyncController } from './index'
 	import { parseSetupLink } from './invite'
 	import { joinFormNames } from './join-file'
@@ -85,9 +87,16 @@
 		if (device) void sync.engine?.api.recovery().then((r) => (recoveryMade = r.created)).catch(() => {})
 	})
 
+	let isClosed = false
+	onDestroy(() => (isClosed = true))
+
 	async function makeRecovery() {
-		if (recoveryMade && !confirm('Make a new recovery link? The one you made before stops working.')) return
 		await run(async () => {
+			if (recoveryMade) {
+				if (!(await askSync(sync, { title: 'Make a new recovery link?', message: 'The one you made before stops working.', confirm: 'Make a new one' }))) return
+				// (The new one is shown only here, and by then the old one is gone.)
+				if (isClosed) throw new Error('the settings were closed before you answered, so your recovery link is still the one from before.')
+			}
 			const made = await sync.recoveryLink()
 			recoveryLink = made.link
 			recoveryMade = made.created
@@ -97,8 +106,8 @@
 	}
 
 	async function cancelRecovery() {
-		if (!confirm('Cancel your recovery link? It stops working at once.')) return
 		await run(async () => {
+			if (!(await askSync(sync, { title: 'Cancel your recovery link?', message: 'It stops working at once.', confirm: 'Cancel the link', keep: 'Keep it' }))) return
 			await sync.engine!.api.cancelRecovery()
 			recoveryMade = null
 			recoveryLink = ''
@@ -127,15 +136,18 @@
 
 	async function removeYaosHere() {
 		const left = yaosConflicts.length ? `${yaosConflicts.length} YAOS conflict files are still in the vault. ` : ''
-		if (!confirm(`${left}Turn YAOS off and remove it from this device? Make sure it has finished syncing and the vault is backed up.`)) return
 		await run(async () => {
+			// (Not `askSync`: Oxidian's sync isn't set up yet, as a rule.)
+			if (!(await confirmChoice(sync.app, { title: 'Turn YAOS off and remove it from this device?', message: `${left}Make sure it has finished syncing and the vault is backed up.`, confirm: 'Remove YAOS' }))) return
 			const done = await sync.removeYaos()
 			new Notice(`YAOS removed from this device${done.databases.length ? ` (and ${done.databases.length} local database${done.databases.length === 1 ? '' : 's'})` : ''}. You can now set up or join Oxidian sync.`, 0)
 			await refreshYaos()
 		})
 	}
 
+	/** Runs one thing at a time: a second press while the first one's question stands does nothing. */
 	async function run(action: () => Promise<void>) {
+		if (busy) return
 		busy = true
 		try {
 			await action()

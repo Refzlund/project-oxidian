@@ -8,7 +8,9 @@
 	import { Notice } from 'obsidian'
 	import { onMount } from 'svelte'
 	import SettingItem from '../../ui/SettingItem.svelte'
+	import { confirmChoice } from '../../shared/confirm-choice'
 	import { shutOut } from './agents/shut-out'
+	import { askSync } from './ask'
 	import type { SyncController } from './index'
 	import { linkLifetime } from './invite'
 	import JoinLink from './JoinLink.svelte'
@@ -28,6 +30,8 @@
 
 	/** Runs an action, showing its error as a notice rather than losing it. */
 	async function run(action: () => Promise<void>) {
+		// (A second press while the question of the first stands.)
+		if (busy) return
 		busy = true
 		try {
 			await action()
@@ -48,11 +52,11 @@
 			if (kind === 'person') {
 				// Before the link exists, what the newcomer would get.
 				const preview = describeInvitePreview(await sync.engine!.api.invitePreview())
-				if (!confirm(`${preview}\n\nCreate the join link?`)) return
+				if (!(await askSync(sync, { title: 'Create the join link?', message: preview, confirm: 'Create it', isLate: true }))) return
 			}
 			const link = await sync.invite(kind, person?.personId)
 			shown = { at: person?.personId ?? 'new', link }
-			// RECOVER: the clipboard can refuse (the window lost focus to the confirm); the link is on screen with Copy.
+			// RECOVER: the clipboard can refuse (the window has lost the focus); the link is on screen with Copy.
 			const copied = await navigator.clipboard.writeText(link).then(
 				() => true,
 				() => false
@@ -64,8 +68,8 @@
 	}
 
 	async function cancel(link: LinkRow) {
-		if (!confirm('Cancel this join link? It stops working at once.')) return
 		await run(async () => {
+			if (!(await askSync(sync, { title: 'Cancel this join link?', message: 'It stops working at once.', confirm: 'Cancel the link', keep: 'Keep it' }))) return
 			await sync.cancelInvite(link.id)
 			if (link.code && shown?.link === sync.openLink(link.code)) shown = null
 			list = await sync.people()
@@ -73,13 +77,14 @@
 	}
 
 	async function revoke(d: DeviceRow) {
-		if (!confirm(`Shut out "${d.name}"? It stops syncing at once and can't sign in again. Files already on it stay there.`)) return
 		await run(async () => {
+			if (!(await askSync(sync, { title: `Shut out "${d.name}"?`, message: "It stops syncing at once and can't sign in again. Files already on it stay there.", confirm: 'Shut out' }))) return
 			const { api } = sync.engine!
 			await shutOut(d, {
 				revoke: (id) => api.revokeDevice(id),
 				agents: new AgentApi(api),
-				confirm: (text) => confirm(text),
+				// (Whatever sync does meanwhile, a yes ends the accesses it names, on the server that was asked for them.)
+				confirm: (title, message, confirm) => confirmChoice(sync.app, { title, message, confirm, isLate: true }),
 				notice: (text, stay) => void new Notice(text, stay ? 0 : undefined),
 				now: () => Date.now()
 			})
@@ -88,8 +93,8 @@
 	}
 
 	async function remove(person: PersonRow) {
-		if (!confirm(`Remove ${person.name}? Their devices stop syncing at once, and their shared files become yours.`)) return
 		await run(async () => {
+			if (!(await askSync(sync, { title: `Remove ${person.name}?`, message: 'Their devices stop syncing at once, and their shared files become yours.', confirm: 'Remove' }))) return
 			await sync.engine!.api.removePerson(person.personId)
 			list = await sync.people()
 		})

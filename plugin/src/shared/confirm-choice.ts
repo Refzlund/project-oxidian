@@ -8,6 +8,8 @@ export interface ConfirmChoice {
 	message: string
 	/** The button that goes ahead. */
 	confirm: string
+	/** The button that changes nothing; "Cancel" when missing. For a question about cancelling something, where that could be either. */
+	keep?: string
 	/** It comes some time after what was pressed: the focus goes to Cancel, as the next Enter may be meant for whatever the person does by now. */
 	isLate?: boolean
 }
@@ -24,7 +26,7 @@ export function confirmChoice(app: App, choice: ConfirmChoice): Promise<boolean>
 		modal.setTitle(choice.title)
 		modal.contentEl.createEl('p', { text: choice.message })
 		const buttons = modal.contentEl.createDiv({ cls: 'modal-button-container' })
-		const cancel = buttons.createEl('button', { text: 'Cancel' })
+		const cancel = buttons.createEl('button', { text: choice.keep ?? 'Cancel' })
 		const ok = buttons.createEl('button', { text: choice.confirm, cls: 'mod-warning' })
 		cancel.addEventListener('click', () => modal.close())
 		ok.addEventListener('click', () => {

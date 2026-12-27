@@ -12,7 +12,7 @@
  */
 export function lend(to: object, what: Record<string, unknown>): () => void {
 	const before = Object.keys(what).map((name) => [name, Object.getOwnPropertyDescriptor(to, name)] as const)
-	Object.assign(to, what)
+	for (const [name, value] of Object.entries(what)) Object.defineProperty(to, name, { value, writable: true, enumerable: true, configurable: true })
 	return () => {
 		for (const [name, was] of before) {
 			if (was) Object.defineProperty(to, name, was)

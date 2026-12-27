@@ -9,6 +9,7 @@
 	import { qrSvg as makeQrSvg } from './qr'
 	import type { Device } from '@oxidian/protocol'
 	import SettingItem from '../../ui/SettingItem.svelte'
+	import { askSync } from './ask'
 	import type { SyncController } from './index'
 
 	interface Props {
@@ -24,6 +25,8 @@
 
 	/** Runs an action, showing its error as a notice rather than losing it. */
 	async function run(action: () => Promise<void>) {
+		// (A second press while the question of the first stands.)
+		if (busy) return
 		busy = true
 		try {
 			await action()
@@ -50,8 +53,8 @@
 	}
 
 	async function remove(phone: Device) {
-		if (!confirm(`Remove "${phone.name}"? The app stops getting notes at once; its widgets go empty.`)) return
 		await run(async () => {
+			if (!(await askSync(sync, { title: `Remove "${phone.name}"?`, message: 'The app stops getting notes at once; its widgets go empty.', confirm: 'Remove' }))) return
 			await sync.engine!.api.revokeDevice(phone.deviceId)
 			phones = phones.filter((p) => p.deviceId !== phone.deviceId)
 		})
