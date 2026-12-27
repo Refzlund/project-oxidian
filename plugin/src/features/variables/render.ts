@@ -65,6 +65,17 @@ export function answerNotice(answer: Answer): string | null {
 /** What a calculation that asked for its answer and failed shows in its place: its reason is on hover (`answerNotice`). */
 export const failureMark = '?'
 
+/**
+ * @description What a drawing's text shows after a calculation, as plain text (`plainDrawingText`): its answer, "working…" or
+ * "gave up" while there is none, or its notice (`answerNotice`), each spaced as shown. Empty for a formula that
+ * failed and for an answer already written.
+ */
+export function shownAnswerText(answer: Answer): string {
+	const job = pendingJob(answer.result)
+	if (job && !answer.query.written) return `${answerSpacing(answer)}${pendingText(job)}`
+	return answerText(answer) ?? answerNotice(answer) ?? ''
+}
+
 /** The muted span showing an answer's notice (`answerNotice`), its reason on hover. */
 export function noticeSpan(answer: Answer, text: string): HTMLElement {
 	const reason = 'error' in answer.result ? answer.result.error : ''
@@ -134,6 +145,9 @@ export function pendingAnswerElement(answer: Answer, spacing = answerSpacing(ans
 	return job && 'error' in answer.result ? renderPendingAnswer(job, spacing, answer.result.error) : null
 }
 
+/** The words for an answer still being worked out, or one that gave up. */
+const pendingText = (job: JobRef) => (job.state === 'working' ? 'working…' : 'gave up')
+
 /**
  * @description What shows in place of an answer still being worked out: "working…", or "gave up" with a
  * "Try again" button. Side effects: the button runs the job again with double the time (`MathJobs.retry`).
@@ -143,7 +157,7 @@ export function pendingAnswerElement(answer: Answer, spacing = answerSpacing(ans
  */
 export function renderPendingAnswer(job: JobRef, spacing: string, reason: string): HTMLElement {
 	const working = job.state === 'working'
-	const el = createSpan({ cls: [answerClass, pendingAnswerClass], text: `${spacing}${working ? 'working…' : 'gave up '}` })
+	const el = createSpan({ cls: [answerClass, pendingAnswerClass], text: `${spacing}${pendingText(job)}${working ? '' : ' '}` })
 	el.setAttr('aria-label', reason)
 	if (!working) el.append(tryAgainButton(job))
 	return el
@@ -275,3 +289,20 @@ export function renderReference(
 	}
 	return createSpan({ cls: [referenceClass, `${referenceClass}--property`], text })
 }
+
+/**
+ * @description What `renderReference` shows for a `{{...}}`, as plain text for paper (`plainDrawingText`). An error is the
+ * `{{...}}` itself and a location its address, as on screen. What only a drawing can hold gets the nearest words: a range
+ * of cells one line a row, a picture or map its value, and a value still being worked out "working…" from its first moment.
+ * → NOTE: a `|` is what makes a value a picture or a map, so with one nothing is drawn (a picture would load again).
+ */
+export function referenceText(service: VariablesService, result: Result, raw: string, target: BraceTarget, sourcePath: string): string {
+	const job = pendingJob(result)
+	if (job) return pendingText(job)
+	if ('value' in result && isRangeValue(result.value)) return result.value.map((row) => onOneLine(formatValue(row))).join('\n')
+	const shown = target.options && 'value' in result ? null : renderReference(service, result, raw, target, sourcePath).textContent
+	return onOneLine(shown || ('value' in result ? formatValue(result.value) : ''))
+}
+
+/** Text with its line breaks and runs of spaces as one space each, as a page shows them. */
+const onOneLine = (text: string) => text.replace(/[ \t\r\n\f]+/g, ' ')

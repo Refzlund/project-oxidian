@@ -1,4 +1,5 @@
 import type { App, TFile } from 'obsidian'
+import type { BoxElement } from '@oxidian/drawing/model'
 import type { Companion } from '../core/types'
 import type { PageTexts } from '../render/page-text'
 import type { ExportComment } from '../write/annotations'
@@ -39,6 +40,11 @@ export interface SaveContext {
 	password?: string
 	/** The comment threads on the PDF's pages, from the shared comments system, for the copy. */
 	comments?: () => ExportComment[]
+	/**
+	 * The text boxes and shape labels as the pane shows them at the call, their `{{variables}}` and answers worked out:
+	 * ask as `store.companion` is read, so both are of one moment. Without it they are copied as typed.
+	 */
+	shownTexts?(): ((element: BoxElement) => string) | undefined
 	/**
 	 * The box colour (`#rrggbb`) and label new redaction marks get (Settings → PDFs → Redaction), which *Redact
 	 * every match* starts from; black and unlabelled when not given.

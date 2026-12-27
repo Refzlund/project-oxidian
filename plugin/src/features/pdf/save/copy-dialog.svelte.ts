@@ -134,9 +134,10 @@ export class CopyDialogModel {
 			await store.flush()
 			const options = copyOptions(this.kind, this.choices, this.protection.encrypted, this.ctx.comments?.())
 			const redacting = (options.include.redactions && this.marks > 0) || (options.include.covers && options.covers === 'redact' && this.covers > 0)
+			const { buildCopy } = await import('../write/copy')
+			// (Last before the annotations are read: it takes the text boxes' values as they are now.)
 			const runtime = await copyRuntime(this.ctx, redacting)
 			try {
-				const { buildCopy } = await import('../write/copy')
 				const result = await buildCopy(bytes, store.companion, options, runtime.deps)
 				const summary = result.redactionReport ? checkSummary(result.redactionReport.check) : { passed: [], failed: [] }
 				const notes = [...runtime.notes, ...result.notes, ...(result.redactionReport?.finishProblems ?? [])]

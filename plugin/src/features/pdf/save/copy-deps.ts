@@ -140,6 +140,7 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 			fillColour: (stored) => lightFill(stored, palette),
 			strokeOutline,
 			strokeShades,
+			plainText: ctx.shownTexts?.(),
 			imageBytes: (src) => pictureBytes(ctx.app, src, ctx.pdfFile.path),
 			font,
 			textPicture,

@@ -3,7 +3,7 @@ import type { App, MarkdownPostProcessorContext, TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { SheetRangeReference } from '../sheets/address'
 import { variablesReadingView } from './reading-view'
-import { answerText, answerValueText, renderRangeTable, renderReference, writtenAnswer } from './render'
+import { answerText, answerValueText, referenceText, renderRangeTable, renderReference, shownAnswerText, writtenAnswer } from './render'
 import { VariablesService } from './service'
 import { doc } from '../../testing/obsidian-dom'
 
@@ -35,6 +35,48 @@ describe('a range as a table', () => {
 	test('one cell shows its value', () => {
 		const target = { kind: 'property' as const, note: 'Budget', name: 'A6' }
 		expect(renderReference(noRenderers, { value: 6 }, 'Budget:A6', target, 'Here.md').textContent).toBe('6')
+	})
+})
+
+describe('a value as plain text, for paper', () => {
+	const target = { kind: 'property' as const, note: 'Budget', name: 'A1:B2' }
+	const text = (result: Parameters<typeof referenceText>[1], options?: string, service = noRenderers) =>
+		referenceText(service, result, 'Budget:A1:B2', options === undefined ? target : { ...target, options }, 'Here.md')
+
+	test('a range is a line a row, error cells by their code', () => {
+		expect(text({ value: [[1, 'a\nb'], [0.1 + 0.2, { error: '#DIV/0!', message: 'Divided by zero' }]] })).toBe('1, a b\n0.3, #DIV/0!')
+	})
+
+	test('an error is the `{{…}}` itself, and a value still being worked out says so', () => {
+		expect(text({ error: 'No such note' })).toBe('{{Budget:A1:B2}}')
+		expect(text({ error: 'Working on the answer…', job: { key: 'k', state: 'working', quiet: true } })).toBe('working…')
+		expect(text({ error: 'Gave up after 10 s.', job: { key: 'k', state: 'gave-up' } })).toBe('gave up')
+	})
+
+	test('what a renderer draws is its words; with options, or without words, the value as written, and nothing is drawn', () => {
+		const drawn: unknown[] = []
+		const service = {
+			renderers: [
+				(value: unknown) => {
+					drawn.push(value)
+					return Object.assign(doc.createElement('a'), { textContent: value === 'wordless' ? '' : 'Main Street 1' })
+				}
+			]
+		} as unknown as VariablesService
+		expect(text({ value: '55.6, 12.5' }, undefined, service)).toBe('Main Street 1')
+		expect(text({ value: 'wordless' }, undefined, service)).toBe('wordless')
+		expect(text({ value: '[[Logo.png]]' }, '200', service)).toBe('[[Logo.png]]')
+		expect(drawn).toEqual(['55.6, 12.5', 'wordless'])
+	})
+
+	test('an answer as shown after its `=`: worked out, asked and failed, pending, given up', () => {
+		const query = { expression: '$a + 1', start: 0, end: 8, answerAt: 8, needsSpace: true }
+		const working = { error: 'Working on the answer…', job: { key: 'k', state: 'working' as const } }
+		expect(shownAnswerText({ query, result: { value: 1.5 } })).toBe(' 1.5')
+		expect(shownAnswerText({ query, result: { error: '$a is not assigned above this line' } })).toBe(' ?')
+		expect(shownAnswerText({ query, result: working })).toBe(' working…')
+		expect(shownAnswerText({ query, result: { ...working, job: { ...working.job, state: 'gave-up' } } })).toBe(' gave up')
+		expect(shownAnswerText({ query: { ...query, formula: true }, result: { error: '#DIV/0!' } })).toBe('')
 	})
 })
 

@@ -1,10 +1,10 @@
 import { Component, MarkdownRenderer, type App } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { answerClass, answerHover, answerNotice, answerSpacing, answerText, formulaErrorClass, noticeSpan, pendingAnswerElement, renderReference } from '../variables/render'
+import { answerClass, answerHover, answerNotice, answerSpacing, answerText, formulaErrorClass, noticeSpan, pendingAnswerElement, referenceText, renderReference, shownAnswerText } from '../variables/render'
 import type { Answer } from '../variables/evaluate'
 import { setAnswerContent, typesetLatex } from '../variables/typeset'
 import { bindAnswerMenu, drawingTextSite } from '../variables/answer-menu'
-import { scan, type Query } from '../variables/scan'
+import { scan, type Query, type Scan } from '../variables/scan'
 import type { VariablesService } from '../variables/service'
 import { drawingValues, type DrawingValues } from './values'
 import { styleMarksByOwnRules } from '../formatting/section-commands'
@@ -31,6 +31,24 @@ const marks = /\uE000(\d+)\uE001|\uE002(\d+)\uE003/g
 const formulaOpenMark = (i: number) => `\uE004${i}\uE005`
 const formulaCloseMark = (i: number) => `\uE006${i}\uE007`
 const formulaMarks = /\uE004\d+\uE005|\uE006\d+\uE007/g
+
+/** A change to a text: what goes in place of `at`–`to`. */
+interface TextEdit {
+	at: number
+	to: number
+	insert: string
+}
+
+/** A text with its edits made. Those at one place go in in reverse: the last one given lands first. */
+function withEdits(text: string, edits: TextEdit[]): string {
+	for (const e of edits.sort((a, b) => b.at - a.at)) text = text.slice(0, e.at) + e.insert + text.slice(e.to)
+	return text
+}
+
+/** The edits putting a mark in place of each `{{…}}` of a text (`refMark`). */
+const referenceEdits = (local: Scan): TextEdit[] => local.references.map((r, i) => ({ at: r.start, to: r.end, insert: refMark(i) }))
+/** The edits putting a mark after each calculation of a text, where its answer goes (`answerMark`). */
+const answerEdits = (local: Scan): TextEdit[] => local.queries.map((q, i) => ({ at: q.end, to: q.end, insert: answerMark(i) }))
 
 /**
  * Why a `=` formula failed, when its text is to be marked with that reason as a note marks it
@@ -117,9 +135,7 @@ export function renderDrawingText(
 	// A failed `=` formula's text is marked, as in a note: it has no "?" of its own (`answerNotice`).
 	const failures = new Map<number, string>()
 	if (local && placed) {
-		const edits: { at: number; to: number; insert: string }[] = []
-		if (showValues) local.references.forEach((r, i) => edits.push({ at: r.start, to: r.end, insert: refMark(i) }))
-		if (showAnswers) local.queries.forEach((q, i) => edits.push({ at: q.end, to: q.end, insert: answerMark(i) }))
+		const edits = [...(showValues ? referenceEdits(local) : []), ...(showAnswers ? answerEdits(local) : [])]
 		if (showAnswers) {
 			local.queries.forEach((q, i) => {
 				const reason = formulaFailure(answers[i], q)
@@ -129,8 +145,7 @@ export function renderDrawingText(
 				edits.push({ at: q.end, to: q.end, insert: formulaCloseMark(i) }, { at: q.start, to: q.start, insert: formulaOpenMark(i) })
 			})
 		}
-		edits.sort((a, b) => b.at - a.at)
-		for (const e of edits) markdown = markdown.slice(0, e.at) + e.insert + markdown.slice(e.to)
+		markdown = withEdits(text, edits)
 	}
 
 	void MarkdownRenderer.render(app, markdown, target, sourcePath, component).then(() => {
@@ -187,4 +202,41 @@ export function renderDrawingText(
 		component.unload()
 		target.remove()
 	}
+}
+
+/**
+ * What `renderDrawingText` shows of a text, as plain text (a PDF's copy or print): the same values and answers, from the
+ * same `values` and under the same settings, in the words of `referenceText` and `shownAnswerText`.
+ * @param plain - takes the text's Markdown marks away. It runs before the values go in, so a value holding `**` or
+ *   `[[…]]` stays as it is.
+ */
+export function plainDrawingText(
+	plugin: OxidianPlugin,
+	service: VariablesService,
+	text: string,
+	id: string,
+	sourcePath: string,
+	values: DrawingValues | null,
+	plain: (markdown: string) => string
+): string {
+	const placed = values?.texts.get(id)
+	if (!values || !placed) return plain(text)
+	const { variables, math } = plugin.settings.data
+	const answers = values.answers.get(id) ?? []
+	const local = scan(text)
+	const marked = withEdits(text, [...(variables.enabled ? referenceEdits(local) : []), ...(math.enabled ? answerEdits(local) : [])])
+	return plain(marked).replace(marks, (mark, reference: string | undefined, query: string | undefined, at: number, whole: string) => {
+		if (reference === undefined) {
+			const answer = answers[Number(query)]
+			return answer ? shownAnswerText(answer) : ''
+		}
+		const ref = local.references[Number(reference)]
+		const place = placed.references[Number(reference)]
+		if (!ref || !place) return ''
+		const shown = referenceText(service, values.evaluation.resolve(ref.target, place.start), ref.raw, ref.target, sourcePath)
+		if (!shown.includes('\n')) return shown
+		// (A range's rows stand on lines of their own, as its table does.)
+		const after = whole[at + mark.length]
+		return `${at > 0 && whole[at - 1] !== '\n' ? '\n' : ''}${shown}${after !== undefined && after !== '\n' ? '\n' : ''}`
+	})
 }

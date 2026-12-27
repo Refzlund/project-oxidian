@@ -32,7 +32,7 @@ mock.module('obsidian', () => ({
 		}
 	}
 }))
-const { renderDrawingText } = await import('./text')
+const { plainDrawingText, renderDrawingText } = await import('./text')
 
 // (So the text reads as a calculation: the scanner only takes functions that exist.)
 afterAll(installFunction(mathjsEvaluate))
@@ -113,5 +113,26 @@ describe('a drawing text whose `=` formula failed', () => {
 		expect(await shown('=MATHJS.EVALUATE("x")', [{ error: 'Working on the answer…', job: { key: 'k', state: 'working', quiet: true } }])).toBe(
 			'<div class="oxidian-drawing-md-inner"><p>=MATHJS.EVALUATE("x")</p></div>'
 		)
+	})
+})
+
+describe('a drawing text as plain text', () => {
+	/** The text with its `{{…}}` worth `value`, its bold marks taken away. */
+	const plain = (text: string, value: unknown) => {
+		const on = { enabled: true }
+		const plugin = { settings: { data: { variables: on, math: on } } } as unknown as OxidianPlugin
+		const values = { ...valuesFor(text, []), evaluation: { resolve: () => ({ value }) } as unknown as Evaluation }
+		return plainDrawingText(plugin, { renderers: [] } as unknown as VariablesService, text, 't', 'Here.md', values, (markdown) => markdown.replaceAll('**', ''))
+	}
+
+	test('a range stands on lines of its own between the words around it', () => {
+		const rows = [[1, 2], [3, 4]]
+		expect(plain('**Cells** {{Budget:A1:B2}} end', rows)).toBe('Cells \n1, 2\n3, 4\n end')
+		expect(plain('Cells\n{{Budget:A1:B2}}\nend', rows)).toBe('Cells\n1, 2\n3, 4\nend')
+		expect(plain('{{Budget:A1:B2}}', rows)).toBe('1, 2\n3, 4')
+	})
+
+	test('a value’s own marks stay', () => {
+		expect(plain('**Is {{x}}**', '**$&**')).toBe('Is **$&**')
 	})
 })

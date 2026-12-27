@@ -1,12 +1,17 @@
 import { debounce } from 'obsidian'
 import type { ParsedDrawing } from '@oxidian/drawing/format'
+import type { BoxElement } from '@oxidian/drawing/model'
 import { onValuesArrived } from '../../../shared/values-arrived'
-import { valuesFor } from '../../drawings/text'
+import type { DrawingSession } from '../../drawings/session.svelte'
+import { plainDrawingText, valuesFor } from '../../drawings/text'
+import type { DrawingValues } from '../../drawings/values'
+import type { Result } from '../../variables/expression'
 import type { VariablesService } from '../../variables/service'
 import type { PdfViewContext, PdfViewExtension } from '../view/extensions'
 import { inkOnCanvas } from '../view/canvas-elements'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { watch } from '../view/watch.svelte'
+import { plainText } from '../write/drawing-items'
 import { textBoxesKey, textBoxesNote } from './note'
 
 /**
@@ -20,6 +25,39 @@ import { textBoxesKey, textBoxesNote } from './note'
  */
 export function textValuesExtension(service: VariablesService): PdfViewExtension {
 	return { id: 'text-values', mount: (ctx) => followValues(ctx, service) }
+}
+
+/** The service each view's values come from (`followValues`), by its editor's session. */
+const services = new WeakMap<DrawingSession, VariablesService>()
+
+/**
+ * A view's text boxes and shape labels as it shows them now, as plain text: what a copy or a print of its PDF writes.
+ * @returns each element's text, from the values shown at the call; undefined for a view whose values aren't followed
+ */
+export function shownTexts(ctx: PdfViewContext): ((element: BoxElement) => string) | undefined {
+	const { plugin, session } = ctx
+	const service = services.get(session)
+	if (!service) return undefined
+	const { values } = session
+	const path = ctx.pdf?.store.path ?? ''
+	return (element) => plainDrawingText(plugin, service, element.text ?? '', element.id, path, values, plainText)
+}
+
+/**
+ * Values whose `{{…}}` are each worked out once, by whoever asks first: a `{{=RAND()}}` or `{{=NOW()}}` is worked out when
+ * it's drawn, from numbers and a clock any note's change draws afresh, so a print asking later would say another value
+ * than the box still shows. Errors are asked again: a value may have arrived since.
+ */
+function workedOutOnce(values: DrawingValues): DrawingValues {
+	const { evaluation } = values
+	const known = new Map<string, Result>()
+	const resolve: typeof evaluation.resolve = (target, position) => {
+		const key = `${position} ${JSON.stringify(target)}`
+		const result = known.get(key) ?? evaluation.resolve(target, position)
+		if ('value' in result) known.set(key, result)
+		return result
+	}
+	return { ...values, evaluation: { ...evaluation, resolve } }
 }
 
 /**
@@ -38,6 +76,7 @@ function textBoxes(pdf: OpenedPdf): ParsedDrawing {
 /** Keeps one view's `session.values` current. Returns its cleanup. */
 function followValues(ctx: PdfViewContext, service: VariablesService): () => void {
 	const { app, session } = ctx
+	services.set(session, service)
 	/** Counts reads of the companion, so a slow one that's been overtaken drops its result. */
 	let runs = 0
 	/**
@@ -64,7 +103,8 @@ function followValues(ctx: PdfViewContext, service: VariablesService): () => voi
 		lastKey = key
 		const note = drawing && key !== null ? textBoxesNote(read!.text, drawing) : null
 		const hadValues = session.values !== null
-		session.values = note && path ? valuesFor(ctx.plugin, service, note.text, path, note.blockFrom) : null
+		const values = note && path ? valuesFor(ctx.plugin, service, note.text, path, note.blockFrom) : null
+		session.values = values && workedOutOnce(values)
 		if (hadValues || session.values) session.valuesVersion++
 	}
 	/** Reads the companion note again, then works the values out (`force`: even when what they read is the same). */

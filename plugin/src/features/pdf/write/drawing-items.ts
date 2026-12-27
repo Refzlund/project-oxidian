@@ -44,7 +44,7 @@ export interface DrawingItemDeps {
 	strokeShades?: (stroke: StrokeElement) => { outline: [number, number][][]; opacity: number }[] | null
 	/** A picture's file (`src`), as PNG or JPEG bytes; undefined when it can't be read. */
 	imageBytes?: (src: string) => Promise<Uint8Array | undefined>
-	/** A text box's or shape label's Markdown as plain text (variables worked out); `plainText` by default. */
+	/** A text box's or shape label's text as shown, plain (variables worked out: `SaveContext.shownTexts`); `plainText` of it as typed by default. */
 	plainText?: (element: BoxElement) => string
 	/** A picture (PNG) of an element the copy can't draw itself (a chart, plot, icon, frame, PDF region, quote). */
 	picture?: (element: BoxElement) => Promise<Uint8Array | undefined>
