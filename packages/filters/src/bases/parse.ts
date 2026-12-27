@@ -1,4 +1,5 @@
 import { FilterSyntaxError } from '../expr';
+import { readPattern } from './regex';
 
 /*
 	──────────────────────────────
@@ -161,7 +162,7 @@ function decodeString(token: string): string {
 /**
  * A regular expression literal at `start`: `/`, at least one character (a `\` escapes the next, `[…]` may hold
  * a `/`), `/`, then flag letters.
- * @throws FilterSyntaxError for an unterminated literal, or one JavaScript refuses (Obsidian can't parse either)
+ * @throws FilterSyntaxError for an unterminated literal, or one that can't be read (`readPattern`)
  */
 function regexToken(src: string, start: number): { pattern: string; flags: string; end: number } {
 	let i = start + 1;
@@ -176,12 +177,7 @@ function regexToken(src: string, start: number): { pattern: string; flags: strin
 	if (i >= src.length || src[i] !== '/' || i === start + 1) throw new FilterSyntaxError('unterminated regular expression');
 	const pattern = src.slice(start + 1, i);
 	const flags = /^[dgimsuyv]*/.exec(src.slice(i + 1))![0];
-	try {
-		new RegExp(pattern, flags);
-	} catch {
-		// PROPAGATE as a refusal to parse, as above.
-		throw new FilterSyntaxError(`a regular expression JavaScript refuses: /${pattern}/${flags}`);
-	}
+	readPattern(pattern, flags);
 	return { pattern, flags, end: i + 1 + flags.length };
 }
 

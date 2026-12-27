@@ -3,7 +3,7 @@ import { FilterSyntaxError } from '../expr';
 import { parseDateText, unsure } from './dates';
 import { findMethod, GLOBALS, type BasesFunction } from './functions';
 import { parseBases, type BasesExpr, type BasesOp } from './parse';
-import { patternShape } from './regex';
+import { patternShape, readPattern } from './regex';
 import {
 	BasesError,
 	BValue,
@@ -215,7 +215,7 @@ export function evaluateBases(e: BasesExpr, scope: Scope, ev: Evaluation): BValu
 			return plainValue(e.v);
 		case 'regex':
 			reading(e.pattern.length);
-			return new RegexValue(new RegExp(e.pattern, e.flags), patternShape(e.pattern, e.flags));
+			return new RegexValue(readPattern(e.pattern, e.flags), patternShape(e.pattern, e.flags));
 		case 'list':
 			return new ListValue(e.items.map(value));
 		case 'ident':

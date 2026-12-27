@@ -1,3 +1,5 @@
+import { FilterSyntaxError } from '../expr';
+import { patternTooLarge } from '../pattern-limits';
 import { unsure } from './dates';
 import type { RegexValue } from './values';
 import { charge } from './work';
@@ -20,6 +22,21 @@ import { charge } from './work';
 	→ NOTE: the reading may refuse a pattern that is cheap (it doesn't follow every escape); it must never
 	  accept one that isn't. An unclosed class or group (JavaScript refuses those first) reads as refused.
 */
+
+/**
+ * @description A regular expression as a filter or formula writes it, made ready to run: the one way a pattern becomes one.
+ * @throws FilterSyntaxError for one JavaScript refuses (Obsidian can't read it either), or one too long or nested
+ *   too deep (pattern-limits.ts), which is told before JavaScript is asked
+ */
+export function readPattern(pattern: string, flags: string): RegExp {
+	if (patternTooLarge(pattern, flags)) throw new FilterSyntaxError('a regular expression too long or nested too deep');
+	try {
+		return new RegExp(pattern, flags);
+	} catch {
+		// PROPAGATE as a refusal to parse: the leaf is skipped (parse.ts), the one way it may go.
+		throw new FilterSyntaxError(`a regular expression JavaScript refuses: /${pattern}/${flags}`);
+	}
+}
 
 /** What a pattern's text says about its cost (see the section above). */
 export interface PatternShape {

@@ -1009,7 +1009,7 @@ describe('every step of work is charged, by what it costs', () => {
 		['hasTag, each tag', 'file.hasTag("zzz")', 'file.tags', 0.9 * N, at],
 		['replace by text, its text read for the text replaced', `"a".repeat(${256 * 1000}).replace("b", "c")`, `"a".repeat(${256 * 1000})`, (256 * 1000) / 8 + 500],
 		['escapeHTML, its text read', `escapeHTML("a".repeat(${256 * 1000}))`, `"a".repeat(${256 * 1000})`, (256 * 1000) / 8 + 500],
-		['a regular expression, its pattern read', `/${'a'.repeat(25600)}/.matches("b")`, '1', 25600 / 32 + 50],
+		['a regular expression, its pattern read', `/${'a'.repeat(897)}/.matches("b")`, '/a/.matches("b")', 896 / 32 + 896 / 256],
 		// 64 ways at each of 1 001 places, each up to 19 steps: 1 001 × 64 × 19 / 64.
 		['a regular expression, each way it can go', '/a?a?a?a?a?a?b/.matches("a".repeat(1000))', '/ab/.matches("a".repeat(1000))', 18000],
 		['a text method, its text read', `"a".repeat(${256 * 1000}).startsWith("b")`, `"a".repeat(${256 * 1000})`, 1000],
