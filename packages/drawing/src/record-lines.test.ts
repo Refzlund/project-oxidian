@@ -46,6 +46,11 @@ describe('a shape with a line of each of those who changed it at the same moment
 		expect(after(note(short, a, a2, b), to('b', 5))).toEqual([a, a2, line('b', 5), short]);
 	});
 
+	test('Windows line endings: a line that stays gets no other for being the last', () => {
+		const text = note(b, a, a2).replaceAll('\n', '\r\n');
+		expect(after(text, to('b', 5))).toEqual([line('b', 5), a, a2]);
+	});
+
 	test('over another note, it has the lines of that one', () => {
 		const drawing: ParsedDrawing = readDrawingNote(note(a, b)).drawing;
 		expect(writeDrawingNote(note(b), drawing, note(a, a3, b))).toBe(note(a, a3, b));

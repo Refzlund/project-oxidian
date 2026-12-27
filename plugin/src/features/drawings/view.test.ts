@@ -761,6 +761,24 @@ describe('two people in one drawing, live', () => {
 		said.mockRestore()
 	})
 
+	test.each(['which change nothing else', 'with a shape of its own'])('a program saves the note with Windows line endings, %s: what the other changes at that moment stays, and nobody gets them', async (how) => {
+		const two: DrawingElement = { id: 'r2', type: 'rectangle', x: 200, y: 0, w: 10, h: 10 }
+		const text = noteText([rect, two])
+		const its = how.startsWith('with') ? noteText([rect, two, pin]) : text
+		const { a, b, offline, online } = await pair(text)
+		offline()
+		a.vault.outside('Sketch', its.replaceAll('\n', '\r\n'))
+		b.session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, x: 40 } : e)))
+		await Bun.sleep(10)
+		online()
+		await Bun.sleep(30)
+		for (const { session, ytext } of [a, b]) {
+			expect(elementsIn(ytext.toString())).toEqual(session.drawing.elements)
+			expect(session.drawing.elements).toEqual([{ ...rect, x: 40 }, two, ...(its === text ? [] : [pin])])
+			expect(ytext.toString()).not.toContain('\r')
+		}
+	})
+
 	test('two people moving different shapes at the same moment keep both moves', async () => {
 		const two: DrawingElement = { id: 'r2', type: 'rectangle', x: 200, y: 0, w: 10, h: 10 }
 		const { a, b } = await pair(noteText([rect, two]), 20)

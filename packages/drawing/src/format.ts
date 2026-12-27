@@ -1,3 +1,4 @@
+import { firstBreak, withBreaksOf } from '@oxidian/content';
 import { frontmatterBlock } from '@oxidian/metadata';
 import { drawingVersion, emptyDrawing, hasWords, isChart, isComment, isElement, textsOf, withoutFormatting, type Drawing, type DrawingElement } from './model';
 import { linesOver } from './record-lines';
@@ -276,11 +277,13 @@ export function writeDrawingNote(text: string, drawing: ParsedDrawing, over = te
 	textSectionPattern.lastIndex = 0;
 	const hasSection = textSectionPattern.test(text);
 	textSectionPattern.lastIndex = 0;
-	// → GOTCHA: in a note with Windows line endings the block gets plain ones, all of it, as every version writes it. Beside an older plugin,
-	//   which does so with its first change, a line written with the others would be left above the opening fence it writes anew, outside
-	//   the block. So two people's first changes at once leave both drawings between the fences, one after the other: every shape is
-	//   there, and those of the first are shown.
-	const blockText = drawingBlock(drawing, (over === text ? block : findDrawingBlocks(over)[0])?.source);
+	// Each line keeps the line ending it has, so that nobody writes one anew that they didn't change (`withBreaksOf`).
+	// → GOTCHA: but where the first line, the opening fence, has a Windows one: then all get plain ones, as every version writes them. An
+	//   older plugin does so with its first change, and what was written beside it with the others was left above the fence it wrote anew,
+	//   outside the block. So two people's first changes at once leave both drawings between the fences, one after the other: every
+	//   shape is there, and those of the first are shown.
+	const keeping = (there: string, written: string) => (firstBreak(there) === '\n' ? withBreaksOf(there, written) : written);
+	const blockText = keeping(block ? text.slice(block.from, block.to) : '', drawingBlock(drawing, (over === text ? block : findDrawingBlocks(over)[0])?.source));
 	const section = textSection(drawing);
 
 	let out: string;
@@ -296,7 +299,7 @@ export function writeDrawingNote(text: string, drawing: ParsedDrawing, over = te
 	}
 	// Only the first section is the drawing's (a note could quote another's), and one right after it: two people who gave the drawing
 	// its first words at the same moment left one each.
-	if (hasSection) return out.replace(new RegExp(`${textSectionPattern.source}(?:\\s*${textSectionPattern.source})*`), () => section);
+	if (hasSection) return out.replace(new RegExp(`${textSectionPattern.source}(?:\\s*${textSectionPattern.source})*`), (there) => keeping(there, section));
 	// No section yet: put it right after the block.
 	// → GOTCHA: below the closing fence's own line ending, whichever it is. Put before a Windows one, it made that fence another line, and
 	//   two people's first changes at once left a fence of each: a line written below the first of them was outside the block.

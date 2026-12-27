@@ -226,7 +226,7 @@ describe('a shape is there for everybody until somebody deletes it, however they
 	test.each([2, 3])('%d people', async (people) => {
 		expect(await days(count, people)).toEqual({ wrong: [], doubled: 0 })
 	})
-	// → NOTE: the first change makes these line endings plain ones, all of them in the drawing (`writeDrawingNote`). When two people make
+	// → NOTE: the first change makes Windows line endings plain ones, all of them in the drawing (`writeDrawingNote`). When two people make
 	//   theirs at the same moment, the note keeps the drawing of one below the other's, and what the second changed isn't shown. So of
 	//   these days this alone isn't asked: that what one does to a shape with two lines stands (on 4 in 1,000 days for two people it doesn't).
 	for (const endings of ['windows', 'mixed'] as const)

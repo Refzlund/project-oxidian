@@ -22,7 +22,7 @@ import { copyOffer, NotSaved } from '../../shared/not-saved'
 import { reported } from '../../shared/reported'
 import { mergeAround, noteFilesOf, readFilled, saveViewFile } from '../../shared/save-over'
 import { sheetNotice } from '../sheets/sheet-notice'
-import { merge3 } from '@oxidian/content'
+import { merge3, plainBreaks, withBreaksOf } from '@oxidian/content'
 import { renderProperties } from '../../shared/properties'
 import { DrawingSession, drawingOptions, registerShortcuts, type DrawingHost } from './session.svelte'
 import { renderDrawingText, valuesFor } from './text'
@@ -676,13 +676,16 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#writeData()
 		if (text === this.#diskText) return
 		if (text === this.data || text === this.#onDisk) return this.#nowOnDisk(text)
-		const theirs = await this.#ofLast(file, text)
+		const saved = await this.#ofLast(file, text)
 		if (this.file?.path !== file.path) return
 		// (Let go of meanwhile: the file is the base again.)
 		const live = this.#live
 		if (!live) return this.#outsideChange(file)
 		this.#writeData()
-		const base = this.#diskText
+		// (With the note's own line endings. Many programs save a file with those of their kind, whatever they change: each line written anew for
+		// everybody by that, a shape that somebody else changed at that moment was left outside the drawing.)
+		const [base, theirs] = [this.#diskText, saved].map((of) => withBreaksOf(this.data, plainBreaks(of)))
+		if (theirs === base && saved === text) return this.#nowOnDisk(text)
 		if (live.readOnly) {
 			this.#nowOnDisk(text)
 			// A reader's change (the properties sidebar) can't be sent (the server refuses a reader's edits): said
@@ -699,7 +702,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		const next = readDrawingNote(data).drawing
 		if (serializeDrawing(next) !== serializeDrawing(ours)) this.#session.drawing = next
 		this.data = data
-		if (theirs !== text) this.#saveAtOnce()
+		if (saved !== text) this.#saveAtOnce()
 		this.#nowOnDisk(text)
 		this.#pending = true
 		live.changed()

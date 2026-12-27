@@ -18,7 +18,8 @@ import { isElement, type DrawingElement } from './model';
 /** The lines that a block's `elements` are written as, with those that aren't shown and stay (see above). */
 export function linesOver(elements: readonly DrawingElement[], lineOf: (element: DrawingElement) => string, over: string): string[] {
 	const lines = elements.map(lineOf);
-	const had = over.split(/\r?\n/);
+	// (A block's content ends before its last line's `\n`: a `\r` can be left there.)
+	const had = over.split(/\r?\n|\r$/);
 	const places = new Map<string, number[]>();
 	had.forEach((line, at) => {
 		const id = idOf(line);

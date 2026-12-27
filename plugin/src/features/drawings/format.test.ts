@@ -155,6 +155,14 @@ describe('drawing notes', () => {
 		for (const block of [windows(empty), empty]) expect(writeDrawingNote(`${before}${block}\r\n${below}`, drawing)).toBe(`${before}${drawingBlock(drawing)}\r\n\n${textSection(drawing)}\n${below}`)
 	})
 
+	test('a block with plain line endings keeps the Windows ones that some of its lines have: only what changed is another line', () => {
+		const [a, b, c] = [box('a', 0, 0), box('b', 0, 50), box('c', 0, 100)]
+		const note = (...lines: string[]) => `---\r\n---\r\n\`\`\`oxidian-drawing\n{"version":1}\n${lines.join('')}\`\`\`\r\n\r\n${textSection({ version: 1, elements: [] })}\r\n`
+		const [lineA, lineB, lineC] = [a, b, c].map((el) => JSON.stringify(el))
+		const moved = { ...c, x: 5 }
+		expect(writeDrawingNote(note(`${lineA}\r\n`, `${lineB}\n`, `${lineC}\n`), { version: 1, elements: [a, b, moved] })).toBe(note(`${lineA}\r\n`, `${lineB}\n`, `${JSON.stringify(moved)}\n`))
+	})
+
 	test('a note without a block or section gets both after its frontmatter', () => {
 		const next = writeDrawingNote('---\noxidian-drawing: true\n---\nHello\n', { version: 1, elements: [box('a', 0, 0, 'A')] })
 		expect(next.indexOf('```oxidian-drawing')).toBeLessThan(next.indexOf('<!-- oxidian-drawing-text -->'))
