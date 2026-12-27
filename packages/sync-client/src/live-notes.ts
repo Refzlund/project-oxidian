@@ -185,8 +185,11 @@ export class NoteDocs {
 	private readonly unsure = new Map<string, number>();
 	/** Notes that are here as the server gave them when they were started over (`reset`), with nothing written in them on this device since. */
 	private readonly asGiven = new Set<string>();
-	/** Notes being started over right now. What was written in them isn't settled yet, so no mark goes out meanwhile. */
-	private readonly startingOver = new Set<string>();
+	/**
+	 * Notes with edits the server refused, until that's dealt with (`settled`), and those being started over: no mark goes out meanwhile. Each
+	 * with how many refusals of it wait: the first one dealt with says nothing of the next.
+	 */
+	private readonly startingOver = new Map<string, number>();
 	/**
 	 * The highest count this device can have told the server, kept in the store by itself (`keepTold`).
 	 * → KEY: never taken from the count of edits made. With an older copy of the device put back, a few more edits offline than the server
@@ -325,11 +328,12 @@ export class NoteDocs {
 				}
 			} else if (n <= mark) {
 				this.edited.delete(id);
-				// (Written in again since, it may be waiting for that.)
-				if (this.unsure.get(id) === n) this.sent(id);
+				// (Written in again since, it may be waiting for that. Nor does the count say anything of what was turned down.)
+				if (this.unsure.get(id) === n && !this.turned.has(id)) this.sent(id);
 				continue;
 			}
-			if (!this.live.get(id)) this.dirty.add(id);
+			// (Refused already, it's about to be dealt with: sent again now, it would be refused and told of once more.)
+			if (!this.live.get(id) && !this.startingOver.has(id)) this.dirty.add(id);
 		}
 		this.unsure.clear();
 		this.saveEdited();
@@ -1245,8 +1249,9 @@ export class NoteDocs {
 			this.markAgain = true;
 			this.markOnSocket = false;
 		}
-		// What went into the socket may not have arrived: those notes catch up over HTTP before any mark.
-		for (const [id, n] of this.edited) if (n > this.markSent) this.dirty.add(id);
+		// What went into the socket may not have arrived: those notes catch up over HTTP before any mark. (Not one refused already, which is
+		// dealt with first: it would be refused and told of again.)
+		for (const [id, n] of this.edited) if (n > this.markSent && !this.startingOver.has(id)) this.dirty.add(id);
 		if (this.dirty.size) this.scheduleFlush();
 	}
 
@@ -1338,6 +1343,7 @@ export class NoteDocs {
 			// kept aside and the note goes back to the server's text; anything else is sent again by catching up.
 			if (msg.code === 'forbidden' || msg.code === 'not-found' || msg.code === 'too-large') this.turnedDown(msg.file, msg.code);
 			else if (msg.code !== 'old-epoch') {
+				if (!this.api.forAgent && this.isWrittenIn(msg.file)) this.stillHere(msg.file);
 				this.dirty.add(msg.file);
 				this.scheduleFlush();
 			}
@@ -1367,33 +1373,36 @@ export class NoteDocs {
 	 * → NOTE: an agent's machine gives them up all the same: it has their text in a file at once (`SyncEngine.refusedNote`).
 	 * → NOTE: typing goes out in bursts, and each one refused asks for this. The first time gives up all of them, and the others find
 	 *   nothing written here since: the note stays as it is, and `keep` gets the text the server gave.
-	 * @param keep - gets this device's text of the note at the moment the server's replaces it (nothing typed meanwhile is lost to it).
-	 *   None: nobody wants it any more, the note was deleted here, and its changes are given up in any case
-	 * @throws when the server's copy can't be had
+	 * @param keep - gets this device's text of the note before the server's (`theirs`) replaces it, and once more if it changed as the
+	 *   first was being kept: nothing typed meanwhile is lost. The note stays as it is until that is done, and if it can't be.
+	 *   None: nobody wants the text any more, the note was deleted here, and its changes are given up in any case
+	 * @throws when the server's copy can't be had, or the text not be kept
 	 */
-	async reset(fileId: string, keep?: (text: string) => void): Promise<void> {
+	async reset(fileId: string, keep?: (text: string, theirs: string | null) => void | Promise<void>): Promise<void> {
 		const stays = keep && !this.api.forAgent;
 		if (keep && this.asGiven.has(fileId)) {
 			const text = this.textHere(fileId);
-			if (text !== null) keep(text);
+			if (text !== null) await keep(text, text);
 			if (this.live.get(fileId)?.opened === false) this.sendOpen(fileId);
 			return;
 		}
-		if (stays) {
-			// (Counted anew: a mark may have gone out that covers what was refused, and the next start would take it for sent.)
-			this.edited.set(fileId, ++this.made);
-			this.saveEdited();
-			this.keep('edit-mark', () => this.made);
-			this.setOnlyHere(fileId, true);
-		}
-		this.startingOver.add(fileId);
+		if (stays) this.stillHere(fileId);
+		this.hold(fileId);
 		try {
 			// (In the note's turns, as whatever else swaps its documents.)
 			await this.inTurn(fileId, async () => {
 				const { layout, docs } = await this.serversOwn(fileId);
+				const theirs = joinTexts(docs.map((doc) => textOf(doc)));
+				let kept: string | null = null;
+				for (let text = this.textHere(fileId); keep && text !== null && text !== kept; text = this.textHere(fileId)) {
+					await keep(text, theirs);
+					kept = text;
+				}
 				// From here on nothing waits, so an open editor never sees a note without its documents.
-				this.giveUp(fileId, keep);
+				// → KEY: the store has the new documents before the lists say that nothing here waits to be sent. Ended in between the other
+				//   way round, the next start had the refused words in the note, and took them for sent.
 				this.startFrom(fileId, layout, docs);
+				this.giveUp(fileId);
 			});
 		} catch (e) {
 			if (stays) {
@@ -1401,7 +1410,9 @@ export class NoteDocs {
 				this.stalled = true;
 				throw e;
 			}
-			this.giveUp(fileId, keep);
+			const text = this.textHere(fileId);
+			this.giveUp(fileId);
+			if (keep && text !== null) await keep(text, null);
 			for (const key of (await this.layoutOf(fileId)).keys) {
 				this.docs.get(key)?.destroy();
 				this.docs.delete(key);
@@ -1410,8 +1421,7 @@ export class NoteDocs {
 			}
 			await this.sync(fileId);
 		} finally {
-			this.startingOver.delete(fileId);
-			this.scheduleMark();
+			this.settled(fileId);
 		}
 		// Open in an editor: it binds to the fresh documents, and the note is opened again on them.
 		const live = this.live.get(fileId);
@@ -1449,18 +1459,17 @@ export class NoteDocs {
 		}
 	}
 
-	/** What was written in a note here is given up, its text handed to `keep`: the next start has nothing of it to try and to tell of again. */
-	private giveUp(fileId: string, keep?: (text: string) => void): void {
+	/** What was written in a note here is given up, or is kept elsewhere: the next start has nothing of it to try and to tell of again. */
+	giveUp(fileId: string): void {
+		// (First, for Obsidian may end between the lists: on this one alone, the note would count as having her words still.)
+		this.setOnlyHere(fileId, false);
 		if (this.edited.delete(fileId)) this.saveEdited();
 		this.setTurned(fileId, false);
-		this.setOnlyHere(fileId, false);
 		this.dirty.delete(fileId);
 		this.parked.delete(fileId);
 		this.outgoing.delete(fileId);
 		this.sendTimers.get(fileId)?.();
 		this.sendTimers.delete(fileId);
-		const text = keep ? this.textHere(fileId) : null;
-		if (text !== null) keep!(text);
 	}
 
 	/** A note's text as its documents have it, when all of them are loaded. */
@@ -1502,8 +1511,39 @@ export class NoteDocs {
 	 */
 	private turnedDown(fileId: string, code: ErrorCode): void {
 		this.dirty.delete(fileId);
-		if (code === 'not-found' && !this.api.forAgent && this.edited.has(fileId)) this.setTurned(fileId, true);
+		if (!this.api.forAgent) {
+			if (code === 'not-found' && this.edited.has(fileId)) this.setTurned(fileId, true);
+			// (Dealing with it may wait for minutes, behind a large pass, and Obsidian may end before.)
+			// → GOTCHA: `not-found` is also the answer for a note nothing was written in: one that was only read is caught up with as its tab closes.
+			if (code === 'not-found' ? this.isOnlyHere(fileId) : !this.asGiven.has(fileId)) this.stillHere(fileId);
+			this.hold(fileId);
+		}
 		this.refused(fileId, code);
+	}
+
+	private hold(fileId: string): void {
+		this.startingOver.set(fileId, (this.startingOver.get(fileId) ?? 0) + 1);
+	}
+
+	/** One refusal of a note (`refused`) is dealt with. @param isLeft - it couldn't be: the next pass meets it again */
+	settled(fileId: string, isLeft = false): void {
+		if (isLeft && this.edited.has(fileId)) {
+			this.dirty.add(fileId);
+			// (Not at once: it would only fail again.)
+			this.stalled = true;
+		}
+		const waiting = (this.startingOver.get(fileId) ?? 0) - 1;
+		if (waiting > 0) this.startingOver.set(fileId, waiting);
+		else this.startingOver.delete(fileId);
+		this.scheduleMark();
+	}
+
+	/** Counts a note's edits anew: a mark may have gone out that covers what was refused, and the next start would take it for sent. */
+	private stillHere(fileId: string): void {
+		this.edited.set(fileId, ++this.made);
+		this.saveEdited();
+		this.keep('edit-mark', () => this.made);
+		this.setOnlyHere(fileId, true);
 	}
 
 	private setTurned(fileId: string, is: boolean): void {
@@ -1529,10 +1569,13 @@ export class NoteDocs {
 	 * → GOTCHA: not `notSent`. That's true of each note a tab has just let go of, also where nobody wrote in it.
 	 */
 	isOnlyHere(fileId: string): boolean {
-		const made = this.edited.get(fileId) ?? 0;
 		if (this.onlyHere.has(fileId)) return true;
-		if (made <= Math.max(this.answered.get(fileId) ?? 0, this.leftBefore.get(fileId) ?? 0)) return false;
-		return this.turned.has(fileId) || made > (this.wentOut.get(fileId) ?? 0);
+		return this.isWrittenIn(fileId) && (this.turned.has(fileId) || this.edited.get(fileId)! > (this.wentOut.get(fileId) ?? 0));
+	}
+
+	/** Whether something was written in a note since this start that the server hasn't answered for. */
+	private isWrittenIn(fileId: string): boolean {
+		return (this.edited.get(fileId) ?? 0) > Math.max(this.answered.get(fileId) ?? 0, this.leftBefore.get(fileId) ?? 0);
 	}
 
 	/**
@@ -1667,7 +1710,7 @@ export class NoteDocs {
 		const made = this.made;
 		await this.flush();
 		await this.markingHttp;
-		const left = new Set([...this.dirty, ...this.parked, ...this.startingOver]);
+		const left = new Set([...this.dirty, ...this.parked, ...this.startingOver.keys()]);
 		let error: ErrorCode | undefined = this.flushError ?? undefined;
 		for (const fileId of [...this.edited.keys()]) {
 			if (!this.live.get(fileId) || left.has(fileId)) continue;

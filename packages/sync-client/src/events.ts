@@ -44,9 +44,10 @@ export interface EngineEvents {
 	/**
 	 * The server refused what this device did to a file. `claimed` (an agent's machine only): another machine holds its
 	 * folder (`claim`); the file waits and goes once the folder is free, and it's said once per file and claim. A move refused
-	 * on an agent's machine (owed-moves.ts) is told once, with its new path.
+	 * on an agent's machine (owed-moves.ts) is told once, with its new path. `copy`: where the text that was refused is kept, also
+	 * when it lay there already and no `unsaved` was told of it.
 	 */
-	refused: { path: string; code: string; claim?: Claim };
+	refused: { path: string; code: string; claim?: Claim; copy?: string };
 	/** Something new waits for this person to share it, or is Private since it was found under another name: `Api.held` says what. */
 	'waits-to-be-shared': Record<string, never>;
 	/** Another program put a file over this one, which was this person's: it's deleted, and the other one waits in its place (`putOver`). */

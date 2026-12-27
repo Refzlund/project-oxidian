@@ -22,18 +22,23 @@ let carl: TestDevice;
 /** Basia's requests fail, though her socket may stay; `atRefusal`: they start to as soon as one is refused. */
 let down = false;
 let atRefusal = false;
+/** Her requests to read what others did fail, and nothing else does; `asked`: how many requests she made. */
+let logFails = false;
+let asked = 0;
 /** What she is told of the note. */
 let told: string[];
 
 const cutOff = (async (input: RequestInfo | URL, init?: RequestInit) => {
 	if (down) throw new TypeError('Failed to fetch');
+	asked++;
+	if (logFails && /\/changes/.test(String(input))) return Response.json({ error: 'server-error' }, { status: 503 });
 	const answer = await fetch(input, init);
 	if (atRefusal && answer.status === 403) down = true;
 	return answer;
 }) as typeof fetch;
 
 beforeEach(async () => {
-	down = atRefusal = false;
+	down = atRefusal = logFails = false;
 	world = new World();
 	arthur = await world.setup('Arthur');
 	await online(arthur);
@@ -217,6 +222,38 @@ test("the server's copy can't be had while she is connected: a pass asks for it 
 	api.noteState = real;
 	await isBackAfterHim();
 	expectAside();
+});
+
+test('saved twice while her requests fail, and the file has the older text again as the note is closed to her: what she wrote last is kept aside too', async () => {
+	down = true;
+	saves(basia, 'Site/n.md', 'one\nbasia\nand more\n');
+	await basia.engine.idle();
+	await rules('hidden');
+	// (By a program that tells nobody.)
+	basia.fs.put('Site/n.md', 'one\nbasia\n');
+	await isBack();
+	expect(where('and more')).toHaveLength(1);
+	expect(inVault('basia')).toEqual([]);
+});
+
+test('closed to her, and the server fails as it is asked what became of the note: a pass asks a few times, not for ever, and the words come aside once it answers', async () => {
+	const note = (await basia.engine.openNote('Site/n.md'))!;
+	await until(() => note.answered === true);
+	const { conn } = basia.engine as unknown as { conn: { start(): void; stop(): void } };
+	conn.stop();
+	await until(() => !basia.engine.connected);
+	logFails = true;
+	await rules('hidden');
+	note.text.insert(4, 'basia\n');
+	await until(() => basia.events.some((e) => e.type === 'error'));
+	await basia.engine.idle();
+	asked = 0;
+	await basia.engine.syncNow();
+	expect(asked).toBeLessThan(10);
+	logFails = false;
+	await basia.engine.syncNow();
+	expect(where('basia')).toEqual([`${UNSAVED}Site/n.md`]);
+	conn.start();
 });
 
 describe('before she is connected again', () => {

@@ -866,7 +866,7 @@ describe('a note started again from the server (`reset`)', () => {
 			throw new SyncError('network');
 		};
 		const kept: string[] = [];
-		await expect(s.notes.reset('n1', (text) => kept.push(text))).rejects.toThrow(SyncError);
+		await expect(s.notes.reset('n1', (text) => void kept.push(text))).rejects.toThrow(SyncError);
 		await s.notes.saved();
 		expect(kept).toEqual([]);
 		expect(await s.notes.text('n1')).toBe('hers alpha\nbeta\n');
@@ -882,7 +882,7 @@ describe('a note started again from the server (`reset`)', () => {
 		expect(next.notes.pending()).toBe(true);
 
 		s.api.noteState = noteState;
-		await s.notes.reset('n1', (text) => kept.push(text));
+		await s.notes.reset('n1', (text) => void kept.push(text));
 		await s.notes.saved();
 		expect(kept).toEqual(['hers alpha\nbeta\n']);
 		expect(await s.notes.text('n1')).toBe('alpha\nbeta\n');
@@ -933,7 +933,7 @@ describe('a note started again from the server (`reset`)', () => {
 		note.onLayout(() => seen.push([note.ready?.(), joinTexts(note.segments())]));
 		const { keys } = s.relayout('n1', 2);
 		const kept: string[] = [];
-		await s.notes.reset('n1', (text) => kept.push(text));
+		await s.notes.reset('n1', (text) => void kept.push(text));
 		expect(kept).toEqual(['hers alpha\nbeta\n']);
 		expect(seen).toEqual([[true, 'alpha\nbeta\n']]);
 		await s.notes.saved();
@@ -973,7 +973,7 @@ describe('a note started again from the server (`reset`)', () => {
 		const taken = s.notes.adoptLayout('n1', layout);
 		await Bun.sleep(1);
 		const kept: string[] = [];
-		const reset = s.notes.reset('n1', (text) => kept.push(text));
+		const reset = s.notes.reset('n1', (text) => void kept.push(text));
 		await Bun.sleep(5);
 		answer();
 		await Promise.all([taken, reset]);
@@ -1022,14 +1022,14 @@ describe('a note started again from the server (`reset`)', () => {
 		await s.notes.reset('n1', () => {});
 		failing(s, 'network');
 		const kept: string[] = [];
-		await s.notes.reset('n1', (text) => kept.push(text)).catch(() => {});
+		await s.notes.reset('n1', (text) => void kept.push(text)).catch(() => {});
 		await s.notes.saved();
 		expect([s.notes.isOnlyHere('n1'), s.notes.unsentNotes(), await unsent(s), s.notes.pending()]).toEqual([false, [], [], false]);
 		expect(kept.filter((text) => text.includes('hers'))).toEqual([]);
 
 		// What she writes from then on is hers again.
 		textOf(await s.notes.doc('n1')).insert(0, 'more ');
-		await expect(s.notes.reset('n1', (text) => kept.push(text))).rejects.toThrow(SyncError);
+		await expect(s.notes.reset('n1', (text) => void kept.push(text))).rejects.toThrow(SyncError);
 		expect([s.notes.isOnlyHere('n1'), s.notes.unsentNotes()]).toEqual([true, ['n1']]);
 		expect(await s.notes.text('n1')).toBe('more alpha\nbeta\n');
 	});
@@ -1047,7 +1047,7 @@ describe('a note started again from the server (`reset`)', () => {
 		const once = await refused();
 		failing(once, 'server-error', 1);
 		const kept: string[] = [];
-		await once.notes.reset('n1', (text) => kept.push(text));
+		await once.notes.reset('n1', (text) => void kept.push(text));
 		expect(kept).toEqual(['hers alpha\nbeta\n']);
 		expect(once.notes.pending()).toBe(false);
 
@@ -1070,7 +1070,7 @@ describe('a note started again from the server (`reset`)', () => {
 			return noteState(key, sv);
 		};
 		const kept: string[] = [];
-		const reset = s.notes.reset('n1', (text) => kept.push(text));
+		const reset = s.notes.reset('n1', (text) => void kept.push(text));
 		s.notes.markAfterCommit();
 		expect((await s.notes.confirm()).left).toEqual(['n1']);
 		for (let i = 0; i < 3; i++) {
@@ -1089,10 +1089,200 @@ describe('a note started again from the server (`reset`)', () => {
 		await Bun.sleep(1);
 		answer();
 		await reset;
+		// (As the engine says once it has dealt with the refusal.)
+		s.notes.settled('n1');
 		s.runTimers();
 		await s.notes.saved();
 		expect(kept).toEqual(['hers alpha\nbeta\n']);
 		expect(s.marks).toHaveLength(1);
+	});
+
+	test("refused, and that is dealt with much later: until then this device says nothing of what it has sent, and the next start still has it to send", async () => {
+		const s = await refused();
+		s.api.noteUpdate = async () => {
+			throw new SyncError('forbidden', 403);
+		};
+		await s.notes.flush();
+		s.notes.markAfterCommit();
+		expect((await s.notes.confirm()).left).toEqual(['n1']);
+		for (let i = 0; i < 3; i++) {
+			s.runTimers();
+			await s.notes.saved();
+		}
+		expect([s.marks, s.notes.isOnlyHere('n1')]).toEqual([[], true]);
+		const next = overHttp();
+		for (const [key, value] of s.store.data) next.store.data.set(key, value);
+		await next.notes.load();
+		next.notes.welcomed(1);
+		expect(next.notes.pending()).toBe(true);
+
+		s.notes.settled('n1');
+		s.runTimers();
+		await s.notes.saved();
+		expect(s.marks).toHaveLength(1);
+	});
+
+	test("refused, and that couldn't be dealt with: the next pass meets it again, and until then this device says nothing of what it has sent", async () => {
+		const s = await refused();
+		const { noteUpdate } = s.api;
+		const told: string[] = [];
+		s.notes.refused = (fileId) => void told.push(fileId);
+		s.api.noteUpdate = async () => {
+			throw new SyncError('forbidden', 403);
+		};
+		await s.notes.flush();
+		// (The catch-up of the typing itself, over by then.)
+		s.runTimers();
+		await s.notes.saved();
+		s.notes.settled('n1', true);
+		s.runTimers();
+		await s.notes.saved();
+		expect([s.marks, s.notes.pending(), told]).toEqual([[], true, ['n1']]);
+		await s.notes.flush();
+		expect(told).toEqual(['n1', 'n1']);
+
+		// (She may write in it again by the pass after: it goes, and is counted.)
+		s.notes.settled('n1', true);
+		s.api.noteUpdate = noteUpdate;
+		await s.notes.flush();
+		s.runTimers();
+		await s.notes.saved();
+		expect([s.text('n1'), s.marks.length]).toEqual(['hers alpha\nbeta\n', 1]);
+	});
+
+	test('it is started over for what was refused before she typed on: this device says nothing of what it has sent until that is done', async () => {
+		const s = await refused();
+		const { noteState } = s.api;
+		let answer = () => {};
+		s.api.noteState = async (key, sv) => {
+			await new Promise<void>((resolve) => (answer = resolve));
+			return noteState(key, sv);
+		};
+		const reset = s.notes.reset('n1', () => {});
+		await Bun.sleep(1);
+		// (What she typed went into the open connection: nothing here waits to be sent.)
+		(s.notes as unknown as { dirty: Set<string> }).dirty.clear();
+		s.runTimers();
+		await s.notes.saved();
+		expect(s.marks).toEqual([]);
+		answer();
+		await reset;
+		s.runTimers();
+		await s.notes.saved();
+		expect(s.marks).toHaveLength(1);
+	});
+
+	test('Obsidian ends at any moment as it is given up: a note listed as having words that are only here is listed as edited too', async () => {
+		const s = await refused();
+		await s.notes.saved();
+		const listed: string[] = [];
+		const set = s.store.set.bind(s.store);
+		const now = async () => [(await unsent(s)).length, ((await s.store.get<string[]>('only-here')) ?? []).length].join();
+		s.store.set = async (key, value) => {
+			await set(key, value);
+			listed.push(await now());
+		};
+		await s.notes.reset('n1', () => {});
+		await s.notes.saved();
+		expect(listed.at(-1)).toBe('0,0');
+		expect(listed).not.toContain('0,1');
+	});
+
+	test('refused, and the connection goes and is there again before that is dealt with: it is not sent a second time', async () => {
+		const s = await refused();
+		let times = 0;
+		s.api.noteUpdate = async () => {
+			times++;
+			throw new SyncError('forbidden', 403);
+		};
+		await s.notes.flush();
+		s.notes.disconnected();
+		await s.notes.flush();
+		s.notes.welcomed(0);
+		await s.notes.flush();
+		expect(times).toBe(1);
+	});
+
+	test('refused twice, and the first of them dealt with: this device says nothing of what it has sent until the second is too', async () => {
+		const s = await refused();
+		await s.notes.open('n1');
+		for (let i = 0; i < 2; i++) s.notes.handle({ t: 'error', file: 'n1', code: 'forbidden' } as never);
+		const marks = async () => {
+			(s.notes as unknown as { dirty: Set<string> }).dirty.clear();
+			s.runTimers();
+			await s.notes.saved();
+			return s.marks.length;
+		};
+		s.notes.settled('n1');
+		expect(await marks()).toBe(0);
+		s.notes.settled('n1');
+		expect(await marks()).toBe(1);
+	});
+
+	for (const starts of [false, true])
+		test(`refused for now, in a note that nothing was written in since ${starts ? 'the start' : 'the server answered for it'}: nothing is listed as only here`, async () => {
+			let s = await refused();
+			await s.notes.flush();
+			if (starts) {
+				const next = overHttp();
+				for (const [key, value] of s.store.data) next.store.data.set(key, value);
+				await next.notes.load();
+				s = { ...s, ...next };
+			}
+			await s.notes.open('n1');
+			s.notes.handle({ t: 'error', file: 'n1', code: 'bad-request' } as never);
+			await s.notes.saved();
+			expect([s.notes.isOnlyHere('n1'), (await s.store.get<string[]>('only-here')) ?? []]).toEqual([false, []]);
+		});
+
+	for (const [what, code] of [['refused for now', 'bad-request'], ['refused as the server has the note no more', 'not-found']] as const)
+		test(`${what}, after the count of it had gone out: it is counted anew, and the next start knows that the words are only here`, async () => {
+			const s = overHttp();
+			await s.notes.open('n1');
+			Object.assign(s.conn, { connected: true, send: () => true });
+			s.notes.handle({ t: 'opened', file: 'n1', keys: ['n1'], layout: 0, level: 'edit', ...(await s.api.noteState('n1', 'AA==')) } as never);
+			textOf(await s.notes.doc('n1')).insert(0, 'hers');
+			await s.notes.flush();
+			s.runTimers();
+			await s.notes.saved();
+			expect(await s.store.get<number>(TOLD_MARK)).toBe(1);
+			s.notes.handle({ t: 'error', file: 'n1', code } as never);
+			await s.notes.saved();
+			const next = overHttp();
+			for (const [key, value] of s.store.data) next.store.data.set(key, value);
+			await next.notes.load();
+			next.notes.welcomed(1);
+			expect([next.notes.pending(), next.notes.isOnlyHere('n1')]).toEqual([true, true]);
+		});
+
+	for (const [what, wrote, listed] of [['nothing was written in it', '', []], ['the server answered for all that was written in it', 'hers ', []], ['something was written in it since', 'more ', ['n1']]] as const)
+		test(`a note is closed that the server has no more, and ${what}: ${listed.length ? 'it' : 'nothing'} is listed as only here`, async () => {
+			const s = await refused();
+			await s.notes.flush();
+			if (!wrote) await s.notes.drop('n1');
+			await s.notes.sync('n1');
+			const note = await s.notes.open('n1');
+			if (listed.length) note.text.insert(0, wrote);
+			s.api.noteState = s.api.noteUpdate = async () => {
+				throw new SyncError('not-found', 404);
+			};
+			note.release();
+			await s.notes.flush();
+			await s.notes.saved();
+			expect([s.notes.isOnlyHere('n1'), (await s.store.get<string[]>('only-here')) ?? []]).toEqual([listed.length > 0, [...listed]]);
+		});
+
+	test('two bursts of typing refused, the second answer coming once the note is started over: nothing is listed as hers any more', async () => {
+		const s = await refused();
+		await s.notes.open('n1');
+		const no = { t: 'error', file: 'n1', code: 'forbidden' } as never;
+		s.notes.handle(no);
+		const kept: string[] = [];
+		await s.notes.reset('n1', (text) => void kept.push(text));
+		s.notes.settled('n1');
+		s.notes.handle(no);
+		await s.notes.saved();
+		expect([kept, s.notes.isOnlyHere('n1'), await unsent(s)]).toEqual([['hers alpha\nbeta\n'], false, []]);
 	});
 
 	for (const [what, forAgent] of [["on an agent's machine", true], ['deleted here, its text wanted by nobody', false]] as const)
@@ -1103,7 +1293,7 @@ describe('a note started again from the server (`reset`)', () => {
 				throw new SyncError('network');
 			};
 			const kept: string[] = [];
-			await expect(s.notes.reset('n1', forAgent ? (text) => kept.push(text) : undefined)).rejects.toThrow(SyncError);
+			await expect(s.notes.reset('n1', forAgent ? (text) => void kept.push(text) : undefined)).rejects.toThrow(SyncError);
 			expect(kept).toEqual(forAgent ? ['hers alpha\nbeta\n'] : []);
 			expect(s.notes.pending()).toBe(false);
 			expect(await s.notes.hasState('n1')).toBe(false);

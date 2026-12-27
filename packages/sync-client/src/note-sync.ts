@@ -7,7 +7,7 @@ import type { Older } from './just-written';
 import type { Stat } from './ports';
 import { putOver } from './put-over';
 import { replaceNote } from './swap';
-import { unchanged, type TreeRecord } from './tree';
+import { GIVES_WAY, unchanged, type TreeRecord } from './tree';
 
 /**
  * Notes are Yjs documents. The disk is read into the document as a text diff, and the document is written back
@@ -124,7 +124,8 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Pr
 		ctx.inQuestion.delete(rec.fileId);
 		// → KEY: on an agent's machine a record with a time no file has says the document may be ahead (`keepHeld`, `agree`): with
 		//   the edit that was in the way taken back, the file is only as last agreed on, not as the note is now.
-		if (!ctx.api.forAgent || rec.mtime !== -1 || ctx.held.has(rec.fileId)) return ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
+		const behind = rec.mtime === GIVES_WAY || (ctx.api.forAgent && rec.mtime === -1);
+		if (!behind || ctx.held.has(rec.fileId)) return ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
 		if ((await ctx.notes.hasState(rec.fileId)) || (await fetched(ctx, rec.fileId))) await writeNote(ctx, rec.fileId);
 		return;
 	}

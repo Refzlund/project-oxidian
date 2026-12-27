@@ -14,6 +14,8 @@ export interface TreeRecord {
 	size: number;
 	/** The disk's mtime when it was last agreed, so unchanged files aren't read again. */
 	mtime: number;
+	/** Where `mtime` is `GIVES_WAY`: the hash of the server's text, which is to be in the file. */
+	givesWayTo?: string;
 	/** When this record was written (this device's clock). See `unchanged`. */
 	seen?: number;
 	/** When it became known here, for a file that was made on this device: none for one that came from elsewhere (`TreeStore.fromElsewhere`). */
@@ -53,6 +55,12 @@ export interface DeletedHere {
  * keep times to a second or two at worst), so its time and size alone don't prove it's unchanged.
  */
 export const RACY_MS = 2000;
+
+/**
+ * In place of a record's `mtime`, a time no file has: the note's file still has what the server refused, which is kept elsewhere. As
+ * long as it's the text the record names, the next look at it writes the document there (`readIn` in note-sync.ts).
+ */
+export const GIVES_WAY = -2;
 
 /**
  * Whether the disk's time and size prove a file is as recorded. Not for a record made within RACY_MS of the

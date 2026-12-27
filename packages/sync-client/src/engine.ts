@@ -35,7 +35,7 @@ import { Progress, PullCount, type SyncProgress } from './progress';
 import { Transfers } from './transfers';
 import { importSetupSeed } from './setup-seed';
 import { putEmpty, replaceNote, settleSwap, standInOf, swapped, type StandsFor, type Swap } from './swap';
-import { recordKeys, trackedPaths, TreeStore, unchanged, type DeletedHere, type TreeRecord } from './tree';
+import { GIVES_WAY, recordKeys, trackedPaths, TreeStore, unchanged, type DeletedHere, type TreeRecord } from './tree';
 import { HARDLY_MS, JustWritten, PLUGIN_MS, type MergeRecords } from './just-written';
 import { LatelyGone, type Explained } from './lately-gone';
 import { MarkedAgain } from './marked-again';
@@ -766,7 +766,16 @@ export class SyncEngine {
 		};
 		this.notes.refused = (fileId, code) => {
 			this.refusing.add(fileId);
-			this.enqueue(() => this.refusedNote(fileId, code).finally(() => this.refusing.delete(fileId)));
+			this.enqueue(async () => {
+				let isLeft = true;
+				try {
+					await this.refusedNote(fileId, code);
+					isLeft = false;
+				} finally {
+					this.refusing.delete(fileId);
+					this.notes.settled(fileId, isLeft && !this.api.forAgent);
+				}
+			});
 		};
 		this.notes.claimed = (fileId, claim) => {
 			const path = this.tree.byFile(fileId)?.path;
@@ -7593,11 +7602,7 @@ export class SyncEngine {
 					const kept = this.keptRecords().filter((r) => !this.outOfSight(placeOf(r)));
 					// (Not what she deleted in Obsidian beside the question, which only waits for its turn or for the server. What another program
 					// deleted meanwhile comes too: it's what she means by "them".)
-					const hers = ({ fileId }: TreeRecord) => {
-						const by = this.judged.get(fileId) ?? this.toldGone.get(fileId)?.by;
-						return !this.heldDeletes.has(fileId) && by !== 'another' && (!!by || this.judged.has(fileId) || !!this.tree.leftFile(fileId));
-					};
-					const missing = kept.filter((r) => this.missingOn(onDisk, r, placeOf(r)) && !this.unsettled(r) && !hers(r));
+					const missing = kept.filter((r) => this.missingOn(onDisk, r, placeOf(r)) && !this.unsettled(r) && !this.isHerDelete(r));
 					// (One that may be another that was moved comes too: then it's there twice, and none is lost.)
 					const { sure: moved } = await this.elsewhereFor(missing, entries, placeOf);
 					const come = missing.filter((r) => !moved.has(placeOf(r)));
@@ -7629,6 +7634,15 @@ export class SyncEngine {
 				}
 			})
 		);
+	}
+
+	/**
+	 * Whether a missing file was deleted by this person: in Obsidian, or as one of a few that may go. Not one that is asked about, that
+	 * another program deleted, or that nothing is known of yet (it may be moved, or have gone with all of the vault).
+	 */
+	private isHerDelete({ fileId }: TreeRecord): boolean {
+		const by = this.judged.get(fileId) ?? this.toldGone.get(fileId)?.by;
+		return !this.heldDeletes.has(fileId) && by !== 'another' && (!!by || this.judged.has(fileId) || !!this.tree.leftFile(fileId));
 	}
 
 	/** Whatever the next pass finds missing is deleted, however much it is. */
@@ -9069,19 +9083,36 @@ export class SyncEngine {
 		const stat = await this.ports.fs.stat(rec.path);
 		// An edit of a note already read in is in its record too.
 		const inDocument = rec.kind === 'note' && this.ctx.notTaken(rec.fileId);
-		if (!stat || (!inDocument && stat.mtime === rec.mtime && stat.size === rec.size)) return;
+		if (!stat) {
+			// Moved with its move not known here yet, or gone with all of the vault: what is in the document alone is nowhere else.
+			if (inDocument && !this.api.forAgent && !this.isHerDelete(rec)) await this.keepTyped(rec);
+			return;
+		}
+		if (!inDocument && stat.mtime === rec.mtime && stat.size === rec.size) return;
 		if (rec.kind === 'note') {
 			const text = await this.ports.fs.readText(rec.path);
 			// → GOTCHA: a person's tab saves what all have too, and its record hears of that only as it closes. What was typed last is in
 			//   the document alone, and what isn't sent is told by that (`isOnlyHere`), not by the file.
 			const typed = this.api.forAgent ? text : await this.notes.text(rec.fileId);
 			const isEdited = (await textHash(text)) !== rec.hash && (this.api.forAgent || (text !== typed && !this.ctx.held.has(rec.fileId)));
-			for (const kept of new Set([...(inDocument ? [typed] : []), ...(isEdited ? [text] : [])])) await this.saveUnsaved(rec.path, kept);
+			if (inDocument) await this.keepTyped(rec, typed);
+			if (isEdited) await this.saveUnsaved(rec.path, text);
 		} else {
 			const { hash } = await this.ctx.transfers.hashFile(rec.path);
 			if (hash === rec.hash) return;
 			await putAside(this.ctx, rec.path, hash, stat);
 		}
+	}
+
+	/**
+	 * Keeps what a note's document has aside, which the server never took. Not where they were given up already, and Obsidian ended before the
+	 * lists said so: the document is the server's by then.
+	 * → GOTCHA: a document that is as the note was last recorded can have such words all the same: read in without a connection, they're in its record.
+	 */
+	private async keepTyped(rec: TreeRecord, typed?: string): Promise<void> {
+		typed ??= await this.notes.text(rec.fileId);
+		if (rec.mtime === GIVES_WAY && (await textHash(typed)) === rec.givesWayTo) return;
+		await this.saveUnsaved(rec.path, typed);
 	}
 
 	/**
@@ -9097,13 +9128,26 @@ export class SyncEngine {
 	 * Writes a note's text that the server never took to `.oxidian/unsaved/`, and says so. Kept there already (a retry while the
 	 * file is locked), it isn't announced again; `flush` still tells of it.
 	 * @param as - the path it's kept under, when not its own
+	 * @returns the copy's path, and whether it was `there` before
 	 */
-	private async saveUnsaved(path: string, text: string, as = path): Promise<void> {
-		const { copy, there } = await unsavedCopy(this.ctx, as, async (at) => (await this.ports.fs.readText(at)) === text);
-		this.movedAside.set(path, copy);
-		if (there) return;
-		await this.ports.fs.writeText(copy, text);
-		this.events.emit('unsaved', { path, copy });
+	private async saveUnsaved(path: string, text: string, as = path): Promise<{ copy: string; there: boolean }> {
+		const kept = await unsavedCopy(this.ctx, as, async (at) => (await this.ports.fs.readText(at)) === text);
+		this.movedAside.set(path, kept.copy);
+		if (kept.there) return kept;
+		await this.writeUnsaved(kept.copy, text);
+		this.events.emit('unsaved', { path, copy: kept.copy });
+		return kept;
+	}
+
+	/** Writes a copy of the app's own in `.oxidian/unsaved/`. On a full disk nothing is left of it: each later try would begin one more. */
+	private async writeUnsaved(copy: string, text: string): Promise<void> {
+		try {
+			await this.ports.fs.writeText(copy, text);
+		} catch (e) {
+			// PROPAGATE. (RECOVER: one that can't be removed either stays, begun as it is.)
+			await this.ports.fs.remove(copy, false).catch(() => undefined);
+			throw e;
+		}
 	}
 
 	/**
@@ -9130,11 +9174,25 @@ export class SyncEngine {
 		const rec = this.tree.byFile(fileId);
 		if (!rec) return;
 		const stat = await this.ports.fs.stat(rec.path);
-		// The note's own text here, taken as the server's replaces it: in an open editor it can be ahead of the disk.
+		// (Deleted by her, it went with what was in it. One that is missing without that may be moved, or have gone with all of the vault. On an
+		// agent's machine, only what was asked for again.)
+		const isKept = () => !!stat || (this.api.forAgent ? this.isWanted(rec) : !this.isHerDelete(rec));
+		// The note's own text here, taken before the server's replaces it: in an open editor it can be ahead of the disk.
 		let text: string | null = null;
+		let aside: { copy: string; there: boolean } | undefined;
+		const keep = async (mine: string, theirs: string | null): Promise<void> => {
+			text = mine;
+			if (this.api.forAgent || mine === theirs || !isKept()) return;
+			// Typed on while its copy was written: that copy is a moment old, and gets the rest.
+			if (aside && !aside.there) return this.writeUnsaved(aside.copy, mine);
+			aside = await this.saveUnsaved(rec.path, mine);
+			// Should Obsidian end before the server's text is in the file, the next look puts it there. So it does where Git keeps the file just now,
+			// once the folder is no repository any more.
+			if (stat && !rec.placeholder) await this.tree.set({ ...rec, mtime: GIVES_WAY, givesWayTo: await textHash(theirs ?? '') });
+		};
 		let failed: unknown;
 		try {
-			await this.notes.reset(fileId, (t) => (text = t));
+			await this.notes.reset(fileId, keep);
 		} catch (e) {
 			// PROPAGATE, on an agent's machine below: the server's copy can't be had (this workspace may not see the note any more, or
 			// the network is gone), and this device's is thrown away all the same. What was refused is kept first.
@@ -9143,13 +9201,17 @@ export class SyncEngine {
 		}
 		const theirs = failed === undefined ? await this.notes.text(fileId).catch(() => null) : null;
 		const disk = stat ? await this.ports.fs.readText(rec.path) : null;
-		// On an agent's machine a save not read in yet (held, or made since) isn't in the document, unless an editor owns the file; and
+		// A save not read in yet (held, or made since) isn't in the document, unless an editor owns the file or is letting go of it; and
 		// words typed last may be in the document alone. Both are kept, but for what had reached the server anyway.
-		const later = this.api.forAgent && disk !== null && !this.ctx.held.has(fileId) && (await textHash(disk)) !== rec.hash;
-		const mine = new Set([later ? disk : null, text ?? disk]);
-		// (Of one that is missing, only what was asked for again: deleted here, it went with what was in it.)
-		for (const kept of mine) if ((stat || this.isWanted(rec)) && kept !== null && kept !== theirs) await this.saveUnsaved(rec.path, kept);
-		this.events.emit('refused', { path: rec.path, code });
+		const later = disk !== null && !this.ctx.held.has(fileId) && !this.ctx.letGo.has(fileId) && (await textHash(disk)) !== rec.hash;
+		const mine = new Set([later ? disk : null, text === null || this.api.forAgent ? (text ?? disk) : null]);
+		for (const kept of mine) {
+			if (!isKept() || kept === null || kept === theirs) continue;
+			const copy = await this.saveUnsaved(rec.path, kept);
+			// (What another program saved meanwhile isn't what was refused.)
+			if (kept === text || !aside) aside = copy;
+		}
+		this.events.emit('refused', { path: rec.path, code, ...(aside ? { copy: aside.copy } : {}) });
 		if (failed !== undefined) {
 			// The file still has the refused text: a time no file has makes the next look put the server's there.
 			await this.tree.set({ ...rec, mtime: -1 });

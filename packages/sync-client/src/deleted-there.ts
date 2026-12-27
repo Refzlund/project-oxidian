@@ -107,10 +107,14 @@ export async function renamedAndGone(ctx: Ctx, rec: TreeRecord, at: string, isCl
 	const comesBack = rec.kind === 'note' && !isClosed && !ctx.madeEmpty.isBack(at) && (await ctx.api.takesBack());
 	await (isClosed ? ctx.madeEmpty.closed(at) : ctx.madeEmpty.stays(at, rec.fileId));
 	if (rec.kind !== 'note') return;
-	if (ctx.held.has(rec.fileId)) {
-		// What was typed last in its tab is in the document alone, and that goes with the record.
+	const isHeld = ctx.held.has(rec.fileId);
+	if (isHeld || (isClosed && ctx.notTaken(rec.fileId))) {
+		// What was typed last in its tab is in the document alone, and that goes with the record. (With no tab, what another program saved since
+		// is in the file alone.)
 		const [disk, text] = [await ctx.fs.readText(at), await ctx.notes.text(rec.fileId)];
-		if (disk !== text && !ctx.inQuestion.has(rec.fileId)) await ctx.fs.replaceText(at, disk, text);
+		const isBehind = isHeld ? !ctx.inQuestion.has(rec.fileId) : (await textHash(disk)) === rec.hash;
+		const isIn = disk === text || (isBehind && (await ctx.fs.replaceText(at, disk, text)));
+		if (isClosed && isIn) ctx.notes.giveUp(rec.fileId);
 	}
 	ctx.notes.letGo(rec.fileId, isClosed ? 'hidden' : DELETED_THERE);
 	if (comesBack) ctx.events.emit('stays', { path: at });
