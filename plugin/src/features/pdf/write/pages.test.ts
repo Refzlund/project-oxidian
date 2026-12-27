@@ -1,14 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef } from '@cantoo/pdf-lib'
+import { degrees, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import { corpusFile } from '../testing/corpus'
 import type { UserRect } from '../core/types'
 import { walkPage } from './content'
 import { PasswordChoiceError } from './encrypt'
 import { allShownText, allStrings, imagesIn, pageObjectsIn } from './file-contents-in-tests'
+import { exifSegment, quarters, segment, withSegments } from './jpeg-in-tests'
 import { readEncryption } from './load'
 import { addPageNumbers, addWatermark, choosePages, cropPages, displayFrame, mergePdfs, organisePages, planOrganise, organiseMap, planSplit, restoreCrops, roman, splitPdf } from './pages'
-import { fieldsOf, readWithPdfjs } from './pdfjs-in-tests'
+import { fieldsOf, readWithPdfjs, testRenderer } from './pdfjs-in-tests'
 import { latin1 } from './streams'
 
 type Pdf = Awaited<ReturnType<typeof readWithPdfjs>>
@@ -447,5 +448,50 @@ describe('watermarks', () => {
 			const [l, b, r, t] = images[0]
 			expect([Math.round((l + r) / 2), Math.round((b + t) / 2)]).toEqual([306, 396])
 		}
+	})
+
+	test('a photo is turned as it says it is, and is its picture alone', async () => {
+		const names = { red: [255, 0, 0], green: [0, 200, 0], blue: [0, 0, 255], yellow: [255, 255, 0], white: [255, 255, 255] }
+		// (As a browser draws each, 16 × 8 pixels or 8 × 16.)
+		const seen = ['red green blue yellow', 'green red yellow blue', 'yellow blue green red', 'blue yellow red green', 'red blue green yellow', 'blue red yellow green', 'yellow green blue red', 'green yellow red blue']
+		const renderer = testRenderer()
+		for (const turn of [0, 90]) {
+			const blank = await PDFDocument.create()
+			blank.addPage([100, 100]).setRotation(degrees(turn))
+			const empty = await blank.save()
+			for (const [i, expected] of seen.entries()) {
+				const photo = withSegments(quarters, exifSegment(i + 1), segment(0xfe, 'A comment'))
+				const [w, h] = i < 4 ? [40, 20] : [40, 80]
+				const { bytes } = await addWatermark(empty, { image: { bytes: photo, width: w }, opacity: 1, layer: i % 2 ? 'under' : 'over' })
+				const { width, data } = await renderer.renderPage(bytes, 1, 72)
+				/** The colour at a point of the page as it's displayed (the renderer draws it unturned). */
+				const at = (x: number, y: number) => {
+					const [px, py] = turn ? [y, 99 - x] : [x, y]
+					const from = (py * width + px) * (data.length / (width * 100))
+					return Object.entries(names).find(([, colour]) => colour.every((v, c) => Math.abs(v - data[from + c]) < 30))?.[0]
+				}
+				const [l, r, t, b] = [50 - w / 2, 49 + w / 2, 50 - h / 2, 49 + h / 2]
+				expect({ turn, orientation: i + 1, seen: [at(l + 3, t + 3), at(r - 3, t + 3), at(l + 3, b - 3), at(r - 3, b - 3)].join(' ') }).toEqual({ turn, orientation: i + 1, seen: expected })
+				expect([at(l - 3, 50), at(r + 3, 50), at(50, t - 3), at(50, b + 3)]).toEqual(['white', 'white', 'white', 'white'])
+				const pictures = (await PDFDocument.load(bytes)).context.enumerateIndirectObjects().flatMap(([, object]) => (object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype')) === PDFName.of('Image') ? [new Uint8Array(object.contents)] : []))
+				expect(pictures).toEqual([quarters])
+			}
+		}
+		await renderer.close()
+	})
+
+	test('a tab and a space its font lacks are spaces, where the mark is as wide as it’s drawn', async () => {
+		const blank = await PDFDocument.create()
+		blank.addPage([600, 200])
+		const bytes = await blank.save()
+		const spaced = async (text: string) => {
+			const boxes: UserRect[] = []
+			const copy = (await addWatermark(bytes, { text })).bytes
+			walkPage((await PDFDocument.load(copy)).getPage(0), (event) => event.kind === 'glyph' && boxes.push(event.box))
+			return { texts: await texts(await readWithPdfjs(copy)), boxes }
+		}
+		const plain = await spaced('TOP SECRET')
+		expect(plain.texts).toEqual(['TOP SECRET'])
+		for (const text of ['TOP\tSECRET', 'TOP\u202fSECRET', 'TOP SE\u00adCRET']) expect(await spaced(text)).toEqual(plain)
 	})
 })

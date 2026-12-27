@@ -19,9 +19,11 @@
 	  caller's call (`load.ts` `isSigned`, `hasXfa`). These functions always return new bytes.
 */
 
-import { degrees, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFObjectCopier, PDFRef, PDFString, rgb, StandardFonts, type PDFFont, type PDFImage, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
+import { concatTransformationMatrix, degrees, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFObjectCopier, PDFRef, PDFString, popGraphicsState, pushGraphicsState, rgb, rotateDegrees, scale, StandardFonts, translate, type PDFFont, type PDFImage, type PDFObject, type PDFPage } from '@cantoo/pdf-lib'
 import type { PageNumber, UserPoint, UserRect } from '../core/types'
+import { wordsIn } from './annotations'
 import { addPassword, applyPasswordChoice, requirePasswordChoice, type PasswordChoice, type PasswordOptions } from './encrypt'
+import { pictureOnly, uprightMatrix } from './jpeg'
 import { openForWrite } from './load'
 import { cutPagesOutsideTree, drawAppearanceIntoPage, dropUnreferenced, materializeInherited, pageIndexByRef, pointAt, pointsInside, pruneResources, pruneStructTree, readOutline, remapOutline, targetOf, writeOutline, type OutlineToWrite } from './objects'
 
@@ -827,12 +829,16 @@ export async function addWatermark(bytes: Uint8Array, mark: WatermarkOptions, op
 	const { doc, encryption } = await openInput(bytes, options)
 	const font = await doc.embedFont(StandardFonts.HelveticaBold)
 	let image: PDFImage | undefined
-	if (mark.image) image = mark.image.bytes[0] === 0x89 ? await doc.embedPng(mark.image.bytes) : await doc.embedJpg(mark.image.bytes)
+	if (mark.image) image = mark.image.bytes[0] === 0x89 ? await doc.embedPng(mark.image.bytes) : await doc.embedJpg(pictureOnly(mark.image.bytes))
+	// (A photo that says it's turned: a PDF doesn't read that.)
+	const upright = mark.image && uprightMatrix(mark.image.bytes)
+	const isSideways = !!upright && upright[0] === 0
+	const text = wordsIn(font, mark.text ?? '')
 	const size = mark.fontSize ?? 48
 	const angle = mark.angle ?? 0
 	const opacity = mark.opacity ?? 0.3
-	const width = image ? mark.image!.width : font.widthOfTextAtSize(mark.text!, size)
-	const height = image ? (width * image.height) / image.width : font.heightAtSize(size, { descender: false })
+	const width = image ? mark.image!.width : font.widthOfTextAtSize(text, size)
+	const height = image ? isSideways ? (width * image.width) / image.height : (width * image.height) / image.width : font.heightAtSize(size, { descender: false })
 	for (const number of choosePages(mark.pages ?? 'all', doc.getPageCount())) {
 		const page = doc.getPage(number - 1)
 		const frame = displayFrame(rectOf(page.getCropBox()), page.getRotation().angle)
@@ -852,8 +858,12 @@ export async function addWatermark(bytes: Uint8Array, mark: WatermarkOptions, op
 			const oy = cy - (Math.sin(radians) * width) / 2 - (Math.cos(radians) * height) / 2
 			const origin = frame.toUser(ox, oy)
 			const rotate = degrees(frame.turn + angle)
-			if (image) page.drawImage(image, { x: origin.x, y: origin.y, width, height, rotate, opacity })
-			else page.drawText(mark.text!, { x: origin.x, y: origin.y, size, font, color: colorOf(mark.color ?? '#888888'), opacity, rotate })
+			if (image && upright) {
+				page.pushOperators(pushGraphicsState(), translate(origin.x, origin.y), rotateDegrees(frame.turn + angle), scale(width, height), concatTransformationMatrix(...upright))
+				page.drawImage(image, { x: 0, y: 0, width: 1, height: 1, opacity })
+				page.pushOperators(popGraphicsState())
+			} else if (image) page.drawImage(image, { x: origin.x, y: origin.y, width, height, rotate, opacity })
+			else page.drawText(text, { x: origin.x, y: origin.y, size, font, color: colorOf(mark.color ?? '#888888'), opacity, rotate })
 		}
 		if (mark.layer === 'under') moveNewContentFirst(page)
 	}
