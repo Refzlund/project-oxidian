@@ -595,10 +595,10 @@ export class BlockDrawing extends MarkdownRenderChild {
 				},
 				// A new or deleted thread: the block (its pin) and the thread's lines, one undo step of the note.
 				writeWithBlock: async (drawing, section, anchor) => {
-					const source = innerSource(drawing)
+					const isDrawingNote = this.#isDrawingNote()
+					const source = this.#sourceWith(this.#text, drawing, isDrawingNote)
 					// (Left before writing: Live Preview draws the block anew while the write lands.)
 					expectRedraw(ctx.sourcePath, source, { thread: anchor.kind === 'add' ? anchor.thread : null })
-					const isDrawingNote = this.#isDrawingNote()
 					try {
 						this.#text = await writeNoteComments(plugin, ctx.sourcePath, section, {
 							kind: anchor.kind,
@@ -659,11 +659,24 @@ export class BlockDrawing extends MarkdownRenderChild {
 		return text.slice(0, block.from) + drawingBlock(drawing) + text.slice(block.to)
 	}
 
+	/**
+	 * What stands between this block's fences once `#rewritten` put `drawing` into `text`: the block is found by it from then on.
+	 * (A drawing note's own drawing keeps the lines of a shape that aren't shown, `record-lines.ts`.)
+	 */
+	#sourceWith(text: string, drawing: ParsedDrawing, isDrawingNote: boolean): string {
+		const isOwn = isDrawingNote && findDrawingBlocks(text)[0]?.from === this.#locate(text)?.from
+		return innerSource(drawing, isOwn ? this.#source : undefined)
+	}
+
 	async #write(drawing: ParsedDrawing, final: boolean) {
 		const isDrawingNote = this.#isDrawingNote()
-		const ok = await this.#note.change((text) => this.#rewritten(text, drawing, isDrawingNote), final)
+		let source = this.#source
+		const ok = await this.#note.change((text) => {
+			source = this.#sourceWith(text, drawing, isDrawingNote)
+			return this.#rewritten(text, drawing, isDrawingNote)
+		}, final)
 		if (!ok) throw new BlockGone('The drawing block was not found in the note any more')
-		this.#source = innerSource(drawing)
+		this.#source = source
 	}
 
 	async #moveToNote(drawing: ParsedDrawing) {
@@ -680,8 +693,8 @@ export class BlockDrawing extends MarkdownRenderChild {
 }
 
 /** A drawing's block text between its fences, as the code block processor passes it. */
-function innerSource(drawing: ParsedDrawing): string {
-	return drawingBlock(drawing).split('\n').slice(1, -1).join('\n')
+function innerSource(drawing: ParsedDrawing, over?: string): string {
+	return drawingBlock(drawing, over).split('\n').slice(1, -1).join('\n')
 }
 
 function waitForMetadata(plugin: OxidianPlugin, file: TFile, timeoutMs = 3000): Promise<void> {

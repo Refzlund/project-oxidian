@@ -2,7 +2,8 @@ import { describe, expect, mock, test } from 'bun:test'
 import { EditorState, Transaction, type TransactionSpec } from '@codemirror/state'
 import { appendLines, applyEdits, readLines, type Edit } from '@oxidian/comments/section'
 import { defaultSettings } from '../../settings/settings'
-import { drawingBlock, findDrawingBlocks, type ParsedDrawing } from './format'
+import { drawingBlock, findDrawingBlocks, newDrawingNote, readDrawingNote, writeDrawingNote, type ParsedDrawing } from './format'
+import type { DrawingElement } from './model'
 
 /*
 	An `oxidian-drawing` block's comments (`BlockDrawing`) go into the note holding it (`comments/hosts/note-comments.ts`):
@@ -20,7 +21,11 @@ class ElementStandIn {
 	toggleClass() {}
 	toggle() {}
 	empty() {}
-	addEventListener() {}
+	/** A double click on the picture drawn last: editing it begins. */
+	static opens: (event: unknown) => void = () => {}
+	addEventListener(type: string, listener: (event: unknown) => void) {
+		if (type === 'dblclick') ElementStandIn.opens = listener
+	}
 	querySelector() {
 		return null
 	}
@@ -115,10 +120,11 @@ const placeholderEngine = { placeholderOf: () => ({ size: 10 }), placeholderMayC
 
 /**
  * A block in `Plan.md`, with `Plan.md` open in an editor (read-only when asked, or none when `closed`) and
- * comments set up; `live`: the editor a real editor state, `engine`: sync's files on demand.
+ * comments set up; `live`: the editor a real editor state, `engine`: sync's files on demand, `drawingNote`: the text of a drawing
+ * note, which this block is the drawing of.
  */
-async function blockInOpenNote(readOnly = false, closed = false, { live: isLive = false, engine }: { live?: boolean; engine?: typeof placeholderEngine } = {}) {
-	const onDisk = `# Plan\n\n${drawingBlock({ version: 1, elements: [] })}\n`
+async function blockInOpenNote(readOnly = false, closed = false, { live: isLive = false, engine, drawingNote }: { live?: boolean; engine?: typeof placeholderEngine; drawingNote?: string } = {}) {
+	const onDisk = drawingNote ?? `# Plan\n\n${drawingBlock({ version: 1, elements: [] })}\n`
 	const disk = { text: onDisk, writes: 0 }
 	const scopes: string[] = []
 	const cm = editorWith(onDisk, readOnly)
@@ -138,7 +144,7 @@ async function blockInOpenNote(readOnly = false, closed = false, { live: isLive 
 				return disk.text
 			}
 		},
-		metadataCache: { ...noEvents, getFileCache: () => null },
+		metadataCache: { ...noEvents, getFileCache: () => (drawingNote ? { frontmatter: { 'oxidian-drawing': true } } : null) },
 		workspace: { ...noEvents, getLeavesOfType: (type: string) => (type === 'markdown' && !closed ? [{ view }] : []), trigger: () => {} },
 		keymap: { pushScope: () => void scopes.push('pushed'), popScope() {} },
 		scope: {}
@@ -230,6 +236,40 @@ function editorPins(session: SessionStandIn) {
 }
 
 const newPin = { kind: 'add', thread: 't0000001', draft: { at: { x: 0, y: 0 }, spot: { x: 5, y: 6 } } }
+
+describe('a drawing note open as Markdown, with two lines of one shape that people changed at the same moment', () => {
+	const rect = (id: string, text: string) => ({ id, type: 'rectangle', x: 0, y: 0, w: 1, h: 1, text }) as DrawingElement
+	const written = writeDrawingNote(newDrawingNote(), { version: 1, elements: [rect('r1', 'One'), rect('s1', 'Other')] })
+	const drawingNote = written.replace('\n{"id":"s1"', `\n${JSON.stringify(rect('r1', 'Two'))}\n{"id":"s1"`)
+	const blockOf = (text: string) => {
+		const [{ from, to }] = findDrawingBlocks(text)
+		return text.slice(from, to).split('\n').slice(1, -1).join('\n')
+	}
+
+	test('a comment: both lines stay, and the block drawn anew goes on editing', async () => {
+		const { disk, comments, session, scopes, redrawn } = await blockInOpenNote(false, true, { drawingNote })
+		session.drawing = readDrawingNote(drawingNote).drawing
+		editorPins(session)
+		await comments.write({ section: (text: string) => [appendLines(text, [thread])], anchor: newPin, undoable: true })
+		expect(disk.text).toContain('"text":"Two"')
+		const pushed = scopes.length
+		await redrawn(blockOf(disk.text))
+		expect(scopes.length).toBe(pushed + 1)
+	})
+
+	test('changed and saved again and again, it is found each time', async () => {
+		const { disk, session } = await blockInOpenNote(false, true, { drawingNote })
+		for (const x of [10, 20, 30]) {
+			ElementStandIn.opens({ preventDefault() {}, stopPropagation() {} })
+			await Bun.sleep(5)
+			session.changed({ ...session.drawing, elements: session.drawing.elements.map((el) => (el.id === 's1' ? { ...el, x } : el)) })
+			;(session.host as { done(): void }).done()
+			await Bun.sleep(5)
+			expect(readDrawingNote(disk.text).drawing.elements[1].x).toBe(x)
+			expect(disk.text).toContain('"text":"Two"')
+		}
+	})
+})
 
 describe("a drawing block's new comment with its note open in Live Preview (mutant: the block still unsaved when it goes)", () => {
 	test('one editor step carries its pin and lines; the old block, unloaded while that lands, saves nothing on its way out', async () => {
