@@ -23,6 +23,10 @@ export const MAX_SIZE = 1_000_000;
 /** Somewhere work is charged: `spend` throws (unsure) once the budget behind it is gone. */
 export interface Meter {
 	spend(units: number): void;
+	/** As `spend`, but nothing is thrown: for what was done already. */
+	take(units: number): void;
+	/** Whether it's gone, here or in what stands behind it: whatever is spent next throws. */
+	readonly spent: boolean;
 }
 
 /**
@@ -45,6 +49,15 @@ export class WorkBudget implements Meter {
 		this.left -= units;
 		if (this.left < 0) unsure('a filter that needs more work than the server allows');
 		this.parent?.spend(units);
+	}
+
+	take(units: number): void {
+		this.left -= units;
+		this.parent?.take(units);
+	}
+
+	get spent(): boolean {
+		return this.left < 0 || (this.parent?.spent ?? false);
 	}
 }
 

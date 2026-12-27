@@ -1,5 +1,5 @@
 import { FilterSyntaxError } from '../expr';
-import { patternTooLarge } from '../pattern-limits';
+import { patternTooLarge, type PatternRoom } from '../pattern-limits';
 import { unsure } from './dates';
 import type { RegexValue } from './values';
 import { charge } from './work';
@@ -25,11 +25,13 @@ import { charge } from './work';
 
 /**
  * @description A regular expression as a filter or formula writes it, made ready to run: the one way a pattern becomes one.
- * @throws FilterSyntaxError for one JavaScript refuses (Obsidian can't read it either), or one too long or nested
- *   too deep (pattern-limits.ts), which is told before JavaScript is asked
+ * @param room - what the regular expressions read together may still take
+ * @throws FilterSyntaxError for one JavaScript refuses (Obsidian can't read it either), or one too long, nested too
+ *   deep, or one too many (pattern-limits.ts), which is told before JavaScript is asked
  */
-export function readPattern(pattern: string, flags: string): RegExp {
+export function readPattern(pattern: string, flags: string, room?: PatternRoom): RegExp {
 	if (patternTooLarge(pattern, flags)) throw new FilterSyntaxError('a regular expression too long or nested too deep');
+	if (room && !room.takes(pattern, flags)) throw new FilterSyntaxError('more regular expressions than can be read');
 	try {
 		return new RegExp(pattern, flags);
 	} catch {

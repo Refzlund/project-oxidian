@@ -16,6 +16,29 @@ export function patternTooLarge(pattern: string, flags = ''): boolean {
 	return pattern.length > longest || nestedTooDeep(pattern, flags);
 }
 
+/** What the regular expressions of one filter, or of one base's formulas, may take together, in characters (`PatternRoom`). */
+const together = 10_000;
+/** What an escape counts with the `u` or `v` flag, where `\p{L}` or `\W` is made of every character there is. */
+const wide = 50;
+
+/**
+ * How much the regular expressions of one filter, or of one base's formulas, may still take. Making one ready to run costs by
+ * its length, far more than running it on a note, and again each time the server loads the filter: so all of them together
+ * stay a small part of a second.
+ */
+export class PatternRoom {
+	private left = together;
+
+	/** Whether there's room for this one, which it then takes up. */
+	takes(pattern: string, flags: string): boolean {
+		const escapes = /[uv]/.test(flags) ? pattern.split('\\').length - 1 : 0;
+		const costs = pattern.length + escapes * wide;
+		if (costs > this.left) return false;
+		this.left -= costs;
+		return true;
+	}
+}
+
 /** Whether its groups are nested too deep, read from its text in one pass. */
 function nestedTooDeep(pattern: string, flags: string): boolean {
 	const classesNest = flags.includes('v');

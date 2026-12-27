@@ -194,15 +194,23 @@ export const RevokeDeviceRequest = v.object({ deviceId: id });
 /** A device has shown its person's notices up to this one. */
 export const SeenRequest = v.object({ id: v.pipe(v.number(), v.integer(), v.minValue(0)) });
 
-/** An owner's sharing rules, in order. The filter is checked by the server with the `filters` package. */
+/**
+ * An owner's sharing rules, in order. The filter is checked by the server with the `filters` package, its length too
+ * (`LIMITS.filterChars`): so one that's too long is answered `too-large`, not `bad-request`.
+ */
 export const RuleSchema = v.object({
 	id: v.optional(v.pipe(v.string(), v.maxLength(64)), ''),
-	filter: v.union([v.pipe(v.string(), v.maxLength(4000)), v.record(v.string(), v.unknown())]),
+	filter: v.union([v.string(), v.record(v.string(), v.unknown())]),
 	who: v.union([v.literal('everyone'), v.pipe(v.array(id), v.maxLength(500))]),
 	level: v.picklist(['hidden', 'read', 'edit'])
 });
 export const RulesRequest = v.object({ rules: v.pipe(v.array(RuleSchema), v.maxLength(200)) });
 export type RuleInput = v.InferOutput<typeof RuleSchema>;
+/**
+ * A rule as the server has it. `unread`: why it can't be read, in words, though it was saved once (a limit came later): until
+ * its owner mends or deletes it, it hides all their files from those it's for. Its filter is then a text in any case, a group's JSON.
+ */
+export type StoredRule = RuleInput & { unread?: string };
 
 /**
  * Marks one of the caller's files (by id) or folders (by path) Private, or clears that mark (`level` null). A
@@ -252,14 +260,14 @@ export const PathSettingRequest = v.object({
 export type PathSettingRequest = v.InferOutput<typeof PathSettingRequest>;
 
 /**
- * A standing question: the files matching `filter` (Bases filter subset), with the properties named in `props`
+ * A standing question: the files matching `filter` (Bases filter subset, `LIMITS.filterChars` long at most), with the properties named in `props`
  * (a lenient one with a `base` may name the base's formulas as `formula.X`: see the answer item's `props`), and
  * a note's text when small with `text`, or its fingerprint with `textHash`, optionally sorted and limited.
  * `zoneOffset`: minutes ahead of UTC, for `today()`.
  */
 export const SubscriptionSchema = v.object({
 	id,
-	filter: v.union([v.pipe(v.string(), v.minLength(1), v.maxLength(4000)), v.record(v.string(), v.unknown())]),
+	filter: v.union([v.pipe(v.string(), v.minLength(1), v.maxLength(LIMITS.filterChars)), v.record(v.string(), v.unknown())]),
 	props: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(200))), v.maxLength(50))),
 	text: v.optional(v.boolean()),
 	/**

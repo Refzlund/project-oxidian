@@ -71,7 +71,7 @@ function lex(src: string): Token[] {
 }
 
 /** What is said of an expression nested too deep, in either grammar. */
-export const TOO_DEEP = 'an expression nested too deep';
+export const TOO_DEEP = "This filter can't be read: it has too many brackets, lists or functions inside one another.";
 
 const PRECEDENCE: Record<string, number> = { '||': 1, '&&': 2, '==': 3, '!=': 3, '>': 4, '<': 4, '>=': 4, '<=': 4, '+': 5, '-': 5 };
 

@@ -123,6 +123,15 @@ export const LIMITS = {
 	personInviteMs: 7 * 24 * 3600_000,
 	/** Batcher: how often small writes go out. */
 	batchMs: 1000,
+	/**
+	 * The longest filter of a sharing rule or a subscription, all of it as JSON, in UTF-16 code units; one text or groups. A
+	 * calendar view's is the longest anything but a hand writes: its base's, of which the server reads 256 KB
+	 * (`BASE_READ_MAX`). It leaves room for 15,000 folders in a row.
+	 * → GOTCHA: servers up to 0.11.13 take a filter that is one text up to 4000 characters.
+	 */
+	filterChars: 500_000,
+	/** All of a person's sharing rules together, as JSON: each is asked of every file of theirs. */
+	rulesChars: 1_000_000,
 	/** A person's or a device's name, in UTF-16 code units after trimming (the server refuses longer). */
 	nameMax: 80,
 	/**

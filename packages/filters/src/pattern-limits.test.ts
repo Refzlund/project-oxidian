@@ -109,6 +109,50 @@ describe('a filter with such a regular expression', () => {
 	});
 });
 
+describe('all the regular expressions of a filter', () => {
+	/** So many parts, each with a regular expression of its own. */
+	const parts = (count: number, length: number, flags = '', what = 'a') => Array.from({ length: count }, (_, i) => `/${`${String(i).padStart(3, '0')} `.padEnd(length, what)}/${flags}.matches(note.Title)`);
+	const read = (count: number, length: number, flags?: string, what?: string) => count - skippedLeaves(lenient({ or: parts(count, length, flags, what) })).length;
+
+	test('take 10,000 characters together: the parts past that are skipped, and the rest is kept', () => {
+		expect([read(200, 50), read(201, 50), read(10, 1000), read(400, 1000)]).toEqual([200, 200, 10, 10]);
+		// (One that finds no room leaves it to those after it; and each filter has its own.)
+		expect(skippedLeaves(lenient({ or: [...parts(9, 1000), ...parts(3, 900), ...parts(1, 100)] })).length).toBe(2);
+		expect(read(200, 50)).toBe(200);
+	});
+
+	test('of which one that is made of every character there is takes more', () => {
+		expect([read(300, 10, 'u'), read(300, 10, 'u', '\\W'), read(300, 10, '', '\\W')]).toEqual([300, 62, 300]);
+	});
+
+	test('are each made ready to run once, for however many files', () => {
+		const made: string[] = [];
+		const Real = globalThis.RegExp;
+		globalThis.RegExp = new Proxy(Real, {
+			construct(target, args: [string, string]) {
+				made.push(String(args[0]));
+				return Reflect.construct(target, args);
+			}
+		});
+		try {
+			const filter = lenient('/^a$/.matches(note.Title) && note.Title.replace(/a/g, "b") == "b"');
+			const formulas = { Is: '/^[a]$/.matches(note.Title)' };
+			for (let i = 0; i < 5; i++) {
+				expect(matchesLenient(filter, NOTE)).toEqual({ value: true, thrown: [] });
+				expect(formulaValues(['Is'], NOTE, { formulas }).values).toEqual({ Is: true });
+			}
+		} finally {
+			globalThis.RegExp = Real;
+		}
+		expect(made.toSorted()).toEqual(['^[a]$', '^a$', 'a']);
+	});
+
+	test("so do those of a base's formulas", () => {
+		const formulas = Object.fromEntries(parts(12, 1000).map((text, i) => [`F${i}`, text]));
+		expect(formulaValues(Object.keys(formulas), NOTE, { formulas }).unsure).toEqual(['F10', 'F11']);
+	});
+});
+
 test("a base's formula with such a regular expression has no value the server can be sure of", () => {
 	const formulas = { Read: `/${nested(100)}/.matches(note.Title)`, Deep: `/${nested(101)}/.matches(note.Title)`, Long: `/${long(1001)}/.matches(note.Title)`, Over: 'formula.Deep' };
 	expect(formulaValues(['Read', 'Deep', 'Long', 'Over'], NOTE, { formulas })).toEqual({ values: { Read: true, Deep: null, Long: null, Over: null }, unsure: ['Deep', 'Long', 'Over'] });

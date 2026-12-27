@@ -1,5 +1,6 @@
 import { FilterSyntaxError, TOO_DEEP, visitAll } from '../expr';
 import { DEEPEST } from '../nesting';
+import type { PatternRoom } from '../pattern-limits';
 import { readPattern } from './regex';
 
 /*
@@ -27,7 +28,8 @@ export type BasesOp = '||' | '&&' | '==' | '!=' | '<' | '>' | '<=' | '>=' | '+' 
  */
 export type BasesExpr =
 	| { k: 'lit'; v: string | number | boolean | null }
-	| { k: 'regex'; pattern: string; flags: string }
+	/** `ready`: made ready to run when it was read, which costs far more than running it. */
+	| { k: 'regex'; pattern: string; flags: string; ready?: RegExp }
 	| { k: 'list'; items: BasesExpr[] }
 	| { k: 'ident'; name: string }
 	| { k: 'member'; target: BasesExpr; name: string }
@@ -41,7 +43,7 @@ export type BasesExpr =
 type Token =
 	| { t: 'num'; v: number }
 	| { t: 'str'; v: string }
-	| { t: 'regex'; pattern: string; flags: string }
+	| { t: 'regex'; pattern: string; flags: string; ready: RegExp }
 	| { t: 'id'; v: string }
 	| { t: 'word'; v: null | boolean }
 	| { t: 'op'; v: string };
@@ -61,7 +63,7 @@ const endsOperand = (tok: Token | undefined) =>
  * Splits an expression into tokens.
  * @throws FilterSyntaxError for text that is no token of the grammar
  */
-function lex(src: string): Token[] {
+function lex(src: string, room?: PatternRoom): Token[] {
 	const out: Token[] = [];
 	let i = 0;
 	while (i < src.length) {
@@ -88,9 +90,9 @@ function lex(src: string): Token[] {
 		}
 
 		if (c === '/' && !endsOperand(out[out.length - 1])) {
-			const regex = regexToken(src, i);
-			out.push({ t: 'regex', pattern: regex.pattern, flags: regex.flags });
-			i = regex.end;
+			const { end, ...regex } = regexToken(src, i, room);
+			out.push({ t: 'regex', ...regex });
+			i = end;
 			continue;
 		}
 
@@ -165,7 +167,7 @@ function decodeString(token: string): string {
  * a `/`), `/`, then flag letters.
  * @throws FilterSyntaxError for an unterminated literal, or one that can't be read (`readPattern`)
  */
-function regexToken(src: string, start: number): { pattern: string; flags: string; end: number } {
+function regexToken(src: string, start: number, room?: PatternRoom): { pattern: string; flags: string; ready: RegExp; end: number } {
 	let i = start + 1;
 	let inClass = false;
 	while (i < src.length && (inClass || src[i] !== '/')) {
@@ -178,8 +180,7 @@ function regexToken(src: string, start: number): { pattern: string; flags: strin
 	if (i >= src.length || src[i] !== '/' || i === start + 1) throw new FilterSyntaxError('unterminated regular expression');
 	const pattern = src.slice(start + 1, i);
 	const flags = /^[dgimsuyv]*/.exec(src.slice(i + 1))![0];
-	readPattern(pattern, flags);
-	return { pattern, flags, end: i + 1 + flags.length };
+	return { pattern, flags, ready: readPattern(pattern, flags, room), end: i + 1 + flags.length };
 }
 
 /** Binding strength of each binary operator; higher binds tighter. */
@@ -202,13 +203,14 @@ const LEVEL: Record<string, number> = {
 /**
  * @description Parses a filter leaf or formula in Obsidian 1.15.1's Bases grammar (see the section above).
  * @param src - the expression's text
+ * @param room - what the regular expressions of the filter or base it's part of may still take
  * @returns its tree
  * @throws FilterSyntaxError for text this grammar doesn't read, including calls on anything but a name or a
  *   `.name` (`f(1)(2)`, which Obsidian refuses too), and for an expression nested too deep (nesting.ts)
  * @example parseBases('For != link("Malte Arthur Refslund", "Arthur")')
  */
-export function parseBases(src: string): BasesExpr {
-	const tokens = lex(src);
+export function parseBases(src: string, room?: PatternRoom): BasesExpr {
+	const tokens = lex(src, room);
 	let pos = 0;
 	// How far down what's being read is, counted as parseExpr does (expr.ts).
 	let depth = 0;
@@ -237,7 +239,7 @@ export function parseBases(src: string): BasesExpr {
 		const tok = tokens[pos++];
 		if (!tok) throw new FilterSyntaxError('unexpected end');
 		if (tok.t === 'num' || tok.t === 'str' || tok.t === 'word') return { k: 'lit', v: tok.v };
-		if (tok.t === 'regex') return { k: 'regex', pattern: tok.pattern, flags: tok.flags };
+		if (tok.t === 'regex') return { k: 'regex', pattern: tok.pattern, flags: tok.flags, ready: tok.ready };
 		if (tok.t === 'id') return { k: 'ident', name: tok.v };
 		if (tok.v === '(') {
 			const e = binary(0);

@@ -1,13 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import type { FileFacts } from '@oxidian/protocol';
+import { LIMITS, type FileFacts } from '@oxidian/protocol';
 import {
 	dependsOnTime,
+	FILE_WORK,
 	formulaValues,
 	matchesLenient,
 	matchesOrError,
 	ofNewFiles,
 	parseFilter,
 	skippedLeaves,
+	WorkBudget,
 	type FilterFile,
 	type Result,
 	type FilterAst,
@@ -17,6 +19,8 @@ import {
 const facts: FileFacts = { properties: { Title: 'a' }, tags: [], links: [], embeds: [], hasCode: false };
 const NOTE: FilterFile = { path: 'Calendar/Dinner.md', facts };
 
+const tooManyBrackets = "This filter can't be read: it has too many brackets, lists or functions inside one another.";
+const tooManyGroups = "This filter can't be read: it has groups inside groups more than 500 deep.";
 /** Far past what may be nested. */
 const absurd = 100_000;
 const wrapped = (depth: number, open: string, close: string, inside = 'true') => open.repeat(depth) + inside + close.repeat(depth);
@@ -49,6 +53,8 @@ const rows: [string, (count: number) => string, boolean][] = [
 	['==', (count) => `true${' == true'.repeat(count)}`, true],
 	['methods', (count) => `note.Title${'.lower()'.repeat(count)} == "a"`, true]
 ];
+/** Far past what may stand inside one another in an expression that isn't too long for it. */
+const deep = 15_000;
 /** As many as were always read. */
 const flat = 15_000;
 
@@ -68,7 +74,7 @@ describe('an expression nested too deep', () => {
 				const deepest = read(written(most), use);
 				if (!deepest.ok) throw new Error(`${use}: ${deepest.error.error}`);
 				expect(matchesOrError(deepest.value, NOTE).ok).toBe(true);
-				for (const count of [most + 1, absurd]) expect(refusal(written(count), use)).toBe('an expression nested too deep');
+				for (const count of [most + 1, deep]) expect(refusal(written(count), use)).toBe(tooManyBrackets);
 			}
 		});
 
@@ -81,7 +87,7 @@ describe('an expression nested too deep', () => {
 				return { skipped: skippedLeaves(filter.value).length, ...matchesLenient(filter.value, { ...NOTE, path }) };
 			};
 			expect(at(most, NOTE.path)).toMatchObject({ skipped: 0, thrown: [] });
-			for (const count of [most + 1, 20_000]) {
+			for (const count of [most + 1, deep]) {
 				expect(at(count, NOTE.path)).toEqual({ skipped: 1, value: true, thrown: [] });
 				expect(at(count, 'Lists/Dinner.md').value).toBe(false);
 			}
@@ -89,17 +95,22 @@ describe('an expression nested too deep', () => {
 	}
 
 	test('in a formula: it has no value the server can be sure of', () => {
-		const formulas = { Fine: wrapped(400, 'if(true, ', ')', '7'), Deep: wrapped(absurd, 'if(true, ', ')', '7') };
+		const formulas = { Fine: wrapped(400, 'if(true, ', ')', '7'), Deep: wrapped(deep, 'if(true, ', ')', '7') };
 		expect(formulaValues(['Fine', 'Deep'], NOTE, { formulas })).toEqual({ values: { Fine: 7, Deep: null }, unsure: ['Deep'] });
 	});
 
 	test("many of anything side by side is none too deep: a list's items, a function's values, a name of many parts", () => {
-		const wide = [`[${'"a", '.repeat(absurd)}"b"].contains("b")`, `"b".containsAny(${'"a", '.repeat(5000)}"b")`, `note${'.Title'.repeat(absurd)} == "a" || true`];
+		const many = 50_000;
+		const wide = [`[${'"a", '.repeat(many)}"b"].contains("b")`, `"b".containsAny(${'"a", '.repeat(5000)}"b")`, `note${'.Title'.repeat(many)} == "a" || true`, `note${'["Title"]'.repeat(many)} == "a" || true`];
 		for (const leaf of wide) {
 			const filter = read({ or: [leaf] }, 'rule');
 			expect(filter.ok && matchesOrError(filter.value, NOTE).ok).toBe(true);
 		}
-		expect(read({ or: Array.from({ length: absurd }, () => 'true') }, 'rule').ok).toBe(true);
+		// (Read in one pass, and not each name with all before it: that took seconds.)
+		const started = performance.now();
+		expect(read(wide[3], 'rule').ok).toBe(true);
+		expect(performance.now() - started).toBeLessThan(1000);
+		expect(read({ or: Array.from({ length: many }, () => 'true') }, 'rule').ok).toBe(true);
 	});
 });
 
@@ -202,12 +213,90 @@ describe('a filter of groups nested too deep', () => {
 					expect(matchesOrError(deepest.value, NOTE)).toEqual({ ok: true, value: true });
 					expect(ofNewFiles(deepest.value, { in: 'Calendar' }).yes).toBe(true);
 				}
-				for (const depth of [501, 3000, absurd]) expect(refusal(groups(kind, depth), use)).toBe('a filter nested too deep');
+				for (const depth of [501, 3000, absurd]) expect(refusal(groups(kind, depth), use)).toBe(tooManyGroups);
 			}
 		});
 	}
 
 	test('and so is one whose deep part is no group at all', () => {
-		expect(refusal({ and: [groups('some', absurd)] }, 'lenient')).toBe('a filter nested too deep');
+		expect(refusal({ and: [groups('some', absurd)] }, 'lenient')).toBe(tooManyGroups);
+	});
+});
+
+describe('a filter that is too long', () => {
+	const tooLong = "This filter can't be read: it's longer than 500,000 characters. Split it into several, or name folders instead of single files.";
+	/** So many files, each by its path of 70 letters, as somebody (or a program) may list them. */
+	const paths = (count: number) => Array.from({ length: count }, (_, i) => `file.path == "${`Archive/Projects of a year/${String(i).padStart(6, '0')} `.padEnd(67, 'x')}.md"`);
+
+	test('one that names thousands of files or folders is read, whichever way it is written', () => {
+		const listed = [paths(5000), Array.from({ length: flat }, (_, i) => `file.inFolder("F${i}")`)];
+		for (const parts of listed) {
+			for (const filter of [parts.join(' || '), { or: parts }, { and: [{ or: parts }] }]) {
+				expect(JSON.stringify(filter).length).toBeGreaterThan(400_000);
+				for (const use of ['rule', 'subscription', 'lenient'] as const) expect(refusal(filter, use)).toBe(null);
+			}
+		}
+	});
+
+	test('a longer one is refused in so many words, however its length is spread', () => {
+		const long = LIMITS.filterChars;
+		const ways: unknown[] = ['true || '.repeat(long / 8), { or: Array.from({ length: long / 4 }, () => '1') }, { or: ['a'.repeat(long)] }, { [`x${'y'.repeat(long)}`]: [] }, { or: Array.from({ length: long / 5 + 1 }, () => 0) }];
+		for (const filter of ways) for (const use of ['rule', 'subscription', 'lenient'] as const) expect(refusal(filter, use)).toBe(tooLong);
+		const parsed = read(ways[0], 'rule');
+		expect(!parsed.ok && parsed.error.tooLarge).toBe(true);
+		const deepest = read(groups('or', 501), 'rule');
+		expect(!deepest.ok && deepest.error.tooLarge).toBe(true);
+		const mistaken = read('nothing()', 'rule');
+		expect(!mistaken.ok && mistaken.error.tooLarge).toBeFalsy();
+	});
+});
+
+describe('what a filter that follows a view may cost', () => {
+	/** So many parts the server can't tell of any file, each another one. */
+	const unknown = (count: number) => {
+		const filter = read({ or: Array.from({ length: count }, (_, i) => `a${i}()`) }, 'lenient');
+		if (!filter.ok) throw new Error(filter.error.error);
+		return filter.value;
+	};
+
+	test('each part that cannot be told of a file costs more than one that can', () => {
+		const spent = (leaf: string) => {
+			const filter = read(leaf, 'lenient');
+			const work = new WorkBudget(FILE_WORK);
+			if (filter.ok) matchesLenient(filter.value, NOTE, { work });
+			return FILE_WORK - work.left;
+		};
+		expect([spent('true'), spent('nothing()')]).toEqual([1, 5]);
+	});
+
+	test('once its work is spent every part is unknown, and none is gone through again', () => {
+		const work = new WorkBudget(100);
+		const filter = unknown(50);
+		const all = Array.from({ length: 50 }, (_, i) => `a${i}()`);
+		expect(matchesLenient(filter, NOTE, { work })).toEqual({ value: true, thrown: all });
+		expect(work.spent).toBe(true);
+		const [one, two] = [1, 2].map(() => matchesLenient(filter, NOTE, { work }));
+		expect(one).toEqual({ value: true, thrown: all });
+		expect(two.thrown).toBe(one.thrown);
+	});
+
+	test('as many of them as fit are listed in about a blink', () => {
+		const filter = unknown(40_000);
+		const started = performance.now();
+		expect(matchesLenient(filter, NOTE).thrown.length).toBe(40_000);
+		expect(performance.now() - started).toBeLessThan(1000);
+	});
+
+	test('a group inside hundreds of others is looked at once, not once for each of them', () => {
+		let looked = 0;
+		const inside = Array.from({ length: 10 }, () => 'true');
+		const counted = { get or() {
+			looked++;
+			return inside;
+		} };
+		let filter: unknown = counted;
+		for (let i = 0; i < 400; i++) filter = { not: ['false', filter] };
+		expect(read(filter, 'lenient').ok).toBe(true);
+		expect(looked).toBeLessThan(10);
 	});
 });

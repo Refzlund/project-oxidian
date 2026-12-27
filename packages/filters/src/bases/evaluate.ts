@@ -1,5 +1,6 @@
 import type { FilterFile } from '../evaluate';
 import { FilterSyntaxError } from '../expr';
+import { PatternRoom } from '../pattern-limits';
 import { parseDateText, unsure } from './dates';
 import { findMethod, GLOBALS, type BasesFunction } from './functions';
 import { leftOf, parseBases, type BasesExpr, type BasesOp } from './parse';
@@ -164,6 +165,8 @@ interface FormulasRead {
 	named: Map<string, string>;
 	/** The parsed text of those read so far. */
 	parsed: Map<string, BasesExpr | 'empty' | FilterSyntaxError>;
+	/** What the regular expressions of those not read yet may still take. */
+	room: PatternRoom;
 }
 
 /** By formulas object: a server batch passes the same one for every file. */
@@ -180,7 +183,7 @@ function readOnce(formulas: Readonly<Record<string, unknown>>): FormulasRead {
 		if (!named.has(lower)) named.set(lower, name);
 		if (typeof text !== 'string') allText = false;
 	}
-	READ.set(formulas, (read = { allText, named, parsed: new Map() }));
+	READ.set(formulas, (read = { allText, named, parsed: new Map(), room: new PatternRoom() }));
 	return read;
 }
 
@@ -212,7 +215,7 @@ export class Evaluation {
 		if (!parsed) {
 			const text = formulas[key] as string;
 			try {
-				parsed = text.trim() === '' ? 'empty' : parseBases(text);
+				parsed = text.trim() === '' ? 'empty' : parseBases(text, read.room);
 			} catch (e) {
 				if (!(e instanceof FilterSyntaxError)) throw e;
 				parsed = e;
@@ -256,7 +259,8 @@ function start(e: BasesExpr, scope: Scope, ev: Evaluation): BValue {
 			return plainValue(e.v);
 		case 'regex':
 			reading(e.pattern.length);
-			return new RegexValue(readPattern(e.pattern, e.flags), patternShape(e.pattern, e.flags));
+			// (Shared by every file: no function here leaves anything in it, nor goes by what another left.)
+			return new RegexValue(e.ready ?? readPattern(e.pattern, e.flags), patternShape(e.pattern, e.flags));
 		case 'list':
 			return new ListValue(e.items.map(value));
 		case 'ident':

@@ -5,7 +5,8 @@ import { Entry, Evaluation, evaluateBases } from './bases/evaluate';
 import { BasesError } from './bases/values';
 import { plain, PLAIN_MAX, type Plain } from './bases/plain';
 import { metered, WorkBudget } from './bases/work';
-import { nestedTooDeep } from './nesting';
+import { PatternRoom } from './pattern-limits';
+import { tooLarge } from './nesting';
 
 export type { Expr } from './expr';
 export type { BasesExpr } from './bases/parse';
@@ -29,7 +30,8 @@ export type FilterAst =
 	| { bases: BasesExpr; source: string }
 	| { skip: string };
 
-export type FilterError = { error: string };
+/** Why a filter can't be used, in words. `tooLarge`: it's more than is read (nesting.ts), whatever is in it. */
+export type FilterError = { error: string; tooLarge?: true };
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
 type Use = 'rule' | 'subscription';
@@ -49,28 +51,37 @@ const METHODS = new Set([
  *   `lenient` (subscriptions that follow an Obsidian view): each leaf is parsed in Obsidian 1.15.1's whole Bases
  *   grammar (bases/parse.ts) and evaluated as Obsidian does (`matchesLenient`). A leaf this grammar doesn't read,
  *   an and/or/not group that isn't one or is empty, and a `not` of a lone `not` of several parts (which Obsidian
- *   may read as `and`) become a `skip` node instead of refusing the filter; `skippedLeaves` lists them.
+ *   may read as `and`) become a `skip` node instead of refusing the filter; `skippedLeaves` lists them. So does a leaf whose
+ *   regular expressions are more than one filter may have (pattern-limits.ts).
  * @param source - an expression string, or an and/or/not object
  * @param use - 'rule' (sharing) or 'subscription'
  * @param options - `lenient`: skip instead of refusing, as above; ignored for rules, which stay strict
- * @returns the parsed filter, or why it can't be used (a lenient parse fails only on groups nested too deep: nesting.ts)
+ * @returns the parsed filter, or why it can't be used (a lenient parse fails only on one that is too large: nesting.ts)
  */
 export function parseFilter(source: unknown, use: Use, options: { lenient?: boolean } = {}): Result<FilterAst, FilterError> {
 	// Said before anything goes down it: what reads, lists and matches the parsed filter goes as deep as it does.
-	if (nestedTooDeep(source)) return { ok: false, error: { error: 'a filter nested too deep' } };
+	const over = tooLarge(source);
+	if (over) return { ok: false, error: { error: over, tooLarge: true } };
 	try {
-		return { ok: true, value: build(source, use, use === 'subscription' && options.lenient === true) };
+		return { ok: true, value: build(source, use, use === 'subscription' && options.lenient === true ? { room: new PatternRoom(), shapes: new Map() } : null) };
 	} catch (e) {
 		return { ok: false, error: { error: e instanceof Error ? e.message : String(e) } };
 	}
 }
 
+/** What a lenient parse keeps on its way: how much its regular expressions may still take, and each group's shape once told. */
+interface Lenient {
+	room: PatternRoom;
+	shapes: Map<object, Shape>;
+}
+
 /**
  * One node of a filter.
+ * @param lenient - null for a strict parse
  * @throws FilterSyntaxError (strict) for anything that isn't a usable expression or and/or/not group
  */
-function build(source: unknown, use: Use, lenient: boolean): FilterAst {
-	if (typeof source === 'string') return lenient ? lenientLeaf(source) : strictLeaf(source, use);
+function build(source: unknown, use: Use, lenient: Lenient | null): FilterAst {
+	if (typeof source === 'string') return lenient ? lenientLeaf(source, lenient.room) : strictLeaf(source, use);
 	if (source && typeof source === 'object' && !Array.isArray(source)) {
 		const keys = Object.keys(source);
 		const list = (source as Record<string, unknown>)[keys[0]];
@@ -81,7 +92,7 @@ function build(source: unknown, use: Use, lenient: boolean): FilterAst {
 		// Joining them, Obsidian also tidies the groups (obsidianShape) and so rewrites `not` of a lone `not` of
 		// several parts as `and` of them: not what `not` means (that's `or`). Whether it joined, the server can't
 		// tell, so it can't tell which is read.
-		if (lenient && keys[0] === 'not' && Array.isArray(list) && readAsAnd(list)) return { skip: JSON.stringify(source) };
+		if (lenient && keys[0] === 'not' && Array.isArray(list) && readAsAnd(list, lenient.shapes)) return { skip: JSON.stringify(source) };
 		if (!isGroup) throw new FilterSyntaxError('a group must be one of and, or, not');
 		if (!Array.isArray(list)) throw new FilterSyntaxError(`"${keys[0]}" must hold a list`);
 		const items = list.map((x) => build(x, use, lenient));
@@ -106,13 +117,21 @@ const LEAF_SHAPE: Shape = { kind: 'leaf', size: 1 };
  * What a filter node becomes in Obsidian's tidying (its filters' optimize()): empty groups go; an `and` or `or`
  * of one part is that part, and takes in the parts of the same kind of group inside it; a `not` of one part
  * that is a `not` becomes an `and` of that one's parts.
+ * @param known - the shapes told so far, by group: a group inside many others is gone through once
  */
-function obsidianShape(node: unknown): Shape {
+function obsidianShape(node: unknown, known: Map<object, Shape>): Shape {
 	if (!node || typeof node !== 'object' || Array.isArray(node)) return LEAF_SHAPE;
+	let shape = known.get(node);
+	if (!shape) known.set(node, (shape = shapeOf(node, known)));
+	return shape;
+}
+
+/** `obsidianShape` of an object, worked out. */
+function shapeOf(node: object, known: Map<object, Shape>): Shape {
 	const keys = Object.keys(node);
 	const list = (node as Record<string, unknown>)[keys[0]];
 	if (keys.length !== 1 || !['and', 'or', 'not'].includes(keys[0]) || !Array.isArray(list)) return LEAF_SHAPE;
-	const parts = list.map(obsidianShape).filter((s) => s.kind !== 'empty');
+	const parts = list.map((part) => obsidianShape(part, known)).filter((s) => s.kind !== 'empty');
 	if (!parts.length) return EMPTY_SHAPE;
 	if (keys[0] === 'not') {
 		if (parts.length === 1 && parts[0].kind === 'not') return parts[0].only ?? { kind: 'and', size: parts[0].size };
@@ -124,8 +143,8 @@ function obsidianShape(node: unknown): Shape {
 }
 
 /** Whether Obsidian's tidying reads a `not` group with these parts as an `and` of several (see `build`). */
-function readAsAnd(parts: unknown[]): boolean {
-	const shapes = parts.map(obsidianShape).filter((s) => s.kind !== 'empty');
+function readAsAnd(parts: unknown[], known: Map<object, Shape>): boolean {
+	const shapes = parts.map((part) => obsidianShape(part, known)).filter((s) => s.kind !== 'empty');
 	return shapes.length === 1 && shapes[0].kind === 'not' && shapes[0].size > 1;
 }
 
@@ -140,9 +159,9 @@ function strictLeaf(source: string, use: Use): FilterAst {
 }
 
 /** An expression leaf of a lenient filter: parsed in Obsidian's grammar, else skipped (see parseFilter). */
-function lenientLeaf(source: string): FilterAst {
+function lenientLeaf(source: string, room: PatternRoom): FilterAst {
 	try {
-		return { bases: parseBases(source), source };
+		return { bases: parseBases(source, room), source };
 	} catch (e) {
 		// Only the parser's own refusals mean "skip this leaf"; anything else is a fault of ours, and refuses the
 		// whole filter in parseFilter.
@@ -180,13 +199,17 @@ function check(expr: Expr, use: Use): void {
 }
 
 /** The sources of a lenient filter's skipped parts, in order, each once. */
-export function skippedLeaves(ast: FilterAst): string[] {
+export const skippedLeaves = (ast: FilterAst): string[] => sourcesOf(ast, (node) => ('skip' in node ? node.skip : null));
+
+/** What `source` says of a filter's leaves, in order, each once; null says nothing of one. */
+function sourcesOf(ast: FilterAst, source: (leaf: FilterAst) => string | null): string[] {
 	const out = new Set<string>();
 	const visit = (node: FilterAst): void => {
-		if ('skip' in node) out.add(node.skip);
-		else if ('and' in node) node.and.forEach(visit);
-		else if ('or' in node) node.or.forEach(visit);
-		else if ('not' in node) node.not.forEach(visit);
+		if ('and' in node) return node.and.forEach(visit);
+		if ('or' in node) return node.or.forEach(visit);
+		if ('not' in node) return node.not.forEach(visit);
+		const said = source(node);
+		if (said !== null) out.add(said);
 	};
 	visit(ast);
 	return [...out];
@@ -231,7 +254,8 @@ function run(ast: FilterAst, file: FilterFile, ctx: EvalContext): boolean {
 	→ KEY: the file is in the answer when "true" is among the root's answers: never fewer files than Obsidian
 	  shows, and exactly its files where nothing was unsure.
 	→ KEY (security): each match may do at most FILE_WORK units of work (bases/work.ts), and a batch's matches
-	  together what the caller's `work` allows; a leaf past either is unsure.
+	  together what the caller's `work` allows; a leaf past either is unsure. One that is unsure has cost more than
+	  what it did (an error is thrown and caught): UNSURE_WORK on top. And once nothing is left, no leaf is tried.
 */
 
 /**
@@ -239,6 +263,9 @@ function run(ast: FilterAst, file: FilterFile, ctx: EvalContext): boolean {
  * at most some tens of milliseconds (measured on a busy laptop: about a microsecond a unit at worst).
  */
 export const FILE_WORK = 50_000;
+
+/** What a leaf that turned out to be unsure costs on top (measured: some microseconds). */
+const UNSURE_WORK = 4;
 
 /** Answers a node may have: true, false, or "throws". */
 const TRUE = 1;
@@ -260,9 +287,12 @@ const ANY = TRUE | FALSE | THROWS;
  *     or tag longer than its reader holds (@oxidian/metadata: FM_SIZE_MAX, its nesting and anchors, LIMIT).
  * @param ctx - as for `matches`, with what lenient leaves read: `vault`, `formulas`, `this` (the base), `offsetAt`,
  *   and `work` (a batch's shared budget)
- * @returns whether the file matches, and the sources of the leaves that were unknown for it (each once per call)
+ * @returns whether the file matches, and the sources of the leaves that were unknown for it (each once per call; the very same
+ *   list for every file once `work` is spent)
  */
-export function matchesLenient(ast: FilterAst, file: FilterFile, ctx: EvalContext = {}): { value: boolean; thrown: string[] } {
+export function matchesLenient(ast: FilterAst, file: FilterFile, ctx: EvalContext = {}): { value: boolean; thrown: readonly string[] } {
+	// Nothing may be worked out any more: every leaf is unknown, and so the file is in.
+	if (ctx.work?.spent) return { value: true, thrown: allLeaves(ast) };
 	const zoneOffset = ctx.zoneOffset ?? 0;
 	const evaluation = new Evaluation({
 		now: ctx.now ?? Date.now(),
@@ -271,12 +301,20 @@ export function matchesLenient(ast: FilterAst, file: FilterFile, ctx: EvalContex
 		formulas: ctx.formulas ?? null,
 		thisFile: ctx.this ?? null
 	});
-	const thrown: string[] = [];
-	const value = metered(new WorkBudget(FILE_WORK, ctx.work ?? null), () => {
-		const entry = new Entry(file, evaluation);
-		return (answers(ast, entry, evaluation, thrown) & TRUE) !== 0;
-	});
-	return { value, thrown };
+	const work = new WorkBudget(FILE_WORK, ctx.work ?? null);
+	const thrown = new Set<string>();
+	const value = metered(work, () => (answers(ast, { entry: new Entry(file, evaluation), evaluation, work, thrown }) & TRUE) !== 0);
+	return { value, thrown: [...thrown] };
+}
+
+/** By filter: the sources of all its leaves (`allLeaves`). */
+const LEAVES = new WeakMap<FilterAst, readonly string[]>();
+
+/** The sources of a lenient filter's leaves that aren't skipped, in order, each once: gone through once for each filter. */
+function allLeaves(ast: FilterAst): readonly string[] {
+	let leaves = LEAVES.get(ast);
+	if (!leaves) LEAVES.set(ast, (leaves = sourcesOf(ast, (node) => ('bases' in node ? node.source : null))));
+	return leaves;
 }
 
 /**
@@ -321,9 +359,17 @@ export function formulaValues(names: readonly string[], file: FilterFile, ctx: E
 	return { values, unsure };
 }
 
-/** One node's possible answers (see the section above); appends the sources of unknown leaves to `thrown`. */
-function answers(ast: FilterAst, entry: Entry, evaluation: Evaluation, thrown: string[]): number {
-	const each = (items: FilterAst[]) => items.map((x) => () => answers(x, entry, evaluation, thrown));
+/** One file being matched: what its leaves are worked out with, and the sources of those that turned out to be unknown. */
+interface Asked {
+	entry: Entry;
+	evaluation: Evaluation;
+	work: WorkBudget;
+	thrown: Set<string>;
+}
+
+/** One node's possible answers (see the section above); adds the sources of unknown leaves to `thrown`. */
+function answers(ast: FilterAst, asked: Asked): number {
+	const each = (items: FilterAst[]) => items.map((x) => () => answers(x, asked));
 	if ('and' in ast) return conjunction(each(ast.and));
 	if ('or' in ast) return disjunction(each(ast.or));
 	if ('not' in ast) {
@@ -332,6 +378,11 @@ function answers(ast: FilterAst, entry: Entry, evaluation: Evaluation, thrown: s
 	}
 	if ('skip' in ast) return ANY;
 	if ('expr' in ast) throw new FilterEvalError('a strict leaf in a lenient filter');
+	const { entry, evaluation, work, thrown } = asked;
+	if (work.spent) {
+		thrown.add(ast.source);
+		return ANY;
+	}
 	try {
 		return evaluateBases(ast.bases, entry, evaluation).isTruthy() ? TRUE : FALSE;
 	} catch (e) {
@@ -339,7 +390,8 @@ function answers(ast: FilterAst, entry: Entry, evaluation: Evaluation, thrown: s
 		// RECOVER: a leaf that can't be worked out for this file is "unknown", counted every way; the caller
 		// reports its source (`thrown`), as strict matching's caller does a no-match. Any error, as
 		// `matchesOrError` takes any: data the evaluator didn't foresee must not fail a whole answer.
-		if (!thrown.includes(ast.source)) thrown.push(ast.source);
+		thrown.add(ast.source);
+		work.take(UNSURE_WORK);
 		return ANY;
 	}
 }
