@@ -3,6 +3,9 @@
 	import type { HeldFile } from '@oxidian/sync-client'
 	import type { MarkedFolder, UnreadNote } from '@oxidian/protocol'
 	import SettingItem from '../../ui/SettingItem.svelte'
+	import type { ConfirmChoice } from '../../shared/confirm-choice'
+	import { listed } from './agents/wording'
+	import { askSync } from './ask'
 	import type { SyncController } from './index'
 	import { likeText } from './notice-text'
 	import { describeHeld, foldersText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning, unmarkQuestion, UNREAD_TITLES, unreadNotesText } from './held'
@@ -40,41 +43,66 @@
 	}
 	$effect(() => void load())
 
-	async function refresh() {
-		said = ''
-		// (Nothing is shared meanwhile: a list from before it would show it as held again.)
-		busy = true
-		if (!(await load())) new Notice("Sync: the server couldn't be asked. The list may be out of date.")
-		busy = false
-	}
-
-	/** Shares files as they were listed when it was pressed, and none that came since. What is said of it goes by the list fetched after. */
-	async function share(seen: HeldFile[], question: string | null) {
-		const api = sync.engine?.api
-		if (!api || (question && !confirm(question))) return
-		busy = true
-		const tried = await shareAll(seen, api.release)
-		const asked = await load()
-		const done = new Set(tried.done.map((f) => f.fileId))
-		if (!asked) files = files?.filter((f) => !done.has(f.fileId)) ?? null
-		const { text, stays } = sharedText(tried, asked ? new Set(files?.map((f) => f.fileId)) : null)
-		said = stays ? text : ''
-		new Notice(text)
-		busy = false
-	}
-	/** Takes the marks off, or makes them the person's own: either way the folders are done with here. */
-	async function decide(those: MarkedFolder[], level: 'hidden' | null) {
-		const api = sync.engine?.api
-		if (!api || (!level && !confirm(unmarkQuestion(those.map((f) => f.folder))))) return
+	/** Does one thing at a time, its question too: a press meanwhile does nothing. Shows its error as a notice. */
+	async function run(action: () => Promise<void>) {
+		if (busy) return
 		busy = true
 		try {
-			for (const { folder } of those) await api.setPathSetting('folder', folder, level)
+			await action()
 		} catch (e) {
+			// REPORT: shown to the person.
 			new Notice(`Sync: ${e instanceof Error ? e.message : String(e)}`)
+		} finally {
+			busy = false
 		}
-		await load()
-		busy = false
 	}
+
+	// (Nothing is shared meanwhile: a list from before it would show it as held again.)
+	const refresh = () =>
+		run(async () => {
+			said = ''
+			if (!(await load())) new Notice("Sync: the server couldn't be asked. The list may be out of date.")
+		})
+
+	/** Shares files as they were listed when it was pressed, and none that came since. What is said of it goes by the list fetched after. */
+	const share = (seen: HeldFile[], question: ConfirmChoice | null) =>
+		run(async () => {
+			const api = sync.engine?.api
+			if (!api || (question && !(await askSync(sync, question)))) return
+			const tried = await shareAll(seen, api.release)
+			const asked = await load()
+			const done = new Set(tried.done.map((f) => f.fileId))
+			if (!asked) files = files?.filter((f) => !done.has(f.fileId)) ?? null
+			const { text, stays } = sharedText(tried, asked ? new Set(files?.map((f) => f.fileId)) : null)
+			said = stays ? text : ''
+			new Notice(text)
+		})
+
+	/** Makes a mark the person's own: the folder is done with here. */
+	const keepPrivate = (folder: MarkedFolder) =>
+		run(async () => {
+			try {
+				await sync.engine?.api.setPathSetting('folder', folder.folder, 'hidden')
+			} finally {
+				await load()
+			}
+		})
+
+	/** Takes the marks off, once the person says so. The list is fetched again then: what isn't on it any more as it was asked about is left, and named. */
+	const unmark = (those: MarkedFolder[], label: string) =>
+		run(async () => {
+			const api = sync.engine?.api
+			if (!api || !(await askSync(sync, { title: 'Take the Private mark off?', message: unmarkQuestion(those.map((f) => f.folder)), confirm: label }))) return
+			try {
+				const { folders: now } = await api.held()
+				const isAsItWas = (f: MarkedFolder) => now.some((n) => n.folder === f.folder && n.was === f.was)
+				const changed = those.filter((f) => !isAsItWas(f))
+				if (changed.length) new Notice(`Sync: ${listed(changed.map((f) => f.folder), 10)} changed before you answered, so nothing was done there.`, 0)
+				for (const { folder } of those.filter(isAsItWas)) await api.setPathSetting('folder', folder, null)
+			} finally {
+				await load()
+			}
+		})
 	/** Which file it may be a copy of, where that's known. */
 	const likeWhat = (f: HeldFile): string => {
 		const path = f.like && sync.engine?.pathOfFile(f.like)
@@ -82,7 +110,7 @@
 	}
 	const shareOne = (f: HeldFile) => {
 		const warning = shareWarning(f)
-		return share([f], warning && `${f.path}\n\n${warning}\n\nShare it now?`)
+		return share([f], warning === null ? null : { title: `Share ${f.path} now?`, message: warning, confirm: 'Share now' })
 	}
 </script>
 
@@ -100,12 +128,12 @@
 	{#if said}<SettingItem name="Look at these again" description={said} />{/if}
 	{#if folders.length}
 		<SettingItem name="Private under a new name" description={foldersText(folders.length)}>
-			{#if folders.length > 1}<button disabled={busy} onclick={() => decide(folders, null)}>Share all {folders.length}</button>{/if}
+			{#if folders.length > 1}<button disabled={busy} onclick={() => unmark(folders, `Share all ${folders.length}`)}>Share all {folders.length}</button>{/if}
 		</SettingItem>
 		{#each folders as folder (folder.folder)}
 			<SettingItem name={folder.folder} description={`It was “${folder.was}” before.`}>
-				<button disabled={busy} onclick={() => decide([folder], null)}>Share it</button>
-				<button disabled={busy} onclick={() => decide([folder], 'hidden')}>Keep it Private</button>
+				<button disabled={busy} onclick={() => unmark([folder], 'Share it')}>Share it</button>
+				<button disabled={busy} onclick={() => keepPrivate(folder)}>Keep it Private</button>
 			</SettingItem>
 		{/each}
 	{/if}
@@ -120,7 +148,7 @@
 	{#each held.rest as f (f.fileId)}{@render row(f, describeHeld(f))}{/each}
 	{#each held.groups as group (group.id)}
 		<SettingItem name={group.title} description={group.why}>
-			{#if group.files.length > 1}<button class="mod-cta" disabled={busy} onclick={() => share(group.files, shareAllQuestion(group.files))}>Share all {group.files.length}</button>{/if}
+			{#if group.files.length > 1}<button class="mod-cta" disabled={busy} onclick={() => share(group.files, { title: 'Share these files?', message: shareAllQuestion(group.files), confirm: `Share all ${group.files.length}` })}>Share all {group.files.length}</button>{/if}
 		</SettingItem>
 		{#each group.files as f (f.fileId)}{@render row(f, likeWhat(f))}{/each}
 	{/each}

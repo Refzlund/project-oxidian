@@ -5,16 +5,31 @@
 	Mounts the real list on happy-dom over a stand-in server, and shares as a person does.
 */
 
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, test } from 'bun:test'
 import { SyncError } from '@oxidian/protocol'
 import type { HeldFile } from '@oxidian/sync-client'
 import type { MarkedFolder, UnreadNote } from '@oxidian/protocol'
+import { DialogStandIn, dialogs, pressEnter } from '../../testing/dialog-stand-in'
+import { obsidianStandIns } from '../../testing/obsidian-stand-ins'
 import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
+import { lend } from '../../testing/shared-process'
 import { settle, useTestDom, window } from '../maths-editor/test-dom'
 import type { SyncController } from './index'
 
 useTestDom()
-Object.assign(globalThis, { Text: window.Text, Comment: window.Comment, HTMLTemplateElement: window.HTMLTemplateElement })
+Object.assign(globalThis, { KeyboardEvent: window.KeyboardEvent, Text: window.Text, Comment: window.Comment, HTMLTemplateElement: window.HTMLTemplateElement })
+
+/** What the person was told. */
+const told: string[] = []
+mock.module('obsidian', () => ({
+	...obsidianStandIns,
+	Modal: DialogStandIn,
+	Notice: class {
+		constructor(text: string) {
+			told.push(text)
+		}
+	}
+}))
 
 const made = (path: string, name = 'Claude'): HeldFile => ({ fileId: path, path, reason: 'agent-made', device: null, embedded: true, agent: { agentId: name, name } })
 
@@ -27,23 +42,26 @@ let refuses: string | null
 /** The file whose answer gets lost after it was shared, and whether the list can't be asked for either. */
 let loses: string | null
 let unreachable: boolean
-/** What the question said, and what happens while it's on screen. */
-let asked: string[]
+/** What the questions said (title, text and the button that goes ahead), and what happens while one is on screen. */
+let asked: string[][]
 let whileAsked: () => void
 let yes: boolean
 
 let list: CompiledComponent<{ sync: SyncController }>
 let target: HTMLElement
 let unmount: () => void
-const confirmBefore = globalThis.confirm
+let sync: { app: object; engine: object | null; agents: null }
 
+// (A question of the browser's own is one that a held Enter answers.)
+const giveBack = lend(globalThis, {
+	confirm: (text: string) => {
+		throw new Error(`the browser asks: ${text}`)
+	}
+})
 beforeAll(async () => {
 	list = await compileComponent(import.meta.dir, 'HeldFiles')
 }, 60_000)
-afterAll(() => {
-	list.remove()
-	globalThis.confirm = confirmBefore
-})
+afterAll(() => (list.remove(), giveBack()))
 beforeEach(async () => {
 	held = [made('a.md'), made('b.md'), made('c.md'), made('hers.md', 'Helper')]
 	folders = []
@@ -52,9 +70,9 @@ beforeEach(async () => {
 	refuses = loses = null
 	unreachable = false
 	asked = []
+	told.length = 0
 	whileAsked = () => {}
 	yes = true
-	globalThis.confirm = (text) => (asked.push(text!), whileAsked(), yes)
 	const api = {
 		held: async () => {
 			if (unreachable) throw new SyncError('network')
@@ -73,18 +91,28 @@ beforeEach(async () => {
 	}
 	target = document.createElement('div')
 	document.body.append(target)
-	unmount = list.mount(target, { sync: { engine: { api }, agents: null } as unknown as SyncController })
+	sync = { app: {}, engine: { api }, agents: null }
+	unmount = list.mount(target, { sync: sync as unknown as SyncController })
 	await settle(20)
 })
 afterEach(() => {
+	;[...dialogs].forEach((dialog) => dialog.close())
 	unmount()
 	target.remove()
 })
 
 const text = () => target.textContent!.replace(/\s+/g, ' ')
 const buttons = (label: string) => [...target.querySelectorAll('button')].filter((b) => b.textContent!.trim() === label)
+/** Presses a button, and answers what it asks. */
 const press = async (label: string) => {
 	buttons(label)[0].click()
+	await settle(30)
+	const [question] = dialogs
+	if (!question) return
+	const ahead = [...question.contentEl.querySelectorAll('button')].at(-1)!.textContent!
+	asked.push([question.title, question.contentEl.querySelector('p')!.textContent!, ahead])
+	whileAsked()
+	question.press(yes ? ahead : 'Cancel')
 	await settle(30)
 }
 
@@ -96,7 +124,7 @@ test('all of one access at once: their number on the button, those listed and no
 	held.push(made('before.md'))
 	whileAsked = () => void held.push(made('meanwhile.md'))
 	await press('Share all 3')
-	expect(asked).toEqual(['Share the 3 files listed here, as they are now? Others get them after about 30 seconds.'])
+	expect(asked).toEqual([['Share these files?', 'Share the 3 files listed here, as they are now? Others get them after about 30 seconds.', 'Share all 3']])
 	expect(released).toEqual(['a.md', 'b.md', 'c.md'])
 	// They're listed then, to be looked at first.
 	expect(text()).toContain('before.md')
@@ -142,7 +170,7 @@ test('one file alone: the same after a lost answer, and one that is no note is a
 	await press('Refresh')
 	yes = false
 	await press('Share now')
-	expect(asked).toEqual(["plan.csv\n\nIt isn't a note, so others get it at once.\n\nShare it now?"])
+	expect(asked).toEqual([['Share plan.csv now?', "It isn't a note, so others get it at once.", 'Share now']])
 	expect(released).toEqual([])
 	yes = true
 	loses = 'plan.csv'
@@ -173,7 +201,7 @@ test('folders that are Private under a new name: with nothing else in the list t
 	expect(released).toEqual(['Journal hidden'])
 	yes = false
 	await press('Share all 2')
-	expect(asked).toEqual(['Take the Private mark off “Trip” and “Work/Me”? Others get what is in them after about 30 seconds, except what has a Private mark of its own.'])
+	expect(asked).toEqual([['Take the Private mark off?', 'Take the Private mark off “Trip” and “Work/Me”? Others get what is in them after about 30 seconds, except what has a Private mark of its own.', 'Share all 2']])
 	expect(released).toHaveLength(1)
 	yes = true
 	await press('Share all 2')
@@ -206,4 +234,50 @@ test('notes that others don’t get as their properties can’t be read are list
 	expect(text().match(/or the second --- is missing/g)).toHaveLength(2)
 	expect(buttons('Open')).toHaveLength(5)
 	expect(buttons('Share now')).toHaveLength(0)
+})
+
+test('it asks once, whatever is pressed meanwhile, and a held Enter shares nothing', async () => {
+	folders = [{ folder: 'Journal', was: 'Diary' }]
+	await press('Refresh')
+	for (const [label, shared] of [['Share all 3', ['a.md', 'b.md', 'c.md']], ['Share it', ['Journal null']]] as const) {
+		released.length = 0
+		const button = buttons(label)[0]
+		button.focus()
+		pressEnter()
+		button.click()
+		await settle(20)
+		for (let i = 0; i < 3; i++) pressEnter(true)
+		await settle(20)
+		expect([dialogs.length, released]).toEqual([1, []])
+		pressEnter()
+		await settle(30)
+		expect([dialogs.length, released]).toEqual([0, [...shared]])
+	}
+})
+
+test('of the folders asked about, those still on the list as they were are done after a yes, and the others are named', async () => {
+	folders = [{ folder: 'Journal', was: 'Diary' }, { folder: 'Trip', was: 'Travel' }, { folder: 'Work/Me', was: 'Job/Me' }]
+	await press('Refresh')
+	whileAsked = () => void (folders = [{ folder: 'Journal', was: 'Notes' }, folders[1]])
+	await press('Share all 3')
+	expect(released).toEqual(['Trip null'])
+	expect(told).toEqual(['Sync: Journal and Work/Me changed before you answered, so nothing was done there.'])
+	// Nobody can say what they are now: then nothing is done at all.
+	told.length = 0
+	whileAsked = () => void (unreachable = true)
+	await press('Share it')
+	expect([released, told]).toEqual([['Trip null'], [expect.stringMatching(/^Sync: /)]])
+})
+
+test('sync has stopped by the time of the yes: nothing is shared, which is said', async () => {
+	folders = [{ folder: 'Journal', was: 'Diary' }]
+	await press('Refresh')
+	const { engine } = sync
+	for (const label of ['Share all 3', 'Share it']) {
+		sync.engine = engine
+		told.length = 0
+		whileAsked = () => void (sync.engine = null)
+		await press(label)
+		expect([released, told]).toEqual([[], ['Sync: it was stopped or started again before you answered, so nothing was changed.']])
+	}
 })
