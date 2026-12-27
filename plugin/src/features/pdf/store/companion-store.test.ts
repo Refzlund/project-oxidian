@@ -1865,6 +1865,25 @@ describe('how soon changes are saved', () => {
 		await store.close(from)
 	})
 
+	test.each([['before it is known', 300, ['s1']], ['before the mark is saved', 0, null]])('its version is recorded too when the PDF is closed %s', async (_, after, saved) => {
+		const { vault, store, from } = await opened({ othersHere: () => true, fingerprint: () => Bun.sleep(600).then(() => ({ sha256: 'late', size: 7 })) })
+		store.add(stroke('s1', 1))
+		await Bun.sleep(after)
+		expect(vault.text(notePath) ? ids(vault.text(notePath)) : null).toEqual(saved)
+		await store.close(from)
+		expect(readCompanionNote(vault.text(notePath)!).companion.header).toMatchObject({ sha256: 'late', size: 7 })
+	})
+
+	test('alone in it, the first save has its version, also when the PDF is closed meanwhile', async () => {
+		const { vault, store, from } = await opened({ fingerprint: () => Bun.sleep(700).then(() => ({ sha256: 'late', size: 7 })) })
+		store.add(stroke('s1', 1))
+		await Bun.sleep(1900)
+		await store.close(from)
+		expect(readCompanionNote(vault.text(notePath)!).companion.header).toMatchObject({ sha256: 'late', size: 7 })
+		expect(ids(vault.text(notePath))).toEqual(['s1'])
+		expect(vault.writes).toHaveLength(1)
+	})
+
 	test('a first save that fails isn’t tried with every stroke', async () => {
 		const { vault, store, from } = await opened({ othersHere: () => true })
 		vault.lock(1)

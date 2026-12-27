@@ -110,7 +110,7 @@ export const saveDelay = 1500
 const savePace = 10
 const longestSaveWait = 7000
 
-/** The PDF's first save waits this long at most for the PDF to be hashed (ms): a large one takes a phone seconds. */
+/** With somebody else in the PDF, its first save waits this long at most for the PDF to be hashed (ms): a large one takes a phone seconds. */
 const firstHashWait = 150
 
 /**
@@ -241,6 +241,8 @@ export class CompanionStore {
 	readonly ready: Promise<void>
 
 	#sources = new Set<CompanionSource>()
+	/** The one that closed last: what is saved as it closes still asks it about the PDF. */
+	#lastSource: CompanionSource | null = null
 	#listeners = new Set<CompanionListener>()
 	#events: EventRef[] = []
 	/** Stops hearing sync connect again (`onReconnect`), when the store closes. */
@@ -262,6 +264,8 @@ export class CompanionStore {
 	#unsavedSince: number | null = null
 	/** What the last save took (ms). */
 	#lastSaveTook = 0
+	/** Once the PDF of a note made without its version is hashed (`#create`), and that waits to be saved. */
+	#versionKnown: Promise<void> | null = null
 	/**
 	 * Notes on disk that aren't whole here (placeholders of sync's on demand): nothing is written meanwhile.
 	 * Reactive, for `notesMissing`.
@@ -429,7 +433,13 @@ export class CompanionStore {
 	/** A view lets go: unsaved changes are written, and the last one to go closes the store. */
 	async close(source: CompanionSource): Promise<void> {
 		this.#sources.delete(source)
+		this.#lastSource = source
 		await this.flush()
+		// (Everything is saved but which version of the PDF it is of: without that, highlights aren't found again once the PDF is replaced.)
+		if (!this.#sources.size && this.#versionKnown) {
+			await this.#versionKnown
+			await this.flush()
+		}
 		if (this.#sources.size || this.#closed) return
 		// (A save that met changes made elsewhere pass after pass has more to write: written now, while it can be.)
 		for (let more = 0; this.#pending && !this.error && more < 2; more++) await this.flush()
@@ -1067,9 +1077,12 @@ export class CompanionStore {
 		return { prepared, placeOf }
 	}
 
+	#aSource(): CompanionSource | null {
+		return this.#sources.values().next().value ?? this.#lastSource
+	}
+
 	async #fingerprint(): Promise<PdfFingerprint | null> {
-		for (const source of this.#sources) return source.fingerprint()
-		return null
+		return this.#aSource()?.fingerprint() ?? null
 	}
 
 	#say(message: string): void {
@@ -1290,7 +1303,7 @@ export class CompanionStore {
 	 */
 	async #writePass(): Promise<boolean> {
 		if (this.#missing.size) throw new Error('some of its notes aren’t on this device yet (sync on demand)')
-		await this.#stamp(this.#notes.size > 0)
+		await this.#stamp(this.#notes.size > 0 || !this.#othersHere())
 		if (!this.#notes.has(mainPart)) this.#arrived(mainPart)
 		if (!this.#notes.size) this.#carryDeviceChoices()
 		const companion = this.companion
@@ -1607,14 +1620,20 @@ export class CompanionStore {
 		this.#pending = this.companion !== companion
 		// Made before the PDF was hashed (`#stamp`): recorded with a save of its own, once it is.
 		if (this.companion.header.sha256) return
-		void this.#fingerprint().then(
+		const pages = this.#pageCount()
+		this.#versionKnown = this.#fingerprint().then(
 			(local) => {
-				if (!local || this.#closed) return
+				this.#versionKnown = null
+				if (!local || this.#closed || this.companion.header.sha256) return
+				this.#recordVersion(local, pages)
 				this.#pending = true
 				this.#schedule()
 			},
 			// (Every later save tries again, and says so when it fails.)
-			(error: unknown) => console.error(`[Oxidian] PDFs: ${this.pdf.path} couldn’t be read to record its version`, error)
+			(error: unknown) => {
+				this.#versionKnown = null
+				console.error(`[Oxidian] PDFs: ${this.pdf.path} couldn’t be read to record its version`, error)
+			}
 		)
 	}
 
@@ -1638,9 +1657,15 @@ export class CompanionStore {
 		if (this.companion.header.sha256) return
 		const soon = new Promise<null>((resolve) => setTimeout(() => resolve(null), firstHashWait))
 		const local = await (whole ? this.#fingerprint() : Promise.race([this.#fingerprint(), soon]))
-		if (!local) return
+		if (local) this.#recordVersion(local, this.#pageCount())
+	}
+
+	#pageCount(): number | undefined {
+		return this.#aSource()?.pageCount()
+	}
+
+	#recordVersion(local: PdfFingerprint, pages: number | undefined): void {
 		this.#sha = local.sha256
-		const pages = this.#sources.values().next().value?.pageCount()
 		const current = this.companion
 		const header = { ...current.header, sha256: local.sha256, size: local.size, ...(pages ? { pages } : {}) }
 		// (The page labels a view read meanwhile are this PDF's: kept with it, `rememberPageLabels`.)
