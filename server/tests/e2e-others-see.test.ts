@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import type { OthersSee } from '@oxidian/protocol';
+import { LIMITS, type OthersSee } from '@oxidian/protocol';
 import { SyncEngine, type Ports } from '@oxidian/sync-client';
-import { online, until, World, type TestDevice } from './harness';
+import { offline, online, randomBytes, until, World, type TestDevice } from './harness';
 
 /**
  * `SyncEngine.othersSee`, held against what the other two really get. "Nobody" (false) has one ground only: the folder is closed,
@@ -144,6 +144,60 @@ test('files that wait to be sent anywhere, however long, keep no folder unsure',
 	await world.settle();
 	expect([got('Journal/b.md'), got('Work/1.md')]).toEqual([false, true]);
 });
+
+for (const folder of ['Mine', 'Mine/.own', '.scratch']) {
+	test(`a file past the limit of conflict copies keeps no folder unsure, also while another device writes beside it: ${folder}`, async () => {
+		const file = `${folder}/code/state.json`;
+		const top = `${folder.split('/')[0]}/`;
+		await arthur.engine.api.setPathSetting('folder', 'Mine', 'hidden');
+		const phone = await world.join(await arthur.engine.api.invite('device'), 'Arthur', 'Phone');
+		await online(phone);
+		let seed = 1;
+		arthur.fs.put(file, randomBytes(3000, seed++));
+		arthur.fs.put(`${folder}/plan.md`, 'plan');
+		await world.settle();
+		for (let i = 0; i <= LIMITS.conflictsPerFileDay; i++) {
+			await offline(arthur);
+			phone.fs.put(file, randomBytes(3000, seed++));
+			await world.settle();
+			arthur.fs.put(file, randomBytes(3000, seed++));
+			await online(arthur);
+			await world.settle();
+		}
+		expect(arthur.engine.progress.conflictCap?.paths).toEqual([file]);
+		const asked = [top, `${folder}/`, `${folder}/code/`, `${folder}/new/x.md`, `${folder}/plan.md`, file];
+		const said: unknown[] = [];
+		for (const path of asked) said.push([path, await now(path)]);
+		expect(said).toEqual(asked.map((path) => [path, false]));
+
+		let going = true;
+		const writes = (async () => {
+			let i = 0;
+			for (; going; i++) {
+				phone.fs.put(`${folder}/live-${i % 7}.md`, `text ${i}`);
+				phone.fs.put(`${folder}/code/${i}.bin`, randomBytes(500, 1000 + i));
+				// (The disk of these tests tells nobody of a write.)
+				await phone.engine.syncNow();
+				await Bun.sleep(25);
+			}
+			return i;
+		})();
+		const answers: OthersSee[] = [];
+		const here = () => [...arthur.fs.files.keys()].filter((path) => path.startsWith(`${folder}/code/`)).length;
+		const before = here();
+		for (let i = 0; i < 40; i++) {
+			answers.push(await now(top));
+			await Bun.sleep(15);
+		}
+		// They came in while the questions were asked.
+		expect(here() - before).toBeGreaterThan(5);
+		going = false;
+		await writes;
+		expect(answers.filter((answer) => answer !== false)).toEqual([]);
+		await world.settle();
+		expect([...basia.fs.files.keys(), ...carl.fs.files.keys()].filter((path) => path.startsWith(top))).toEqual([]);
+	});
+}
 
 for (const [what, from, to] of [
 	['it', 'Diary', 'Old'],
