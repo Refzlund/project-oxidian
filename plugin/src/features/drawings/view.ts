@@ -2,8 +2,9 @@ import { onValuesArrived } from '../../shared/values-arrived'
 import { debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
-import { drawingProperty, findDrawingBlocks, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
+import { drawingProperty, findDrawingBlocks, otherVersions, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
 import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
+import { recordOf } from '@oxidian/notes'
 import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
 import { DrawingCommentHost } from './comment-host'
 import { confirmChoice } from '../../shared/confirm-choice'
@@ -81,6 +82,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#late = false
 	/** Its live binding threw, and nothing of it is sent until that works again (`liveFailing`). */
 	#recovering = false
+	/** Words that lost to others written at the same moment, and were told of (`#tellOfOthers`). */
+	#told = new Set<string>()
 	/** The note's text as last read from or written to disk (the base for a real outside edit while bound live). */
 	#diskText = ''
 	/** What the file holds after a save, as far as this view knows, where that isn't just what was to be saved (`writeData`). */
@@ -221,6 +224,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#session.file = this.file?.path ?? null
 		this.#session.path = this.#session.file
 		this.#session.drawing = readDrawingNote(data).drawing
+		this.#tellOfOthers(this.#session.drawing)
 		// (Once the note is known: its comments follow the path, `comment-host.ts`.)
 		this.#textChanged()
 		this.#computeValues()
@@ -330,6 +334,22 @@ export class DrawingView extends TextFileView implements LiveHost {
 		const copy = reported('Drawing: its unsaved changes could not be written out to copy.', () => this.getViewData())
 		const lost = `“${this.file?.basename ?? 'This drawing'}” couldn’t be saved as it closed, so your latest changes aren’t in the note.`
 		sheetNotice(copy === undefined ? lost : `${lost} ${copyOffer(true)}`, { copy })
+	}
+
+	/**
+	 * Two people wrote words in one shape at the same moment: the drawing shows one of the two, and the other goes with the next
+	 * change. Said once, with the words to copy, to whoever had them on the screen, and to whoever opens the drawing before they go.
+	 * @param had - the drawing as it was here till now; null as it is opened
+	 */
+	#tellOfOthers(drawing: ParsedDrawing, had: ParsedDrawing | null = null) {
+		for (const el of drawing.elements)
+			for (const { text: lost } of otherVersions(el)) {
+				if (!lost?.trim() || lost === el.text || this.#told.has(`${el.id} ${lost}`)) continue
+				if (had && had.elements.find((one) => one.id === el.id)?.text !== lost) continue
+				this.#told.add(`${el.id} ${lost}`)
+				const kept = el.text?.trim() ? `The other is shown: ${el.text}` : 'It is shown without words.'
+				sheetNotice(`Two people changed one shape in “${this.file?.basename ?? 'this drawing'}” at the same moment. ${kept}\nThis one isn’t: ${lost}`, { copy: lost })
+			}
 	}
 
 	/** Why comments can't be written into this note now, or null (`CommentHost.cannotWrite`). */
@@ -446,6 +466,10 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	liveFile(): string | null {
 		return this.file && this.#session.file === this.file.path ? this.file.path : null
+	}
+
+	liveRecordOf(line: string): string | null {
+		return recordOf(line)
 	}
 
 	liveText(): string {
@@ -638,6 +662,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#takeIn(text: string) {
 		const ours = readDrawingNote(this.data).drawing
 		const theirs = readDrawingNote(text).drawing
+		this.#tellOfOthers(theirs, ours)
 		const same = (a: ParsedDrawing, b: ParsedDrawing) => serializeDrawing(a) === serializeDrawing(b)
 		let next = theirs
 		let data = text

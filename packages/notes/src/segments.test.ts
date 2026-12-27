@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import * as Y from 'yjs';
 import { applyChange, changesBetween, fileOfKey, frontmatterEnd, joinTexts, layoutText, segmentKey, setSegmentsText } from './segments';
 
@@ -245,6 +245,105 @@ test('two documents replacing the same line at once each keep a whole line, neve
 	const lines = a.getText('t').toString().split('\n');
 	expect(a.getText('t').toString()).toBe(b.getText('t').toString());
 	expect(lines.filter((l) => l.startsWith('x=')).sort()).toEqual(['x=25', 'x=70']);
+});
+
+describe('a record with several lines, after people changed it at the same moment', () => {
+	const recordOf = (line: string) => /^(\w+)=/.exec(line)?.[1] ?? null;
+	/** Devices with the same text, each writing what `writes` says before it hears of the others; the text they all have afterwards. */
+	function together(text: string, writes: string[]): string {
+		const start = new Y.Doc();
+		start.getText('t').insert(0, text);
+		const docs = writes.map((to) => {
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, Y.encodeStateAsUpdate(start));
+			setSegmentsText([doc.getText('t')], to, 'view', true, recordOf);
+			expect(doc.getText('t').toString()).toBe(to);
+			return doc;
+		});
+		const updates = docs.map((doc) => Y.encodeStateAsUpdate(doc));
+		for (const doc of docs) for (const update of updates) Y.applyUpdate(doc, update);
+		expect(new Set(docs.map((doc) => doc.getText('t').toString())).size).toBe(1);
+		return docs[0].getText('t').toString();
+	}
+
+	test('each leaves another line of it: it isn’t gone', () => {
+		expect(together('v\nx=1\nx=2\ny=1\n', ['v\nx=1\ny=1\n', 'v\nx=2\ny=1\n'])).toMatch(/^v\n(x=1\nx=2|x=2\nx=1)\ny=1\n$/);
+		// With another record between, too, and at the end of a text without a last line ending.
+		expect(together('x=1\ny=1\nx=2\n', ['x=1\ny=1\n', 'y=1\nx=2\n'])).toMatch(/x=[12]/);
+		expect(together('x=1\nx=2\nx=3', ['x=1', 'x=2\n', 'x=3'])).toMatch(/x=[123]/);
+	});
+
+	test('deleted by all, it’s gone', () => {
+		expect(together('x=1\nx=2\ny=1\n', ['y=1\n', 'y=1\n'])).toBe('y=1\n');
+	});
+
+	test('only a record that loses a line is written anew', () => {
+		const from = 'x=1\nx=2\ny=1\ny=2\nz=1\n';
+		// (y keeps both of its lines, and z its one.)
+		expect(changesBetween(from, 'x=1\ny=1\ny=2\nz=1\n', true, recordOf)).toEqual([{ at: 0, remove: 8, insert: 'x=1\n' }]);
+		expect(changesBetween(from, 'x=2\ny=1\ny=2\nz=1\n', true, recordOf)).toEqual([{ at: 0, remove: 8, insert: 'x=2\n' }]);
+		expect(changesBetween(from, 'x=1\nx=2\ny=1\ny=2\nz=2\n', true, recordOf)).toEqual([{ at: 16, remove: 4, insert: 'z=2\n' }]);
+		expect(changesBetween('x=1\ny=1\nx=2\n', 'x=1\ny=1\n', true, recordOf)).toEqual([
+			{ at: 0, remove: 4, insert: 'x=1\n' },
+			{ at: 8, remove: 4, insert: '' }
+		]);
+	});
+
+	test('ordinary text around records is written as it always was', () => {
+		// (Lines that look like a record's, but aren't among those written whole.)
+		const from = 'x=1 is so\nx=2\nsome text\n```\ny=1\ny=2\n```\n';
+		const to = 'x=2\nsome other text\n```\ny=3\n```\n';
+		const inBlock = (c: { at: number }) => c.at >= from.indexOf('y=1');
+		const outside = (changes: { at: number }[]) => changes.filter((c) => !inBlock(c));
+		expect(outside(changesBetween(from, to, inBlock, recordOf))).toEqual(outside(changesBetween(from, to, inBlock)));
+
+		// What each sends is the same, to the byte.
+		const sent = (records?: typeof recordOf) => {
+			const doc = new Y.Doc();
+			doc.clientID = 7;
+			doc.getText('t').insert(0, 'x=1 is so\nsome text\n');
+			setSegmentsText([doc.getText('t')], 'x=5 is\nsome other text\n', 'rebase', () => false, records);
+			return Y.encodeStateAsUpdate(doc);
+		};
+		expect(sent(recordOf)).toEqual(sent());
+	});
+
+	test('changed or tidied up by one and deleted by the other at the same moment, it stays', () => {
+		expect(together('x=1\ny=1\n', ['x=2\ny=1\n', 'y=1\n'])).toBe('x=2\ny=1\n');
+		expect(together('x=1\nx=2\ny=1\n', ['x=2\ny=1\n', 'y=1\n'])).toBe('x=2\ny=1\n');
+		// (One line, which the other leaves alone: deleted.)
+		expect(together('x=1\ny=1\n', ['x=1\ny=2\n', 'y=1\n'])).toBe('y=2\n');
+	});
+
+	test('whatever they write in turn and at once, a record nobody deletes is always there', () => {
+		let seed = 5;
+		const rnd = (n: number) => Math.floor(((seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32) * n);
+		for (let round = 0; round < 2000; round++) {
+			const docs = [0, 1, 2].map(() => new Y.Doc());
+			docs[0].getText('t').insert(0, 'x=0\ny=0\n');
+			const share = (from: Y.Doc, to: Y.Doc) => Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
+			for (const doc of docs) share(docs[0], doc);
+			for (let step = 0; step < 24; step++) {
+				const doc = docs[rnd(3)];
+				if (rnd(2)) {
+					share(docs[rnd(3)], doc);
+					continue;
+				}
+				// (As a view does: it shows the first line of each, changes one or neither, and writes one line for each.)
+				const shown = new Map<string, string>();
+				for (const line of doc.getText('t').toString().split('\n')) if (line && !shown.has(line[0])) shown.set(line[0], line);
+				if (rnd(3)) shown.set('x', `x=${rnd(3)}`);
+				const to = [...shown.values()].map((line) => `${line}\n`).join('');
+				setSegmentsText([doc.getText('t')], to, 'view', true, recordOf);
+				expect(doc.getText('t').toString()).toBe(to);
+			}
+			for (const from of docs) for (const to of docs) share(from, to);
+			for (const to of docs) share(docs[2], to);
+			const text = docs[2].getText('t').toString();
+			expect(text).toMatch(/x=\d/);
+			expect(text).toMatch(/y=\d/);
+		}
+	});
 });
 
 test('the frontmatter ends where Obsidian, and the facts reader, find it', () => {

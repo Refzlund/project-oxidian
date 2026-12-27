@@ -159,6 +159,28 @@ test('what a view says is only for those there now goes beside the text under a 
 	bindings.unbindAll()
 })
 
+test('a view says which line is which record: of one with two lines, two people who each leave another one keep it', async () => {
+	const doubled = 'x=1\nx=2\n'
+	const hosts = [new TextHost('Budget.md', doubled), new TextHost('Budget.md', doubled)]
+	for (const host of hosts) Object.assign(host, { liveRecordOf: (line: string) => /^\w+/.exec(line)?.[0] ?? null })
+	const people = hosts.map((host) => setup([host], { 'Budget.md': doubled }))
+	for (const { bindings } of people) await bindings.refresh()
+	const docs = people.map(({ notes }) => notes.get('Budget.md')!.doc)
+	// (Each stand-in engine made a document of its own: the second one gets the first's.)
+	docs[1].getText('content').delete(0, doubled.length)
+	Y.applyUpdate(docs[1], Y.encodeStateAsUpdate(docs[0]))
+	await Bun.sleep(0)
+	expect(hosts[1].text).toBe(doubled)
+
+	hosts[0].type('x=1\n')
+	hosts[1].type('x=2\n')
+	await Bun.sleep(0)
+	const updates = docs.map((doc) => Y.encodeStateAsUpdate(doc))
+	for (const doc of docs) for (const update of updates) Y.applyUpdate(doc, update)
+	expect(docs.map((doc) => doc.getText('content').toString())).toEqual(['x=1\nx=2\n', 'x=1\nx=2\n'])
+	for (const { bindings } of people) bindings.unbindAll()
+})
+
 test('sync stopping after a view moved to another note (no refresh yet) closes the note it left', async () => {
 	const host = new TextHost('One.md', 'one\n')
 	const { bindings, notes } = setup([host], { 'One.md': 'one\n' })

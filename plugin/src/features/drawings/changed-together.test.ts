@@ -1,0 +1,200 @@
+import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { recordOf } from '@oxidian/notes'
+import { LiveText, type LiveTextView } from '@oxidian/sync-client'
+import { Awareness } from 'y-protocols/awareness'
+import * as Y from 'yjs'
+import { newDrawingNote, readDrawingNote, writeDrawingNote } from './format'
+import { mergeDrawings } from './merge'
+import type { DrawingElement } from './model'
+
+/*
+	──────────────────────────────
+	  Days of drawing together
+	──────────────────────────────
+	Two or three people in one drawing, dragging, deleting and adding whatever they like at the same moments, their changes
+	arriving late and sometimes only after a broken line. The live connection, the format and the merge are the real ones; the
+	view is `DrawingView`'s text logic (`liveIncoming`, `#takeIn`, `liveSent`).
+
+	→ KEY: what must hold is counted for every shape: one that nobody deleted is there for everybody, at a place somebody gave
+	  it. Two people who drop one shape at once leave two lines for it in the note, and tidying those took all of them out.
+*/
+
+setDefaultTimeout(60_000)
+
+/** Chance from `seed` on, the same in every run. */
+function chanceFrom(seed: number): (below: number) => number {
+	let state = seed
+	return (below) => {
+		state = (state * 1664525 + 1013904223) % 2 ** 32
+		return Math.floor((state / 2 ** 32) * below)
+	}
+}
+
+const shape = (id: string, x: number): DrawingElement => ({ id, type: 'rectangle', x, y: 0, w: 10, h: 10 }) as DrawingElement
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+/** One person with the drawing open. */
+class Person implements LiveTextView {
+	readonly doc = new Y.Doc()
+	readonly live: LiveText
+	/** Changes made here that aren't sent yet, and the others' on their way here. */
+	made: Uint8Array[] = []
+	waiting: Uint8Array[] = []
+	online = true
+	recordOf?: LiveTextView['recordOf']
+	#data: string
+	#base: string
+	#pending = false
+
+	/** @param older - whether they have an Oxidian from before `recordOf` */
+	constructor(start: Uint8Array, client: number, older: boolean) {
+		if (!older) this.recordOf = recordOf
+		Y.applyUpdate(this.doc, start)
+		this.doc.clientID = client
+		this.doc.on('update', (update: Uint8Array, origin: unknown) => void (origin === 'net' || this.made.push(update)))
+		const awareness = new Awareness(this.doc)
+		clearInterval((awareness as unknown as { _checkInterval: never })._checkInterval)
+		const text = this.doc.getText('content')
+		this.#data = this.#base = text.toString()
+		const note = { fileId: 'f', doc: this.doc, text, segments: () => [text], keys: () => ['f'], onLayout() {}, awareness, level: 'edit', onClosed() {}, close() {} }
+		this.live = new LiveText(note as never, this)
+	}
+
+	get note(): string {
+		return this.doc.getText('content').toString()
+	}
+	get shapes(): DrawingElement[] {
+		return readDrawingNote(this.#data).drawing.elements
+	}
+	changes(to: (shapes: DrawingElement[]) => DrawingElement[]): void {
+		const { drawing } = readDrawingNote(this.#data)
+		this.#data = writeDrawingNote(this.#data, { ...drawing, elements: to(drawing.elements) })
+		this.#pending = true
+		this.live.changed()
+	}
+	receives(count = Infinity): void {
+		for (const update of this.waiting.splice(0, count)) Y.applyUpdate(this.doc, update, 'net')
+	}
+
+	text(): string {
+		return this.#data
+	}
+	incoming(text: string): boolean {
+		if (text !== this.#data && text !== this.#base) {
+			const theirs = readDrawingNote(text).drawing
+			this.#data = this.#pending ? writeDrawingNote(text, mergeDrawings(readDrawingNote(this.#base).drawing, readDrawingNote(this.#data).drawing, theirs).drawing) : text
+		} else if (text === this.#data) this.#pending = false
+		this.#base = text
+		return this.#pending
+	}
+	sent(text: string): void {
+		this.#base = text
+		this.#pending = this.#data !== text
+	}
+}
+
+/** What a day came to. */
+interface Day {
+	/** Shapes nobody deleted that somebody doesn't have, and ones at a place nobody gave them. */
+	wrong: string[]
+	/** Shapes with more than one line, once everybody has everything and one person has changed something more. */
+	doubled: number
+}
+
+/**
+ * @param people - how many
+ * @param older - how many of them have an older Oxidian
+ */
+async function day(seed: number, people: number, older = 0): Promise<Day> {
+	const rnd = chanceFrom(seed)
+	const start = new Y.Doc()
+	start.clientID = 1
+	const ids = ['a', 'b', 'c']
+	const places = new Map(ids.map((id) => [id, new Set([0])]))
+	const deleted = new Set<string>()
+	start.getText('content').insert(0, writeDrawingNote(newDrawingNote(), { version: 1, elements: ids.map((id) => shape(id, 0)) } as never))
+	const first = Y.encodeStateAsUpdate(start)
+	const all = Array.from({ length: people }, (_, i) => new Person(first, 10 + ((i * 7 + seed) % 5) * 10 + i, i < older))
+	const sends = (from: Person) => {
+		if (!from.online) return
+		const updates = from.made.splice(0)
+		for (const to of all) if (to !== from) to.waiting.push(...updates)
+	}
+	const everythingArrives = async () => {
+		for (const person of all) person.online = true
+		for (let round = 0; round < 40; round++) {
+			for (const person of all) sends(person)
+			for (const person of all) person.receives()
+			await settled()
+			if (all.every((person) => !person.made.length && !person.waiting.length)) break
+		}
+	}
+
+	for (let step = 0; step < 40; step++) {
+		const person = all[rnd(people)]
+		const what = rnd(20)
+		if (what < 9) {
+			// (Few places, as on a grid: dropped where somebody else's line already is.)
+			const [id, x] = [ids[rnd(ids.length)], rnd(3) * 20]
+			if (person.shapes.some((el) => el.id === id)) places.get(id)!.add(x)
+			person.changes((shapes) => shapes.map((el) => (el.id === id ? { ...el, x } : el)))
+		} else if (what === 9 && seed % 3 === 0) {
+			const id = ids[rnd(ids.length)]
+			deleted.add(id)
+			person.changes((shapes) => shapes.filter((el) => el.id !== id))
+		} else if (what === 10) {
+			const id = `n${step}`
+			ids.push(id)
+			places.set(id, new Set([5]))
+			person.changes((shapes) => [...shapes, shape(id, 5)])
+		} else if (what === 12) {
+			// (Brought to the front: its line moves to the end.)
+			const id = ids[rnd(ids.length)]
+			person.changes((shapes) => [...shapes.filter((el) => el.id !== id), ...shapes.filter((el) => el.id === id)])
+		} else if (what === 11) person.online = !person.online
+		else if (what < 16) sends(person)
+		else if (person.online) person.receives(1 + rnd(3))
+		if (rnd(3)) await settled()
+	}
+	await everythingArrives()
+
+	const wrong: string[] = []
+	for (const [i, person] of all.entries()) {
+		if (person.note !== all[0].note) wrong.push(`person ${i + 1} has another note`)
+		for (const id of ids) {
+			const at = person.shapes.find((el) => el.id === id)
+			if (!at && !deleted.has(id)) wrong.push(`person ${i + 1} lacks ${id}`)
+			if (at && !places.get(id)!.has(at.x)) wrong.push(`person ${i + 1} has ${id} where nobody put it`)
+		}
+	}
+	all[people - 1].changes((shapes) => [...shapes, shape('last', 1)])
+	await everythingArrives()
+	const lines = all[0].note.split('\n').flatMap((line) => recordOf(line) ?? [])
+	return { wrong, doubled: lines.length - new Set(lines).size }
+}
+
+/** What is wrong with `count` days from `seed` on, by day. */
+async function days(count: number, people: number, older = 0): Promise<{ wrong: string[]; doubled: number }> {
+	const wrong: string[] = []
+	let doubled = 0
+	for (let seed = 1; seed <= count; seed++) {
+		const one = await day(seed, people, older)
+		if (one.wrong.length) wrong.push(`day ${seed}: ${one.wrong.join(', ')}`)
+		doubled += one.doubled
+	}
+	return { wrong, doubled }
+}
+
+describe('a shape is there for everybody until somebody deletes it, however they change it together', () => {
+	const count = Number(process.env.DAYS ?? 150)
+	test.each([2, 3])('%d people', async (people) => {
+		expect(await days(count, people)).toEqual({ wrong: [], doubled: 0 })
+	})
+})
+
+if (process.env.OLDER)
+	for (const [people, older] of [[2, 2], [2, 1], [2, 0], [3, 3], [3, 2], [3, 1], [3, 0]])
+		test(`${people} people, ${older} older`, async () => {
+			const { wrong, doubled } = await days(Number(process.env.OLDER), people, older)
+			console.log(people, older, 'days with something gone or wrong', wrong.length, 'doubled', doubled, wrong[0])
+		})

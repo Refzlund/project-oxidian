@@ -1,5 +1,5 @@
 import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, SyncError, toBase64, type ErrorCode, type Frame, type ServerMessage } from '@oxidian/protocol';
-import { fileOfKey, joinTexts, layoutText, recordLinesOf, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
+import { fileOfKey, joinTexts, layoutText, recordLinesOf, recordOf, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { rebaseLines } from '@oxidian/content';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import type { Api } from './api';
@@ -1930,7 +1930,7 @@ function editsOver(
  *   line; prose keeps letters, so an edit someone else makes elsewhere in the same line merges into it.
  */
 function writeMoved(texts: readonly Y.Text[], text: string): void {
-	setSegmentsText(texts, text, 'rebase', recordLinesOf(joinTexts(texts)));
+	setSegmentsText(texts, text, 'rebase', recordLinesOf(joinTexts(texts)), recordOf);
 }
 
 /** An update that carries nothing encodes as two zero bytes. */

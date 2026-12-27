@@ -84,6 +84,15 @@ export function findDrawingBlocks(text: string): DrawingBlock[] {
 	return blocks;
 }
 
+/** An element's other lines in the block it was read from (`otherVersions`). */
+const others = new WeakMap<DrawingElement, DrawingElement[]>();
+
+/**
+ * What the block had for this element besides what is shown: two people changed it at the same moment, which leaves a line of each.
+ * They go with the next change of the drawing.
+ */
+export const otherVersions = (element: DrawingElement): readonly DrawingElement[] => others.get(element) ?? [];
+
 /** Reads a block's content. Never throws: what can't be read is kept in `broken`. */
 export function parseDrawing(source: string): ParsedDrawing {
 	const drawing: ParsedDrawing = emptyDrawing();
@@ -112,9 +121,14 @@ export function parseDrawing(source: string): ParsedDrawing {
 		}
 	}
 	if (broken.length) drawing.broken = broken;
-	// Later duplicates of an id (from a bad merge) would confuse selection; the first one wins.
-	const seen = new Set<string>();
-	drawing.elements = drawing.elements.filter((el) => (seen.has(el.id) ? false : (seen.add(el.id), true)));
+	// Later duplicates of an id would confuse selection; the first one wins, on every device (`otherVersions`).
+	const shown = new Map<string, DrawingElement>();
+	drawing.elements = drawing.elements.filter((el) => {
+		const first = shown.get(el.id);
+		if (first) others.set(first, [...otherVersions(first), el]);
+		else shown.set(el.id, el);
+		return !first;
+	});
 	return drawing;
 }
 
@@ -271,8 +285,9 @@ export function writeDrawingNote(text: string, drawing: ParsedDrawing): string {
 		const rest = text.slice(end);
 		out = text.slice(0, end) + blockText + '\n' + (rest.startsWith('\n') || rest === '' ? '' : '\n') + rest;
 	}
-	// Only the first section is the drawing's (a note could quote another's).
-	if (hasSection) return out.replace(new RegExp(textSectionPattern.source), () => section);
+	// Only the first section is the drawing's (a note could quote another's), and one right after it: two people who gave the drawing
+	// its first words at the same moment left one each.
+	if (hasSection) return out.replace(new RegExp(`${textSectionPattern.source}(?:\\s*${textSectionPattern.source})*`), () => section);
 	// No section yet: put it right after the block.
 	const at = findDrawingBlocks(out)[0];
 	const after = out.slice(at.to);

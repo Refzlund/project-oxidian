@@ -292,6 +292,17 @@ describe('saving while a change arrives from elsewhere', () => {
 		expect(vault.disk('Sketch')).toContain('{"id":"k3a9x2m1","type":"thread"}')
 	})
 
+	test('opened with two lines for one shape, the words that aren’t shown are told before they go; a place alone isn’t', async () => {
+		const from = notices.length
+		const lines = [{ ...rect, text: 'One' }, { ...rect, text: 'Two' }, pin, { ...pin, x: 5 }]
+		const { vault, view, session } = await openView({ Sketch: noteText(lines) }, 'Sketch')
+		expect(notices.slice(from)).toEqual(['Oxidian: Two people changed one shape in “Sketch” at the same moment. The other is shown: One\nThis one isn’t: Two'])
+		session.edit((elements) => elements.map((el) => (el.id === 'r1' ? { ...el, x: 40 } : el)))
+		await view.save()
+		expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, text: 'One', x: 40 }, pin])
+		expect(vault.disk('Sketch')).not.toContain('Two')
+	})
+
 	test('our own save’s write isn’t taken for an outside change', async () => {
 		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
 		session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
@@ -679,7 +690,7 @@ describe('two people in one drawing, live', () => {
 		const note = { fileId: 'f1', doc, text: ytext, segments: () => [ytext], keys: () => ['f1'], onLayout() {}, awareness: new Awareness(new Y.Doc()), level: 'edit' as const, onClosed() {}, close() {} }
 		const { view } = opened
 		view.liveAttach({ changed: () => live.changed(), awareness: note.awareness, readOnly: false })
-		const bound = throwingView({ text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), failing: (now) => view.liveFailing(now), valid: () => view.liveFile() === 'Sketch.md' })
+		const bound = throwingView({ text: () => view.liveText(), incoming: (t) => view.liveIncoming(t), sent: (t) => view.liveSent(t), failing: (now) => view.liveFailing(now), valid: () => view.liveFile() === 'Sketch.md', recordOf: (line) => view.liveRecordOf(line) })
 		const live = new LiveText(note as never, bound.view)
 		return { ...opened, doc, ytext, live, throws: bound.throws }
 	}
@@ -769,6 +780,39 @@ describe('two people in one drawing, live', () => {
 		await Bun.sleep(150)
 		expect([25, 70]).toContain(shapes(a).r1.x)
 		expect(shapes(b).r1.x).toBe(shapes(a).r1.x)
+	})
+
+	test('two people moving a shape again and again at the same moments never lose it', async () => {
+		const { a, b, offline, online } = await pair(noteText([rect, pin]), 1)
+		for (let x = 1; x <= 12; x++) {
+			offline()
+			// (The one who moves it alone tidies up what the last moment left, as the other does by moving something else.)
+			a.session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, x: x % 3 } : e)))
+			b.session.edit((els) => els.map((e) => (e.id === (x % 2 ? 'r1' : 'pz81q0ad') ? { ...e, x: 2 - (x % 3) } : e)))
+			await Bun.sleep(0)
+			online()
+			await Bun.sleep(5)
+			expect(Object.keys(shapes(a)).sort()).toEqual(['pz81q0ad', 'r1'])
+			expect(shapes(b)).toEqual(shapes(a))
+		}
+	})
+
+	test('two people writing in the same shape at the same moment: whose words aren’t shown is told, with them to copy', async () => {
+		const { a, b } = await pair(noteText([{ ...rect, text: 'Start' }]), 20)
+		const from = notices.length
+		a.session.edit((els) => els.map((e) => ({ ...e, text: 'Mine' })))
+		b.session.edit((els) => els.map((e) => ({ ...e, text: 'Hers' })))
+		await Bun.sleep(150)
+		const shown = shapes(a).r1.text
+		expect(shapes(b).r1.text).toBe(shown)
+		const lost = shown === 'Mine' ? 'Hers' : 'Mine'
+		expect(notices.slice(from)).toEqual([`Oxidian: Two people changed one shape in “Sketch” at the same moment. The other is shown: ${shown}\nThis one isn’t: ${lost}`])
+		// The next change takes the other line out, and nothing more is said.
+		a.session.edit((els) => els.map((e) => ({ ...e, x: 5 })))
+		await Bun.sleep(80)
+		expect(a.ytext.toString()).not.toContain(lost)
+		expect(b.ytext.toString()).toBe(a.ytext.toString())
+		expect(notices.slice(from)).toHaveLength(1)
 	})
 
 	test("this person's own save coming back from the disk doesn't undo a change that arrived live meanwhile", async () => {

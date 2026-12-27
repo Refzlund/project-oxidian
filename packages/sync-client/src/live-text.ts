@@ -43,7 +43,7 @@
 	  `onLayout` starts the bookkeeping afresh, and nothing older is handed over.
 */
 
-import { joinTexts, setSegmentsText, Y } from '@oxidian/notes';
+import { joinTexts, setSegmentsText, Y, type RecordOf } from '@oxidian/notes';
 import { kindAndPlace } from '@oxidian/protocol';
 import type { LiveNote } from './live-notes';
 
@@ -106,6 +106,11 @@ export interface LiveTextView {
 	 * it, so it takes none of the places kept for changes (see the section note). A view without it sends only changes.
 	 */
 	momentary?(op: LiveOp): boolean;
+	/**
+	 * Which record a line of the text is (a shape, a cell), for a view that writes one line for each though the text can hold two: people
+	 * changed it at the same moment. A write that takes one out then always puts one in, so the record stays (`changesBetween`).
+	 */
+	recordOf?: RecordOf;
 	/** The view threw, so nothing of it is written now (true); or it is read and written again (false). */
 	failing?(failing: boolean): void;
 	/**
@@ -360,7 +365,7 @@ export class LiveText {
 		const before = segments.map((segment) => ({ segment, clock: ownClock(segment), length: segment.length }));
 		// One transaction: the text the changes rewrote and the changes themselves reach everyone in one update.
 		first.transact(() => {
-			setSegmentsText(segments, text, this.origin, true);
+			setSegmentsText(segments, text, this.origin, true, this.view.recordOf);
 			this.send();
 		}, this.origin);
 		const end = Y.getState(first.store, client);

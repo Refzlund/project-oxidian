@@ -188,11 +188,66 @@ const MAX_LINE_EDITS = 1000;
  *   concurrent edit by another device in that stretch is lost or duplicated when the updates meet.
  * @param wholeLines - widen every change to whole lines (`toWholeLines`), or only those this test picks (say, the
  *   ones that touch a record line: `recordLinesOf`)
+ * @param recordOf - for text that has a line for each record: a record that loses one gets one (`writtenAnew`)
  */
-export function changesBetween(from: string, to: string, wholeLines: boolean | ((change: TextChange) => boolean) = false): TextChange[] {
+export function changesBetween(from: string, to: string, wholeLines: boolean | ((change: TextChange) => boolean) = false, recordOf?: RecordOf): TextChange[] {
 	const changes = lineChanges(from, to);
 	if (!wholeLines) return changes;
-	return changes.map((c) => (wholeLines === true || wholeLines(c) ? toWholeLines(from, c) : c));
+	const widened = changes.map((c) => (wholeLines === true || wholeLines(c) ? toWholeLines(from, c) : c));
+	if (!recordOf) return widened;
+	// (Ordinary text is no record, whatever it looks like.)
+	const isWhole = (line: string, at: number) => wholeLines === true || wholeLines({ at, remove: line.length, insert: '' });
+	return writtenAnew(from, widened, (line, at) => {
+		const record = recordOf(line);
+		return record !== null && isWhole(line, at) ? record : null;
+	});
+}
+
+/** Which record a line is: the same for every line of one. Null for a line that is none (a fence, a header, prose). */
+export type RecordOf = (line: string) => string | null;
+
+/**
+ * Changes of whole lines, for text that has a line for each record. Two people who change one record at the same moment leave a line
+ * each, and whoever writes next takes out all but one. The one that stays is taken out too, and written anew.
+ *
+ * → KEY: so nobody takes a line of a record out without putting one in, unless they delete the record, and whatever people do at the
+ *   same moment, one stays: the last one put in, which nobody had seen to take out. When a line could just be left standing, two people
+ *   each left another one and took out the rest, and a shape was gone for everybody though nobody had deleted it.
+ * → NOTE: a record with two lines that one person deletes as another tidies it up so stays, as one does that is deleted and changed.
+ * @param changes - in order, turning `from` into the new text, as the ones returned do
+ * @param recordAt - the record of the line that starts at `at`
+ */
+function writtenAnew(from: string, changes: TextChange[], recordAt: (line: string, at: number) => string | null): TextChange[] {
+	const losing = new Set<string>();
+	for (const c of changes) eachLine(from, c.at, c.at + c.remove, (line, at) => losing.add(recordAt(line, at) ?? ''));
+	losing.delete('');
+	if (!losing.size) return changes;
+
+	const all: TextChange[] = [];
+	const add = (c: TextChange) => {
+		const last = all.at(-1);
+		if (last && last.at + last.remove === c.at) all[all.length - 1] = { at: last.at, remove: last.remove + c.remove, insert: last.insert + c.insert };
+		else all.push(c);
+	};
+	let standing = 0;
+	for (const c of [...changes, { at: from.length, remove: 0, insert: '' }]) {
+		eachLine(from, standing, c.at, (line, at) => {
+			if (losing.has(recordAt(line, at) ?? '')) add({ at, remove: line.length, insert: line });
+		});
+		if (c.remove || c.insert) add(c);
+		standing = c.at + c.remove;
+	}
+	return all;
+}
+
+/** Calls `each` with every line between two places in `text` (its line ending included) and where it starts. */
+function eachLine(text: string, from: number, to: number, each: (line: string, at: number) => void): void {
+	for (let at = from; at < to; ) {
+		const next = text.indexOf('\n', at) + 1;
+		const end = next === 0 || next > to ? to : next;
+		each(text.slice(at, end), at);
+		at = end;
+	}
 }
 
 /**
@@ -259,10 +314,10 @@ function lineChanges(from: string, to: string): TextChange[] {
 /**
  * Applies a whole-text change (from the disk, say) to a note's segments as small edits: one per changed run of
  * lines, all in one transaction per segment document, with `origin`. With `wholeLines`, each changed line is
- * replaced whole (see `toWholeLines`); given a test, only in the changes it picks (`changesBetween`).
+ * replaced whole (see `toWholeLines`); given a test, only in the changes it picks (`changesBetween`, which has `recordOf` too).
  */
-export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown, wholeLines: boolean | ((change: TextChange) => boolean) = false): void {
-	const changes = changesBetween(joinTexts(texts), to, wholeLines);
+export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown, wholeLines: boolean | ((change: TextChange) => boolean) = false, recordOf?: RecordOf): void {
+	const changes = changesBetween(joinTexts(texts), to, wholeLines, recordOf);
 	if (!changes.length) return;
 	// Last first, so each change's offsets still hold when it applies.
 	const applyAll = () => {

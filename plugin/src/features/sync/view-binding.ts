@@ -192,6 +192,7 @@ export class ViewBindings {
 		const ops = host.liveOps ? { ops: () => host.liveOps!() } : {}
 		const held = host.liveHeld ? { held: () => host.liveHeld!() } : {}
 		const momentary = host.liveMomentary ? { momentary: (op: unknown) => host.liveMomentary!(op) } : {}
+		const records = host.liveRecordOf ? { recordOf: (line: string) => host.liveRecordOf!(line) } : {}
 		const texts = [...this.bound.values()].find((other) => other.awareness === note.awareness)?.texts ?? new Set<number>()
 		const bound = { path, awareness: note.awareness, properties, relink: () => host.liveAttach(link()), saved: lastSaved(host, path), texts } as Bound
 		const had = (text: string) => {
@@ -210,7 +211,8 @@ export class ViewBindings {
 			withholds: () => host.liveWithholds?.() === true,
 			...ops,
 			...held,
-			...momentary
+			...momentary,
+			...records
 		})
 		bound.live = live
 		this.bound.set(host, bound)

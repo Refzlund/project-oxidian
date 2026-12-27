@@ -1,5 +1,5 @@
 import { findSections } from '@oxidian/comments/section';
-import type { TextChange } from './segments';
+import type { RecordOf, TextChange } from './segments';
 
 /*
 	──────────────────────────────
@@ -35,6 +35,26 @@ export function recordLinesOf(text: string): (change: TextChange) => boolean {
 	const stretches = [...recordBlocks(text), ...comments];
 	return (c) => stretches.some(([from, to]) => (c.remove === 0 ? c.at >= from && c.at <= to : c.at < to && c.at + c.remove > from));
 }
+
+/**
+ * Which record a line of a drawing, a spreadsheet's cells or a comments section is, for `changesBetween`: the start of the line that
+ * names it. Null for a line that names none, and a cell's not written as Oxidian writes it.
+ * → NOTE: a spreadsheet's other lines (tabs, charts, names) are for its view to tell apart: their fields are its own.
+ */
+export const recordOf: RecordOf = (line) => {
+	const written = /^\{(?:"id":"[^"\\]+"|"sheet":"(?:[^"\\]|\\.)*","cell":"[A-Z]+\d+")/.exec(line);
+	if (written) return written[0];
+	// (An `id` further on, as in a drawing another program wrote. A stroke's thousand points are read only then.)
+	if (!line.startsWith('{') || !line.includes('"id"') || line.startsWith('{"sheet"')) return null;
+	try {
+		const { id } = JSON.parse(line) as { id?: unknown };
+		return typeof id === 'string' && id !== '' ? `{"id":${JSON.stringify(id)}` : null;
+	} catch (error) {
+		// (Cut short, or typed in by hand.)
+		if (error instanceof SyntaxError) return null;
+		throw error;
+	}
+};
 
 /**
  * The lines of a note's record blocks, as `[from, to)` offsets: from the line after the opening fence to the start
