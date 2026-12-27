@@ -1,4 +1,4 @@
-import { FilterSyntaxError, parseExpr, walk, type Expr } from './expr';
+import { FilterSyntaxError, NestedTooDeep, parseExpr, walk, type Expr } from './expr';
 import { evaluate, FILE_FIELDS, FilterEvalError, truthy, type EvalContext, type FilterFile } from './evaluate';
 import { parseBases, walkBases, type BasesExpr } from './bases/parse';
 import { Entry, Evaluation, evaluateBases } from './bases/evaluate';
@@ -65,6 +65,7 @@ export function parseFilter(source: unknown, use: Use, options: { lenient?: bool
 	try {
 		return { ok: true, value: build(source, use, use === 'subscription' && options.lenient === true ? { room: new PatternRoom(), shapes: new Map() } : null) };
 	} catch (e) {
+		if (e instanceof NestedTooDeep) return { ok: false, error: { error: e.message, tooLarge: true } };
 		return { ok: false, error: { error: e instanceof Error ? e.message : String(e) } };
 	}
 }

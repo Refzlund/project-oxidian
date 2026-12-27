@@ -1,4 +1,4 @@
-import { FilterSyntaxError, TOO_DEEP, visitAll } from '../expr';
+import { FilterSyntaxError, NestedTooDeep, visitAll } from '../expr';
 import { DEEPEST } from '../nesting';
 import type { PatternRoom } from '../pattern-limits';
 import { readPattern } from './regex';
@@ -215,7 +215,7 @@ export function parseBases(src: string, room?: PatternRoom): BasesExpr {
 	// How far down what's being read is, counted as parseExpr does (expr.ts).
 	let depth = 0;
 	const down = () => {
-		if (++depth > DEEPEST) throw new FilterSyntaxError(TOO_DEEP);
+		if (++depth > DEEPEST) throw new NestedTooDeep();
 	};
 	const peek = () => tokens[pos];
 	const isOp = (v: string) => peek()?.t === 'op' && (peek() as { v: string }).v === v;

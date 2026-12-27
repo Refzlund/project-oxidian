@@ -19,7 +19,14 @@ export type BinOp = '&&' | '||' | '==' | '!=' | '>' | '<' | '>=' | '<=' | '+' | 
 
 type Token = { t: 'str'; v: string } | { t: 'num'; v: number } | { t: 'id'; v: string } | { t: 'op'; v: string };
 
+/** Why an expression can't be read. */
 export class FilterSyntaxError extends Error {}
+/** That more in it stands inside something else than is read, in either grammar. */
+export class NestedTooDeep extends FilterSyntaxError {
+	constructor() {
+		super("This filter can't be read: it has too many brackets, lists or functions inside one another.");
+	}
+}
 
 function lex(src: string): Token[] {
 	const out: Token[] = [];
@@ -70,14 +77,11 @@ function lex(src: string): Token[] {
 	return out;
 }
 
-/** What is said of an expression nested too deep, in either grammar. */
-export const TOO_DEEP = "This filter can't be read: it has too many brackets, lists or functions inside one another.";
-
 const PRECEDENCE: Record<string, number> = { '||': 1, '&&': 2, '==': 3, '!=': 3, '>': 4, '<': 4, '>=': 4, '<=': 4, '+': 5, '-': 5 };
 
 /**
  * Parses an expression.
- * @throws FilterSyntaxError for text this language doesn't read, or an expression nested too deep (nesting.ts)
+ * @throws FilterSyntaxError for text this language doesn't read, `NestedTooDeep` among them (nesting.ts)
  */
 export function parseExpr(src: string): Expr {
 	const tokens = lex(src);
@@ -86,7 +90,7 @@ export function parseExpr(src: string): Expr {
 	// a step. What stands left of one isn't, so a row (`a || b || c`, `x.lower().lower()`) is as deep as its deepest part.
 	let depth = 0;
 	const down = () => {
-		if (++depth > DEEPEST) throw new FilterSyntaxError(TOO_DEEP);
+		if (++depth > DEEPEST) throw new NestedTooDeep();
 	};
 	const peek = () => tokens[pos];
 	const isOp = (v: string) => peek()?.t === 'op' && peek()!.v === v;
