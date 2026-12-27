@@ -272,7 +272,8 @@ export interface OthersSeeAnswer {
 export type CommitResult =
 	/** `waits`, on one of a commit's: something new waits for the caller, or was marked Private for them (`GET held`). */
 	| { ok: true; fileId: FileId; version: number; waits?: true }
-	| { ok: false; code: import('./errors').ErrorCode; current?: FileMeta };
+	/** `joined`, with `path-taken`: a PDF's second annotations note, which is in `current` now with all it held: nothing of it is left to keep. */
+	| { ok: false; code: import('./errors').ErrorCode; current?: FileMeta; joined?: true };
 
 /**
  * `POST files/over`: `edit`, it's a change like any other; `replace`, the caller's file there goes, and what is there now goes up as a new
