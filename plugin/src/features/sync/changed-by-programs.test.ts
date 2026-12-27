@@ -925,6 +925,26 @@ describe('another program saves a note that is open in a tab, while somebody typ
 		await allThere(view)
 	})
 
+	test('it had read the text before the tab last saved, and so it had as she saves the next words: all of them stay', async () => {
+		const view = await tab()
+		const first = pc.fs.text(PATH)!
+		view.type('typed first\n')
+		await view.save()
+		put({ [PATH]: withLine(first) })
+		vault.changed(PATH)
+		await until(() => view.getViewData() === `its line\n${PLAN}typed first\n`)
+		await Bun.sleep(20)
+		// (They are back in the note, and not in its file yet: the program reads that once more, right before the tab saves.)
+		const second = pc.fs.text(PATH)!
+		expect(second).toBe(`its line\n${PLAN}`)
+		view.type('and then\n')
+		await view.save()
+		put({ [PATH]: `another\n${second}` })
+		vault.changed(PATH)
+		await until(() => view.getViewData().startsWith('another\n'))
+		await allThere(view, `another\nits line\n${PLAN}typed first\nand then\n`)
+	})
+
 	for (const [how, as] of [
 		['with the mark at its start that some programs write', (text: string) => `\uFEFF${text}`],
 		['with line breaks of the other kind', (text: string) => text.replaceAll('\n', '\r\n')]

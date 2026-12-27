@@ -140,6 +140,41 @@ test('what was put back once isn’t put back again, whatever else comes', () =>
 	expect(just.older('a', PLAN, his)).toBeNull();
 });
 
+describe('what was put back is not in the file until that is written again', () => {
+	/** She types and saves, and a program saves each time what it makes of a text: what the file holds then, the note, and how often `word` was put back. */
+	function turns(times: number, typed: (i: number) => string, saves: (file: string, written: string, i: number) => string, word = 'word0') {
+		const { just, saved } = wrote();
+		let [file, note, back] = [PLAN, PLAN, 0];
+		for (let i = 0; i < times; i++) {
+			const written = note + typed(i);
+			just.wrote('a', file, written);
+			file = saves(file, written, i);
+			note = saved(file, written);
+			if (note.includes(word) && !file.includes(word)) back++;
+		}
+		return { file, note, back };
+	}
+	const typed = (i: number) => `word${i} as she types${i} on `;
+	const all = (times: number) => Array.from({ length: times }, (_, i) => typed(i)).join('');
+
+	for (const times of [2, 3, 9])
+		test(`and a program reads the file before that, ${times} times: every word stays`, () => {
+			const { note } = turns(times, typed, (file, _, i) => `its line ${i}\n${file}`);
+			expect(note).toBe(`${Array.from({ length: times }, (_, i) => `its line ${times - 1 - i}\n`).join('')}${PLAN}${all(times)}`);
+		});
+
+	test('and it has read the last of it: what it takes out goes, also what was put back', () => {
+		const { note, back } = turns(6, (i) => (i ? typed(i) : 'word0 that is not to be here '), (_, written, i) => written.replace('word0 that is not to be here ', '').replace(/^# Plan.*/, `# Plan, ${i} o'clock`));
+		expect(back).toBe(1);
+		expect(note).toBe(`${PLAN.replace('# Plan', "# Plan, 5 o'clock")}${all(6).slice(typed(0).length)}`);
+	});
+
+	test('and it puts back what it saved, to the letter: what was typed since then stays, and the rest goes', () => {
+		const { note } = turns(2, typed, (file, _, i) => (i ? file : `its line\n${file}`));
+		expect(note).toBe(`its line\n${PLAN}${typed(1)}`);
+	});
+});
+
 test('what another program saved in between was made of what came before', () => {
 	const { just } = wrote(PLAN, `${PLAN}one `);
 	expect(just.older('a', withLine(PLAN), withLine(`${PLAN}one `))).toBeNull();

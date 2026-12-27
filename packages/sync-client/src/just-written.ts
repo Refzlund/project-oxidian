@@ -17,6 +17,8 @@ import { textDiff } from '@oxidian/notes';
 	→ KEY: proof isn't enough where it can be read either way: the program changed nothing but what came since, or put something else in its place.
 	  Then the older text counts only for a moment (`HARDLY_MS`, `PLUGIN_MS`), since a program that saves an old text does so right after reading it.
 	→ KEY: a program that saves an older text as it was, to the letter, takes out what came since. One that had only read it has no reason to save it.
+	→ KEY: what was put back is in the note, and not in the file until that is written the next time: with what came meanwhile, in one step. So a program that
+	  read the file before that had read neither. Told by what came meanwhile, for a program that had read that knew of all of it.
 	→ KEY: what was put back once isn't put back again, whoever takes it out: a program that does so at every change would never come to an end.
 	→ NOTE: a text that has less than half of the older one is no change of that, but another one. Saved by a program, it takes the place of all there
 	  was. Come since, there is nothing that a change of the older one could be put into.
@@ -72,6 +74,12 @@ function count(words: Words, word: string, by: number): void {
 	else words.delete(word);
 }
 
+function both(some: Words, others: Words): Words {
+	const words = new Map(some);
+	for (const [word, n] of others) count(words, word, n);
+	return words;
+}
+
 const lettersOf = (words: Words) => [...words].reduce((n, [word, m]) => n + Math.abs(m) * word.length, 0);
 
 /** The letters of all its words: of a long text, about as many as it usually is. */
@@ -121,8 +129,8 @@ function changeOf(from: string, to: string, wordsIn = wordsOf): Change | null {
 /** What this device wrote into one file, one after the other, up to `text`. */
 interface Writes {
 	text: string;
-	/** Oldest first. */
-	changes: (Change & { at: number })[];
+	/** Oldest first. `held`: what the file held before one that wrote what was put back as well, which is no part of it (`mended`). */
+	changes: (Change & { at: number; held?: string })[];
 	/** What a program saved as `now` was put right: what it became but for what nobody had written into the file yet. */
 	mended?: { now: string; to: string | null };
 }
@@ -153,8 +161,10 @@ export class JustWritten {
 	wrote(fileId: string, before: string | undefined, after: string): void {
 		if (before === undefined) return;
 		let file = this.files.get(fileId);
+		let held: string | undefined;
 		if (file?.mended?.now === before) {
 			// What was put back is no news any more; what is written with it is.
+			held = before;
 			const text = file.mended.to ?? after;
 			file = { text, changes: [] };
 		} else if (file && before !== file.text) {
@@ -164,7 +174,7 @@ export class JustWritten {
 		file ??= { text: before, changes: [] };
 
 		const change = changeOf(file.text, after);
-		if (change) file.changes.push({ ...change, at: this.now() });
+		if (change) file.changes.push({ ...change, at: this.now(), held });
 		else if (file.text !== after) file.changes = [];
 		file.text = after;
 		this.files.delete(fileId);
@@ -230,11 +240,17 @@ export class JustWritten {
 		for (const { place, removed, inserted } of changes.slice(first).reverse()) text = text.slice(0, place) + removed + text.slice(place + inserted.length);
 		if (text === now) return null;
 		const hardly = isHardly(changes[first].at);
-		// (Of records any number may be changed at once, and each of them says by itself which one it is.)
-		const isAnother = [came, more].some((words) => lettersOf(new Map([...words].filter(([word, n]) => n < 0 && !isRecord(word)))) * 2 > lettersIn(text));
-		if ((!more.size && !hardly) || isAnother || this.hasPairs(text, last, now)) return null;
-		const words = [fileId, ...[...came].map(([word, n]) => `${n} ${word}`).sort()].join('\n');
-		return this.putBack.has(words) && file.mended?.now !== now ? null : { text, hardly, words };
+		const older = (text: string, came: Words, more: Words): Older | null => {
+			// (Of records any number may be changed at once, and each of them says by itself which one it is.)
+			const isAnother = [came, more].some((words) => lettersOf(new Map([...words].filter(([word, n]) => n < 0 && !isRecord(word)))) * 2 > lettersIn(text));
+			if ((!more.size && !hardly) || isAnother || this.hasPairs(text, last, now)) return null;
+			const words = [fileId, ...[...came].map(([word, n]) => `${n} ${word}`).sort()].join('\n');
+			return this.putBack.has(words) && file.mended?.now !== now ? null : { text, hardly, words };
+		};
+		// (No file ever held `text` then: what was put back came with what was written, too.)
+		const { held } = changes[first];
+		const back = held === undefined || held === now ? null : changeOf(held, text);
+		return (back && older(held!, both(came, back.words), both(more, back.words))) ?? older(text, came, more);
 	}
 
 	/** Whether what was saved has two words in a row that came since the older text. */
