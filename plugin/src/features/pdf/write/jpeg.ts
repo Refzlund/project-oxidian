@@ -38,14 +38,16 @@ function markerFrom(bytes: Uint8Array, at: number): number {
 	return at
 }
 
+/** Whether bytes are a JPEG's: they begin as one, and have a marker after that. */
+const isJpeg = (bytes: Uint8Array) => bytes[0] === 0xff && bytes[1] === 0xd8 && markerFrom(bytes, 2) < bytes.length
+
 /**
- * A JPEG's segments, up to the end of its picture or of a file that is cut short; a scan's segment has its picture's data in
- * it. As a browser reads them: bytes between two that belong to none (an extra 0xff too) are passed over.
- * @returns none for bytes that aren't a JPEG's; the last one may go past the file's end
+ * A JPEG's segments, one by one (a file can have millions), up to the end of its picture or of a file that is cut short; a
+ * scan's segment has its picture's data in it. As a browser reads them: bytes between two that belong to none (an extra 0xff
+ * too) are passed over. None for bytes that aren't a JPEG's.
  */
-function segmentsOf(bytes: Uint8Array): Segment[] {
-	const segments: Segment[] = []
-	if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return segments
+function* segmentsOf(bytes: Uint8Array): Generator<Segment> {
+	if (!isJpeg(bytes)) return
 	let at = 2
 	for (let from = markerFrom(bytes, at); from < bytes.length; from = markerFrom(bytes, at)) {
 		const marker = bytes[from + 1]
@@ -54,29 +56,21 @@ function segmentsOf(bytes: Uint8Array): Segment[] {
 		if (!endsPicture(marker) && !standsAlone(marker)) at += Math.max(2, (bytes[at] << 8) | bytes[at + 1])
 		// A scan's data goes on until a marker that doesn't stand alone.
 		if (marker === 0xda) for (at = markerFrom(bytes, at); standsAlone(bytes[at + 1]); ) at = markerFrom(bytes, at + 2)
-		segments.push({ marker, from, to: at })
-		if (endsPicture(marker)) break
+		yield { marker, from, to: Math.min(at, bytes.length) }
+		if (endsPicture(marker)) return
 	}
-	return segments
 }
 
 /**
- * What a copy keeps of a JPEG's segment. Comments go, and all an application wrote but what the picture's colours need.
- * @param segment - its bytes, from its marker
- * @returns nothing when none of it stays
+ * How many bytes of a JPEG's segment a copy keeps, from its marker on. Comments go, and all an application wrote but what the
+ * picture's colours need; of JFIF, its own 14 bytes after the marker and the length stay, without a small picture after them.
  */
-function keptOf(marker: number, segment: Uint8Array): Uint8Array[] {
-	if (marker === 0xfe) return []
-	if (endsPicture(marker)) return [Uint8Array.of(0xff, 0xd9)]
-	if (marker < 0xe0 || marker > 0xef) return [segment]
+function keptLength(bytes: Uint8Array, { marker, from, to }: Segment): number {
+	if (marker === 0xfe) return 0
+	if (marker < 0xe0 || marker > 0xef) return to - from
 	const word = keptApplications.get(marker)
-	if (!word || !beginsWith(segment.subarray(4), word)) return []
-	// JFIF's own 14 bytes, after the marker and the length, end with the size of a small picture that may follow them.
-	if (marker !== 0xe0 || segment.length <= 18) return [segment]
-	const alone = segment.slice(0, 18)
-	alone.set([0, 16], 2)
-	alone.set([0, 0], 16)
-	return [alone]
+	if (!word || !beginsWith(bytes.subarray(from + 4, to), word)) return 0
+	return marker === 0xe0 ? Math.min(to - from, 18) : to - from
 }
 
 /**
@@ -86,17 +80,24 @@ function keptOf(marker: number, segment: Uint8Array): Uint8Array[] {
  * @returns the same bytes when there is nothing to leave out, or when they aren't a JPEG's
  */
 export function pictureOnly(bytes: Uint8Array): Uint8Array {
-	const segments = segmentsOf(bytes)
-	if (!segments.length) return bytes
-	const kept = [bytes.subarray(0, 2), ...segments.flatMap(({ marker, from, to }) => keptOf(marker, bytes.subarray(from, to)))]
-
-	const out = new Uint8Array(kept.reduce((sum, part) => sum + part.length, 0))
-	let at = 0
-	for (const part of kept) {
-		out.set(part, at)
-		at += part.length
+	if (!isJpeg(bytes)) return bytes
+	// Each segment moves up to the end of what is kept before it.
+	const out = bytes.slice()
+	let at = 2
+	for (const segment of segmentsOf(bytes)) {
+		const { marker, from, to } = segment
+		const length = keptLength(bytes, segment)
+		out.copyWithin(at, from, from + length)
+		// (Where another picture begins, this one ends.)
+		if (endsPicture(marker)) out[at + 1] = 0xd9
+		// (JFIF without its small picture says so: its length, and the picture's two sizes.)
+		if (length > 0 && length < to - from) {
+			out.set([0, 16], at + 2)
+			out.set([0, 0], at + 16)
+		}
+		at += length
 	}
-	return out.length === bytes.length ? bytes : out
+	return at === bytes.length ? bytes : out.slice(0, at)
 }
 
 /** EXIF's name for how a picture is turned, in its first directory. */

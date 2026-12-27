@@ -30,6 +30,8 @@ describe('a JPEG with its picture alone', () => {
 		expect(pictureOnly(withSegments(quarters, jfifSegment(3, 2), icc))).toEqual(withSegments(quarters, jfifSegment(0, 0), icc))
 		const plain = withSegments(quarters, jfifSegment(0, 0))
 		expect(pictureOnly(plain)).toBe(plain)
+		// (One that is shorter than its own 14 bytes.)
+		expect(pictureOnly(withSegments(quarters, segment(0xe0, 'JFIF\0\x01\x01'), icc, comment))).toEqual(withSegments(quarters, segment(0xe0, 'JFIF\0\x01\x01'), icc))
 	})
 
 	test('one with nothing to leave out, and bytes that aren’t one, are the same bytes', () => {
@@ -66,7 +68,7 @@ describe('a JPEG with its picture alone', () => {
 	})
 
 	test('segments between scans, and what follows the picture', () => {
-		const scan = [...segment(0xda, [1, 1, 0, 0, 63, 0]), 1, 2, 0xff, 0, 0xe1, 0xff, 0xd0, 3, 0xff, 0xff, 0xd1, 4]
+		const scan = [...segment(0xda, [1, 1, 0, 0, 63, 0]), 1, 2, 0xff, 0, 0xe1, 0xff, 0xd0, 3, 0xff, 0xff, 0xd1, 4, 0xff, 0xd7, 5]
 		const [tables, end] = [[0xff, 0x01, ...segment(0xc4, [0, 1, 2])], [0xff, 0xd9]]
 		const second = [...withSegments(quarters, ...said)]
 		const bytes = new Uint8Array([0xff, 0xd8, ...comment, ...scan, ...said[0], ...tables, ...scan, ...end, ...second])
