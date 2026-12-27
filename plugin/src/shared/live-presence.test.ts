@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
-import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
+import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import { DRAFT_FIELD, draftOf, maxSamples, MOTION_FIELD, motionOf, peersOf, PLACE_FIELD, type Draft, type Motion } from './live-view'
 import {
 	draftTimeoutMs,
@@ -62,12 +62,19 @@ function handClock(): PresenceClock & PlaybackClock & { advance(ms: number): voi
 	}
 }
 
-/** A publisher on a hand clock, its source, and every state it put into the awareness. */
-function publishing() {
+/** A publisher on a hand clock, its source, and every state it put into the awareness. `others`: whether somebody else is there. */
+function publishing({ others = true } = {}) {
 	const own = awareness()
 	own.setLocalStateField('user', { name: 'Arthur', color: '#3949ab' })
+	const theirs = awareness()
+	theirs.setLocalStateField('user', { name: 'Basia', color: '#00897b' })
+	const comes = () => applyAwarenessUpdate(own, encodeAwarenessUpdate(theirs, [theirs.clientID]), 'remote')
+	const goes = () => removeAwarenessStates(own, [theirs.clientID], 'remote')
+	if (others) comes()
 	const sent: Record<string, unknown>[] = []
-	own.on('update', () => sent.push({ ...own.getLocalState() }))
+	own.on('update', (_: unknown, origin: unknown) => {
+		if (origin !== 'remote') sent.push({ ...own.getLocalState() })
+	})
 	const clock = handClock()
 	const source = { pointer: null as number[] | null, selected: [] as string[], body: null as unknown }
 	const publisher = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', at: source.pointer, selected: source.selected }), draft: () => source.body }, clock)
@@ -76,7 +83,7 @@ function publishing() {
 		source.pointer = values.slice(0, 2)
 		publisher.point(values)
 	}
-	return { own, sent, clock, source, publisher, move }
+	return { own, sent, clock, source, publisher, move, comes, goes }
 }
 
 const motions = (sent: Record<string, unknown>[]) => sent.map((s) => s[MOTION_FIELD] as Motion | null).filter((m): m is Motion => !!m)
@@ -182,6 +189,81 @@ describe('sending: pointer motion', () => {
 		const { sent, move } = publishing()
 		move([1.23456, -9.87654])
 		expect(motions(sent)[0].samples[0].slice(1)).toEqual([1.23, -9.88])
+	})
+})
+
+describe('sending: nobody else there', () => {
+	/** Two seconds of a pointer that moves. */
+	const twoSeconds = ({ move, clock }: Pick<ReturnType<typeof publishing>, 'move' | 'clock'>) => {
+		for (let frame = 0; frame < 120; frame++) {
+			move([frame, frame * 2])
+			clock.advance(1000 / 60)
+		}
+		clock.advance(packetMs)
+	}
+
+	test('a pointer that moves sends nothing', () => {
+		const { sent, clock, move } = publishing({ others: false })
+		twoSeconds({ move, clock })
+		expect(sent).toEqual([])
+	})
+
+	test('who comes is sent at once where it rests, and how it moves from then on', () => {
+		const { sent, clock, move, comes } = publishing({ others: false })
+		twoSeconds({ move, clock })
+		comes()
+		expect(sent).toHaveLength(1)
+		expect(sent[0][PLACE_FIELD]).toEqual({ kind: 'test', at: [119, 238], selected: [] })
+		expect(motions(sent)[0].samples.map((s) => s.slice(1))).toEqual([[119, 238]])
+		twoSeconds({ move, clock })
+		expect(sent.length).toBeGreaterThanOrEqual(18)
+	})
+
+	test('nobody is sent a pointer that went off the view before they came', () => {
+		const { sent, clock, source, publisher, move, comes } = publishing({ others: false })
+		twoSeconds({ move, clock })
+		source.pointer = null
+		publisher.point(null)
+		comes()
+		clock.advance(packetMs)
+		expect(motions(sent)).toEqual([])
+		// (That it's off the view goes as ever, once.)
+		expect(sent.map((state) => (state[PLACE_FIELD] as { at: unknown }).at)).toEqual([null])
+	})
+
+	test('once the last of them has gone, it stops again', () => {
+		const { sent, clock, move, goes } = publishing()
+		twoSeconds({ move, clock })
+		goes()
+		sent.length = 0
+		twoSeconds({ move, clock })
+		expect(sent).toEqual([])
+	})
+
+	test('a selection and what’s in hand go as ever, a pointer that moves meanwhile adds none', () => {
+		const { sent, clock, source, publisher, move } = publishing({ others: false })
+		move([1, 1])
+		source.selected = ['a']
+		publisher.changed()
+		expect(sent).toHaveLength(1)
+		source.body = { text: 'x' }
+		publisher.nudge()
+		expect(drafts(sent).at(-1)).toMatchObject({ state: 'held', body: { text: 'x' } })
+		sent.length = 0
+		twoSeconds({ move, clock })
+		// (Only that it's still in hand, every `heartbeatMs`.)
+		expect(sent.length).toBeGreaterThanOrEqual(3)
+		expect(sent.length).toBeLessThanOrEqual(5)
+		expect(motions(sent)).toEqual([])
+	})
+
+	test('after it left the note, nobody who comes is sent anything', () => {
+		const { sent, publisher, move, comes } = publishing({ others: false })
+		move([1, 1])
+		publisher.leave()
+		sent.length = 0
+		comes()
+		expect(sent).toEqual([])
 	})
 })
 

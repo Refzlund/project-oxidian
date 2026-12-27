@@ -10,8 +10,9 @@
 	Smoothness comes from the SAMPLE rate and the playback; what's billed is the MESSAGE rate (the server counts
 	each socket message as 1/20 of a request: `server/tests/e2e-budget.test.ts`). So the pointer is sampled about
 	60 times a second and the samples go together about every `packetMs`, about 10 messages a second while it
-	moves (1.2× the 8 a second the drawing's pointer cost before, every 120 ms), nothing while it's still. The
-	others play them back `playoutMs` behind, interpolated, on every frame.
+	moves (1.2× the 8 a second the drawing's pointer cost before, every 120 ms), nothing while it's still, and
+	nothing while nobody else is there: whoever comes is sent where it is then. The others play them back
+	`playoutMs` behind, interpolated, on every frame.
 
 	→ KEY: one awareness update per packet, carrying the place, the motion and the draft together: setting the
 	  fields one by one would be one message each whenever the sync engine's 50 ms throttle lets them through.
@@ -101,6 +102,7 @@ export interface PresencePublisher {
 	 * The pointer is at `values` now (a drawing: world x and y, then the gesture's own numbers), or left the view
 	 * (null: goes at once, the place saying so). `newRun`: this sample isn't joined to the last by the others' playback
 	 * (it jumps there): a PDF's pointer onto another page, whose coordinates don't run on from the last page's.
+	 * Nothing goes while nobody else is there; where it is goes to the first who comes.
 	 */
 	point(values: readonly number[] | null, options?: { newRun?: boolean }): void
 	/**
@@ -161,11 +163,16 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let sampledAt = -Infinity
 	let motionSeq = 0
 	let moving = false
+	/** Where the pointer went while nobody else was there: for the first who comes. */
+	let unseen: readonly number[] | null = null
 
 	let open: OpenDraft | null = null
 
 	const draftKey = (d: OpenDraft | null) => (d ? `${d.seq}|${d.state}|${d.t}` : '')
 	const opened = (body: unknown, now: number, state: Draft['state'] = 'held'): OpenDraft => ({ seq: nextSeq(), t: Math.round(now), body, json: JSON.stringify(body) ?? 'null', state, droppedAt: now })
+
+	/** Whether nobody else is there. Another device of this person's is somebody: it shows this one's pointer too (`peersOf`). */
+	const alone = () => ![...awareness.getStates()].some(([id, state]) => id !== awareness.clientID && !!state)
 
 	/** Reads what's in hand: a draft opens, changes, or (gone without a drop or a cancel) ends. */
 	const readDraft = (now: number) => {
@@ -190,8 +197,10 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	 * Sends what changed (or a heartbeat): one update with every field.
 	 * @param read - whether to read what's in hand first (not right after a drop or a cancel: the view may not have
 	 *   let go of it yet, and reading it would open it again as a new draft)
+	 * @param inRhythm - a packet's time came, and nothing else asks for this: the place alone is only the pointer's then,
+	 *   which doesn't go while nobody else is there
 	 */
-	const send = (read = true) => {
+	const send = (read = true, inRhythm = false) => {
 		if (left) return
 		const state = awareness.getLocalState()
 		if (!state) return
@@ -205,7 +214,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		const placeJson = JSON.stringify(place) ?? 'null'
 		const draftJson = draftKey(open)
 		const beat = !!open && now - sentAt >= heartbeatMs
-		if (!samples.length && placeJson === sentPlace && draftJson === sentDraft && !beat) return
+		const isPlaceNew = placeJson !== sentPlace && !(inRhythm && alone())
+		if (!samples.length && !isPlaceNew && draftJson === sentDraft && !beat) return
 		const motion: Motion | null = samples.length ? { seq: motionSeq, at: Math.round(now), samples: [...tail, ...samples].slice(-maxSamples) } : null
 		const draft: Draft | null = open ? { kind: source.kind, seq: open.seq, t: open.t, at: Math.round(now), state: open.state, body: open.json.length > maxDraftChars ? null : open.body } : null
 		tail = [...tail, ...samples].slice(-overlap)
@@ -222,7 +232,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	const tick = () => {
 		stopTimer = null
 		lookedAt = clock.now()
-		send()
+		send(true, true)
 		if (busy()) schedule()
 	}
 	const schedule = () => {
@@ -237,37 +247,50 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (busy()) schedule()
 	}
 
+	const point = (values: readonly number[] | null, options?: { newRun?: boolean }) => {
+		if (left) return
+		const now = clock.now()
+		unseen = null
+		if (!values) {
+			moving = false
+			sendNow()
+			return
+		}
+		if (alone()) {
+			moving = false
+			unseen = values
+			return
+		}
+		if (!moving || options?.newRun) {
+			// (A new run: what's waiting goes with the last one, so no sample crosses from one run to the other.)
+			if (moving && (samples.length || latest)) send()
+			moving = true
+			motionSeq = nextSeq()
+			tail = []
+		}
+		const sample = [Math.round(now), ...values.map(hundredths)]
+		// (Sooner than `sampleMs`: kept as the latest, which goes with the next packet.)
+		if (now - sampledAt < sampleMs) latest = sample
+		else {
+			if (latest) samples.push(latest)
+			latest = null
+			samples.push(sample)
+			sampledAt = now
+		}
+		if (samples.length > maxSamples) samples = samples.slice(-maxSamples)
+		// (The first after a pause goes at once; the rest with the packets.)
+		if (!stopTimer && Math.max(sentAt, lookedAt) + packetMs <= now) sendNow()
+		else schedule()
+	}
+
+	const onCame = ({ added }: { added: number[] }) => {
+		if (unseen && added.some((id) => id !== awareness.clientID)) point(unseen)
+	}
+	awareness.on('change', onCame)
+
 	return {
 		changed: () => sendNow(),
-		point(values, options) {
-			if (left) return
-			const now = clock.now()
-			if (!values) {
-				moving = false
-				sendNow()
-				return
-			}
-			if (!moving || options?.newRun) {
-				// (A new run: what's waiting goes with the last one, so no sample crosses from one run to the other.)
-				if (moving && (samples.length || latest)) send()
-				moving = true
-				motionSeq = nextSeq()
-				tail = []
-			}
-			const sample = [Math.round(now), ...values.map(hundredths)]
-			// (Sooner than `sampleMs`: kept as the latest, which goes with the next packet.)
-			if (now - sampledAt < sampleMs) latest = sample
-			else {
-				if (latest) samples.push(latest)
-				latest = null
-				samples.push(sample)
-				sampledAt = now
-			}
-			if (samples.length > maxSamples) samples = samples.slice(-maxSamples)
-			// (The first after a pause goes at once; the rest with the packets.)
-			if (!stopTimer && Math.max(sentAt, lookedAt) + packetMs <= now) sendNow()
-			else schedule()
-		},
+		point,
 		nudge() {
 			if (left) return
 			const before = open?.seq
@@ -290,6 +313,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		},
 		leave() {
 			left = true
+			awareness.off('change', onCame)
 			stopTimer?.()
 			stopTimer = null
 			samples = []

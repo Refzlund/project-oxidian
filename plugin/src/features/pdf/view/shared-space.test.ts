@@ -129,6 +129,8 @@ function linked(clock: ReturnType<typeof testClock>, delay: number) {
 			const payload = encodeAwarenessUpdate(from, [...added, ...updated, ...removed])
 			clock.later(() => applyAwarenessUpdate(to, payload, 'net'), delay)
 		})
+		// (Both have the note open already.)
+		applyAwarenessUpdate(to, encodeAwarenessUpdate(from, [from.clientID]), 'net')
 	}
 	return {
 		a,

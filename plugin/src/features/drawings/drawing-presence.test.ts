@@ -42,6 +42,8 @@ function twoEditors() {
 		from.on('update', (_: unknown, origin: unknown) => {
 			if (origin !== 'remote') applyAwarenessUpdate(to, encodeAwarenessUpdate(from, [from.clientID]), 'remote')
 		})
+	// (Both are there for each other, as whoever opens a note says who they are.)
+	for (const a of [mine, theirs]) a.setLocalStateField('user', { name: 'Someone' })
 	const clock = handClock()
 	const clocks = { sending: clock, playing: clock }
 	const hand = { body: null as DrawingDraftBody | null }
