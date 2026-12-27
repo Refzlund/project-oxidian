@@ -1,7 +1,6 @@
 package com.uidini.oxidian.companion.reminders
 
 import com.uidini.oxidian.calendar.CalEvent
-import com.uidini.oxidian.calendar.PlannedReminder
 import com.uidini.oxidian.calendar.planReminders
 import com.uidini.oxidian.companion.core.CalendarModel
 import java.time.Instant
@@ -23,19 +22,14 @@ private data class Reminding(
     val event: CalEvent,
     /** The app's page of the note shows this event, so a tap can open the very repetition (`RuleEntry.shown`). */
     val shown: Boolean = true,
-)
-
-/**
- * @description Each planned reminder's key (`reminderKey`), told apart by its moment where two would share one: a note
- * whose own date and whose date in a calendar view differ in the hour alone.
- * → GOTCHA: two rings with one key share one alarm, and the second would take the first's place.
- */
-private fun keysOf(planned: List<PlannedReminder<Reminding>>): List<String> {
-    val taken = HashSet<String>()
-    return planned.map { p ->
-        val key = reminderKey(p.item.fileId, p.occurrence.original, p.reminder)
-        if (taken.add(key)) key else "$key|${p.at.toEpochMilli()}"
-    }
+) {
+    /**
+     * When on its days it is. A note's own date and its date in a calendar view can differ in this alone, and a reminder's
+     * key (`reminderKey`) then says it for all but the note's first.
+     * → GOTCHA: two rings with one key share an alarm and a place in `RangLog`: the second would replace the first, or
+     *   count as the first one moved. It goes by the note, never by what else is planned, or a key would change with the hour.
+     */
+    val hours: String get() = "${event.startMinutes}|${event.zone}|${event.changes}"
 }
 
 /** A reminder at most this late isn't "missed": its alarm may just not have been delivered yet. */
@@ -52,9 +46,10 @@ private const val GRACE_MS = 2 * 60_000L
 fun planRings(model: CalendarModel, rang: RangLog, now: Instant, zone: ZoneId): PlannedRings {
     // A rule's reminders stand in the event for its own, so that it gets neither those nor the defaults a second time.
     val fromRules = model.ruleEntries.map { Reminding(it.entry.fileId, it.entry.event.copy(reminders = it.reminders), it.shown) }
+    // The notes' own first: of two at the same moment, the first is kept.
+    val remind = model.events.map { Reminding(it.fileId, it.event) } + fromRules
     val planned = planReminders(
-        // The notes' own first: of two at the same moment, the first is kept.
-        items = model.events.map { Reminding(it.fileId, it.event) } + fromRules,
+        items = remind,
         event = { it.event },
         now = now.minusMillis(ReminderPlanner.LATE_MS),
         horizonDays = ReminderPlanner.HORIZON_DAYS + 1,
@@ -64,7 +59,12 @@ fun planRings(model: CalendarModel, rang: RangLog, now: Instant, zone: ZoneId): 
         limit = Int.MAX_VALUE,
     ).distinctBy { Triple(it.item.fileId, it.occurrence.original, it.at) }
     val horizonEnd = now.plusMillis(ReminderPlanner.HORIZON_DAYS * 86_400_000L)
-    val keys = keysOf(planned)
+    val firstHours = HashMap<String, String>()
+    for (item in remind) firstHours.putIfAbsent(item.fileId, item.hours)
+    val keys = planned.map { p ->
+        val key = reminderKey(p.item.fileId, p.occurrence.original, p.reminder)
+        if (p.item.hours == firstHours[p.item.fileId]) key else "$key|${preferredCode(p.item.hours)}"
+    }
     val codes = assignCodes(keys)
 
     val future = ArrayList<Ring>()

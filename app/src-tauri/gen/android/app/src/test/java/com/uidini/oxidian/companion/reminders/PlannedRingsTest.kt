@@ -128,6 +128,22 @@ class PlannedRingsTest {
     }
 
     @Test
+    fun theLaterOfTwoHoursIsStillShownLateOnceTheEarlierRang() {
+        // The earlier rang long ago; the phone was off when the later was due.
+        val note = event("both", "Start" to "2026-12-20T10:00", "Doors" to "2026-12-20T12:20", "Reminders" to JSONArray(listOf("30 minutes before")))
+        val rule = view(listOf(note), listOf("30 minutes before"), options = mapOf("properties:start" to listOf("Doors")))
+        val rang = RangLog(JSONObject())
+        val before = plan(listOf(note), rule, at = moment("2026-12-20T09:00"), rang = rang)
+        assertEquals(2, before.future.size)
+        rang.firstRing(before.future.first())
+
+        val late = plan(listOf(note), rule, rang = rang).late.single()
+        assertEquals(before.future.last().copy(missed = true), late)
+        rang.firstRing(late)
+        assertEquals(emptyList<Ring>(), plan(listOf(note), rule, rang = rang).late)
+    }
+
+    @Test
     fun aBroughtInRuleRingsForANoteTheViewShowsItselfAndATapOpensTheNoteAsShown() {
         // Ada has a lunch in the view's own calendar, and her birthday in the one it brings in.
         val ada = note("ada", "People/Ada.md", "Start" to "2026-12-21", "Date of Birth" to "1950-12-24")
