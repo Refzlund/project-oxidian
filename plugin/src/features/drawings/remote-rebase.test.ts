@@ -197,6 +197,22 @@ describe('letGo', () => {
 		expect(end({ arcSweep: 90 })).toEqual({ elements: [{ ...theirs, arcSweep: 90 }], before: [theirs] })
 	})
 
+	test('a text’s size goes with its words, whoever has it in hand; a width set by hand stays', () => {
+		const words = { ...rect('t'), type: 'text', text: 'Words', fontSize: 20, autoSize: true } as BoxElement
+		const { autoSize: _, ...fixed } = words
+		const end = (was: BoxElement, mine: Partial<BoxElement>, theirs: Partial<BoxElement>) => letGo({ elements: [{ ...was, ...mine }], before: [was] }, new Set(['t']), [{ ...was, ...theirs }]).elements
+		const retyped = { text: 'Many more words\nand more', w: 300, h: 90 }
+		expect(end(words, { x: 50 }, retyped)).toEqual([{ ...words, ...retyped, x: 50 }])
+		expect(end(fixed, { x: 50 }, { text: retyped.text, h: 90 })).toEqual([{ ...fixed, x: 50, text: retyped.text, h: 90 }])
+		expect(end(words, { x: 50 }, { fontSize: 40, w: 200, h: 80 })).toEqual([{ ...words, x: 50, fontSize: 40, w: 200, h: 80 }])
+		// (Resized here, which ends its being sized to its words, or there.)
+		expect(end(words, { w: 60, h: 80, autoSize: undefined }, retyped)).toEqual([{ ...fixed, w: 60, h: 90, text: retyped.text }])
+		expect(end(fixed, { x: 50 }, { x: 10, w: 60, h: 80 })).toEqual([{ ...fixed, x: 50, w: 60, h: 80 }])
+		// (Only measured otherwise here: that is no size of anybody's, but it is what is shown.)
+		expect(end(words, { x: 50, w: 140 }, retyped)).toEqual([{ ...words, ...retyped, x: 50 }])
+		expect(end(words, { x: 50, w: 140 }, { stroke: 'red' })).toEqual([{ ...words, x: 50, w: 140, stroke: 'red' }])
+	})
+
 	test('a text left as it was keeps the size it was measured at here, unless they changed its words', () => {
 		const text = { ...rect('t'), type: 'text', text: 'Words', autoSize: true } as BoxElement
 		const [before, elements] = [[text], [{ ...text, w: 140 }]]

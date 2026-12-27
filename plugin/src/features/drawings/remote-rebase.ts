@@ -19,6 +19,7 @@
 import { followedBy, onlyFollowed } from './followed'
 import { asSaved } from './format'
 import { mergeDrawings } from './merge'
+import { mindOf } from './mindmap'
 import { isPath, type DrawingElement } from './model'
 import type { History } from './edit'
 import { measuredAs } from './text-size'
@@ -345,11 +346,13 @@ export function takeRemote(
 
 /** The fields that say where an element is and its shape, a line's ends with them: one thing, so never taken half from each side. */
 const placeFields = ['x', 'y', 'w', 'h', 'points', 'angle', 'crop', 'start', 'end']
+/** A text box's: its size follows its words, so moving it says nothing about that (`onTopOf`). */
+const textPlaceFields = placeFields.filter((key) => key !== 'w' && key !== 'h')
 
 /**
  * @description What a gesture held while it changed elsewhere, as the gesture ends: one it left as it was is as the others have it by now,
  *   gone if they deleted it. One it changed has its change on top of theirs, field by field (`mergeDrawings`), but for where it is and its
- *   shape: those are this side's as soon as it changed any of them. In the undo step each is as the others have it, so undo takes back only the gesture.
+ *   shape: those are this side's as soon as it changed any of them (not a text's size, `onTopOf`). In the undo step each is as the others have it, so undo takes back only the gesture.
  *   A line that only went along with what it is on is as it was too: where that is now is for the caller to route.
  * @param held - the elements shown, and as the gesture began
  * @param passed - the ids that changed elsewhere meanwhile (`takeRemote`)
@@ -380,12 +383,19 @@ export function letGo(held: { elements: DrawingElement[]; before: DrawingElement
 	return { elements: nothing ? before : elements, before }
 }
 
-/** What this side made of `was` (`mine`), on top of what the others made of it meanwhile (`letGo`). */
+/**
+ * What this side made of `was` (`mine`), on top of what the others made of it meanwhile (`letGo`). A text's size is whose words
+ * those are, but for a width somebody set by hand.
+ */
 function onTopOf(theirs: DrawingElement, was: DrawingElement, mine: DrawingElement): DrawingElement {
-	const placed = placeFields.some((key) => !sameJson(was[key], mine[key]))
-	const there = placed ? { ...theirs, ...Object.fromEntries(placeFields.map((key) => [key, mine[key]])) } : theirs
+	const text = was.type === 'text' && !mindOf(was)
+	const fields = text ? textPlaceFields : placeFields
+	const placed = fields.some((key) => !sameJson(was[key], mine[key]))
+	const there = placed ? { ...theirs, ...Object.fromEntries(fields.map((key) => [key, mine[key]])) } : theirs
 	const one = (el: DrawingElement) => ({ version: 1, elements: [el] })
-	return mergeDrawings(one(was), one(mine), one(there)).drawing.elements[0]
+	// (How tall their words are, this side can't say.)
+	const made = text && theirs.text !== was.text ? { ...measuredAs(mine, was), h: was.h } : measuredAs(mine, was)
+	return measuredAs(mergeDrawings(one(was), one(made), one(there)).drawing.elements[0], mine)
 }
 
 /** Whether an element is what it was, as it's saved (dragged there and back, it's a hair off), whatever its text was measured at meanwhile. */
