@@ -26,9 +26,9 @@
 	  stays quiet only while a phone reported, within 24 hours, that its reminders
 	  are on and planned past this one (`phoneWillRing`). One that a calendar's rule
 	  gives needs more: the phone rings only the rules of the calendar it shows, so
-	  it must have named that view since the server got the last change to the note
-	  and the view's base, and the server must have both as they are here
-	  (`#phoneHasRule`). No sync, offline, no answer, or a phone app that names
+	  it must have named that view since the server got the last change to the note,
+	  the view's base and the Calendars note, and the server must have them as they
+	  are here (`#phoneHasRule`). No sync, offline, no answer, or a phone app that names
 	  none: it rings. A snoozed reminder always rings here.
 */
 

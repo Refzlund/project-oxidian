@@ -226,8 +226,9 @@ export interface FilesAtAnswer {
 	/**
 	 * By path as it was asked, spelled in the same letter case. `hash`: a note's is the SHA-256 of its text as UTF-8, null when the
 	 * text is over `LIMITS.noteTextsNoteMax`; any other file's is its content hash (over its chunks' hashes).
-	 * `changed`: when the server got its last change (saved, moved, or only now to be seen by the caller), ms since epoch by the
-	 * server's clock: at times a little late, never early. Missing from a server before it, and when it isn't known.
+	 * `changed`: when the server got its last change (saved, moved, or opened to the caller), ms since epoch by the server's
+	 * clock; at times a little late. Missing from a server before it, and when it isn't known. For somebody who has only just
+	 * joined, or an agent whose folders were widened, it is the file's last change, not when they got to see it.
 	 */
 	files: Record<string, { kind: FileKind; hash: string | null; changed?: number }>;
 	/** Paths where the caller sees no file. */
