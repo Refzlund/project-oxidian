@@ -221,9 +221,10 @@ class Draft {
 /**
  * Puts the marks of `from`'s block into the draft's: ones it hasn't got after its last mark, other versions of ones it
  * has and lines nobody can read after everything.
- * @returns whether every mark of `from` is shown now, or was already; null when the two blocks can't be joined
+ * @returns the marks of `from` that aren't shown as it has them: `deleted` from the draft, or `hidden` as the draft has other
+ *   versions of them; null when the two blocks can't be joined
  */
-function joinBlocks(draft: Draft, from: Block, gone: ReadonlySet<string>): boolean | null {
+function joinBlocks(draft: Draft, from: Block, gone: ReadonlySet<string>): { deleted: boolean; hidden: boolean } | null {
 	const into = readBlock(draft.text, draft.block()!);
 	const header = into.header?.value ?? {};
 	if (!samePages(header, from.header?.value ?? {})) return null;
@@ -258,7 +259,8 @@ function joinBlocks(draft: Draft, from: Block, gone: ReadonlySet<string>): boole
 	}
 	// From the end up, so each place found above still holds. Two at one place: the last put in stands first.
 	for (const [, put] of places.sort((a, b) => b[0] - a[0])) put();
-	return [...from.shown].every(([id, { key }]) => shown.get(id)?.key === key);
+	const others = [...from.shown].filter(([id, { key }]) => shown.get(id)?.key !== key);
+	return { deleted: others.some(([id]) => !shown.has(id)), hidden: others.some(([id]) => shown.has(id)) };
 }
 
 /** Puts the words of `from`'s text section into the draft's, page by page; a page whose words it has is left alone. */
@@ -320,6 +322,8 @@ export interface JoinedPdfNotes {
 	text: string;
 	/** What to put in to get there: each one against the text the ones before it gave. */
 	edits: Edit[];
+	/** Whether a mark of `from` isn't shown as `from` has it: `into` has another version of it (one that was deleted from `into` doesn't count). */
+	hides: boolean;
 }
 
 /**
@@ -344,6 +348,7 @@ export function joinPdfNotes(into: string, from: string, deleted: Deleted = unkn
 	const properties = ownProperties(from);
 	if (properties && properties !== ownProperties(into)) return null;
 
+	let hides = false;
 	if (fromBlock) {
 		const read = readBlock(from, fromBlock);
 		if (!intoBlock) {
@@ -353,13 +358,15 @@ export function joinPdfNotes(into: string, from: string, deleted: Deleted = unkn
 			const nextIsBlank = at === into.length || /^\r?\n/.test(into.slice(at));
 			draft.insert(at, (at && !into.slice(0, at).endsWith('\n') ? draft.eol : '') + fences.replace(/\r?\n/g, draft.eol) + draft.eol + (nextIsBlank ? '' : draft.eol));
 		}
-		const allShown = joinBlocks(draft, read, gone);
-		if (allShown === null) return null;
-		if (allShown) joinWords(draft, from, fromBlock);
+		const left = joinBlocks(draft, read, gone);
+		if (!left) return null;
+		hides = left.hidden;
+		if (!left.hidden && !left.deleted) joinWords(draft, from, fromBlock);
 	}
 
 	const own = ownText(from, fromBlock);
-	const addsOwn = own !== '' && !into.replace(/\r\n/g, '\n').includes(own.replace(/\r\n/g, '\n'));
+	const inLines = (text: string) => `\n${text.replace(/\r\n/g, '\n')}\n`;
+	const addsOwn = own !== '' && !inLines(ownText(into, intoBlock)).includes(inLines(own));
 	// Formatting is kept by where it stands in the text, so it can't move into another note.
 	if (addsOwn && own.includes('<!-- oxidian-format')) return null;
 	if (endsInsideCodeFence(draft.text) && (addsOwn || findSections(from).length)) return null;
@@ -369,5 +376,5 @@ export function joinPdfNotes(into: string, from: string, deleted: Deleted = unkn
 		draft.insert(at, (lineEnded ? '' : draft.eol) + draft.eol + own.replace(/\r?\n/g, draft.eol) + draft.eol);
 	}
 	joinComments(draft, from, gone);
-	return { text: draft.text, edits: draft.edits };
+	return { text: draft.text, edits: draft.edits, hides };
 }

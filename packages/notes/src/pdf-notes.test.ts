@@ -33,7 +33,7 @@ function joined(into: string, from: string, gone = new Set<string>()): string {
 	const result = joinPdfNotes(into, from, deleted)!;
 	expect(result).not.toBeNull();
 	expect(result.edits.reduce((text, edit) => applyEdits(text, [edit]), into)).toBe(result.text);
-	expect(joinPdfNotes(result.text, from, deleted)).toEqual({ text: result.text, edits: [] });
+	expect(joinPdfNotes(result.text, from, deleted)).toMatchObject({ text: result.text, edits: [] });
 	expect(joinPdfNotes(result.text, into, deleted)!.edits).toEqual([]);
 	return result.text;
 }
@@ -55,6 +55,14 @@ describe('two annotations notes of one PDF', () => {
 		const into = note({ lines: [mark('a', { x: 1 }), mark('b')] });
 		const text = joined(into, note({ lines: [mark('a', { x: 2 }), mark('c')] }));
 		expect(text).toBe(note({ lines: [mark('a', { x: 1 }), mark('b'), mark('c'), mark('a', { x: 2 })] }));
+	});
+
+	test('says whether a mark of the other is kept out of sight, which one that was deleted is not', () => {
+		const into = note({ lines: [mark('a', { x: 1 })] });
+		const hides = (other: string, deleted?: Parameters<typeof joinPdfNotes>[2]) => joinPdfNotes(into, other, deleted)!.hides;
+		expect(hides(note({ lines: [mark('a', { x: 2 })] }))).toBe(true);
+		expect(hides(note({ lines: [mark('a', { x: 1 }), mark('b')] }), { ids: new Set(['b']), complete: true })).toBe(false);
+		expect(hides(note({ after: '\nWords.\n' }))).toBe(false);
 	});
 
 	test('the same mark with its fields in another order is the same', () => {
@@ -147,6 +155,13 @@ describe('what else the notes hold', () => {
 		expect(text).toBe(note({ lines: [mark('a')], after: '\nMy words.\n\nTheirs.\n\nMore.\n' + comments(comment('t1', 'thread')) }));
 	});
 
+	test('words of theirs that are a part of others, or of a mark, are carried over too', () => {
+		const into = note({ lines: [mark('a', { text: '#exam' })], after: '\n#exam-2026 for the course\n' });
+		const after = '\n#exam-2026 for the course\n\n#exam\n';
+		expect(joined(into, note({ after: '\n#exam\n' }))).toBe(note({ lines: [mark('a', { text: '#exam' })], after }));
+		expect(joined(note({ after }), note({ after: '\n#exam\n' }))).toBe(note({ after }));
+	});
+
 	test('properties of the same names and values are no hindrance, and ones the other lacks stay', () => {
 		const into = note({ lines: [mark('a')], properties: ['tags:', '  - x'] });
 		const both = note({ lines: [mark('a'), mark('b')], properties: ['tags:', '  - x'] });
@@ -194,7 +209,7 @@ describe('where not every deletion is known', () => {
 	});
 
 	test('one that has nothing the other lacks changes nothing', () => {
-		expect(joinPdfNotes(into, note({ lines: [mark('a')] }))).toEqual({ text: into, edits: [] });
+		expect(joinPdfNotes(into, note({ lines: [mark('a')] }))).toEqual({ text: into, edits: [], hides: false });
 	});
 });
 
