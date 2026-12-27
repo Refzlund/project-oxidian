@@ -9455,8 +9455,11 @@ export class SyncEngine {
 		const isLater = (r: TreeRecord) => later.has(r.fileId) || this.toldGone.has(r.fileId) || (!!last && !last.absent.has(r.fileId));
 		const isFree = (r: TreeRecord) => (wentElsewhere.has(at(r)) && !isLater(r)) || (few && this.judged.has(r.fileId)) || (oldLanes && laneFolders(at(r)).length > 0);
 		const free = new Set(others.filter(isFree));
-		const counted = gone.filter((r) => !free.has(r));
-		const tripped = taken || (counted.length > 0 && this.trips([...counted, ...untilOver]));
+		// (What Oxidian runs from is no part of the question: it's never deleted for anybody, its look brings it back. Held with the others it would wait
+		// for the answer, and Obsidian closed before that doesn't start Oxidian again. That it's gone too says as much about the others as any file, though.)
+		const notFree = gone.filter((r) => !free.has(r));
+		const counted = notFree.filter((r) => !runsOxidian(this.ctx, r.path));
+		const tripped = taken || (counted.length > 0 && this.trips([...notFree, ...untilOver]));
 		// (By name: only now that what was moved has been found, which is no delete.)
 		const heldNow = new Set(tripped || this.named.size ? this.heldBack(counted) : []);
 		// One whose delete waits for a new file isn't among them; by a pass without names it would go unasked, once that file is sent or gone.

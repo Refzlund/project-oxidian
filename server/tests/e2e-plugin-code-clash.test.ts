@@ -921,6 +921,49 @@ describe("Oxidian's own code is never taken off a device by sync", () => {
 		expect(notJust(phone.fs, 'C')).toEqual([]);
 	});
 
+	test('gone with many notes that are asked about: it comes back without waiting for the answer, and nothing goes before that', async () => {
+		install(owner, 'A');
+		owner.fs.put(LIST, JSON.stringify([OXIDIAN_PLUGIN_ID]));
+		const notes = Array.from({ length: 40 }, (_, i) => `Notes/${i}.md`);
+		const kept = Array.from({ length: 20 }, (_, i) => `Kept/${i}.md`);
+		for (const path of [...notes, ...kept]) owner.fs.put(path, `what ${path} says`);
+		await owner.engine.syncNow();
+		const phone = await closedPhone();
+		for (const path of [...notes, LIST, `${OWN}/main.js`, `${OWN}/manifest.json`]) phone.fs.files.delete(path);
+		await online(phone);
+		await world.settle();
+		await phone.engine.syncNow();
+		await phone.engine.idle();
+		expect(phone.engine.progress.state).toBe('paused');
+		expect(notJust(phone.fs, 'A')).toEqual([]);
+		expect(phone.fs.text(LIST)).toBe(JSON.stringify([OXIDIAN_PLUGIN_ID]));
+		expect(new Set(phone.events.filter((e) => e.type === 'paused').map((e) => (e.value as { deletes: number }).deletes))).toEqual(new Set([notes.length]));
+		await world.settle();
+		expect([phone.engine.progress.state, (await vaultPaths()).filter((path) => path.startsWith('Notes/')).length]).toEqual(['paused', notes.length]);
+
+		phone.engine.confirmDeletes();
+		await world.settle();
+		expect((await vaultPaths()).sort()).toEqual([LIST, ...kept, ...CODE.map((name) => `${OWN}/${name}`)].sort());
+		expect(notJust(phone.fs, 'A')).toEqual([]);
+	});
+
+	test('gone with notes that are only many together with it: he is asked about those, as before', async () => {
+		install(owner, 'A');
+		owner.fs.put(LIST, JSON.stringify([OXIDIAN_PLUGIN_ID]));
+		const notes = Array.from({ length: 21 }, (_, i) => `Notes/${i}.md`);
+		const kept = Array.from({ length: 22 }, (_, i) => `Notes/kept ${i}.md`);
+		for (const path of [...notes, ...kept]) owner.fs.put(path, `what ${path} says`);
+		await owner.engine.syncNow();
+		const phone = await closedPhone();
+		for (const path of [...notes, LIST, ...CODE.map((name) => `${OWN}/${name}`)]) phone.fs.files.delete(path);
+		await online(phone);
+		await world.settle();
+		await phone.engine.syncNow();
+		await phone.engine.idle();
+		expect([phone.engine.progress.state, (await vaultPaths()).filter((path) => path.startsWith('Notes/')).length]).toEqual(['paused', 43]);
+		expect(notJust(phone.fs, 'A')).toEqual([]);
+	});
+
 	test('Oxidian uninstalled here, its folder gone as sync stops: it is not written back, nor deleted for everyone', async () => {
 		install(owner, 'A');
 		await owner.engine.syncNow();
