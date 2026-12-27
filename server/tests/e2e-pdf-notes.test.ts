@@ -3,7 +3,7 @@ import { toBase64, type CommitResult } from '@oxidian/protocol';
 import { freshDocument } from '@oxidian/notes';
 import { idsIn } from '@oxidian/notes/pdf-notes';
 import { textHash } from '../src/core/text-hash';
-import { offline, online, World, type TestDevice } from './harness';
+import { offline, online, until, World, type TestDevice } from './harness';
 
 /**
  * A PDF has one annotations note, whoever marks it first and however many do at once (server/src/core/pdf-note-joins.ts).
@@ -273,6 +273,8 @@ describe('who may see what', () => {
 		// (The PDF's hold ends before its note's: both were new.)
 		arthur.fs.put('New.pdf', 'another');
 		await arthur.engine.syncNow();
+		// (The PDF's begins with its device's next word, which comes by itself.)
+		await until(() => !world.server.core(world.vault)['sql'].all('SELECT 1 FROM files WHERE wait_device IS NOT NULL').length);
 		world.server.advance(900);
 		arthur.fs.put('New.pdf.annotations.md', noteWith(stroke('a1')));
 		await arthur.engine.syncNow();
