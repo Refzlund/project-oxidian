@@ -21,8 +21,9 @@ const look = 'Look at page'
 /**
  * The note for a place the copy may not be right in, that only a person can judge.
  * @param why - what couldn't be told
+ * @param of - what has the page, when that isn't a copy
  */
-export const lookNote = (page: number, why: string): string => `${look} ${page} of the copy: ${why}`
+export const lookNote = (page: number, why: string, of = 'the copy'): string => `${look} ${page} of ${of}: ${why}`
 
 /** Whether a note asks to look at the copy. */
 export const saysLook = (note: string): boolean => note.startsWith(`${look} `)

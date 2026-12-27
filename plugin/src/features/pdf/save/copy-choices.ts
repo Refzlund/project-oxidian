@@ -169,12 +169,12 @@ export function freePath(folder: string, fileName: string, exists: (path: string
 }
 
 /**
- * What to say of the values in a copy's texts: the pages with one that wasn't ready, and, of a file, which others may
- * see as it lies beside the PDF, that it holds values of other notes.
+ * What to say of the values in the texts of a copy, or of pictures of the PDF's pages: the pages with one that wasn't
+ * ready, and, of files, which others may see as they lie beside the PDF, that they hold values of other notes.
  */
-export function textNotes(kind: CopyKind, { notReady, fromOtherNotes }: WrittenTexts): string[] {
-	const notes = [...notReady].sort((a, b) => a - b).map((page) => lookNote(page, 'a value in a text there wasn’t ready yet, so it’s missing. Try again in a little while.'))
-	if (fromOtherNotes && kind !== 'print') notes.push('The copy holds values from other notes, for anyone who opens it to read.')
+export function textNotes(kind: CopyKind | 'pictures', { notReady, fromOtherNotes }: WrittenTexts): string[] {
+	const notes = [...notReady].sort((a, b) => a - b).map((page) => lookNote(page, 'a value in a text there wasn’t ready yet, so it’s missing. Try again in a little while.', kind === 'pictures' ? 'the PDF' : undefined))
+	if (fromOtherNotes && kind !== 'print') notes.push(kind === 'pictures' ? 'The pictures hold values from other notes, for anyone who opens them to read.' : 'The copy holds values from other notes, for anyone who opens it to read.')
 	return notes
 }
 

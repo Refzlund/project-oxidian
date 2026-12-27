@@ -410,7 +410,7 @@ export async function imagesAction(app: App, input: InputPdf, options: ImagesOpt
 	} finally {
 		preview.close()
 	}
-	const notes = textNotes('annotated', texts)
+	const notes = textNotes('pictures', texts)
 	new Notice([`Saved ${files.length} ${files.length === 1 ? 'picture' : 'pictures'} in ${pathParts(target).base}.`, ...notes].join('\n'), notes.length ? 15_000 : undefined)
 	// Results open, as every tool's do (design → PDF tools): the first picture, the rest a click away in its folder.
 	if (files[0]) openResult(app, files[0])

@@ -161,8 +161,8 @@ describe('text boxes and shape labels in the pictures of pages', () => {
 })
 
 describe('what *PDF to images* says of the values in its pictures', () => {
-	const missing = (page: number) => `Look at page ${page} of the copy: a value in a text there wasn’t ready yet, so it’s missing. Try again in a little while.`
-	const fromOthers = 'The copy holds values from other notes, for anyone who opens it to read.'
+	const missing = (page: number) => `Look at page ${page} of the PDF: a value in a text there wasn’t ready yet, so it’s missing. Try again in a little while.`
+	const fromOthers = 'The pictures hold values from other notes, for anyone who opens them to read.'
 
 	test('that they are from other notes, only when one it wrote is', async () => {
 		const { pictures } = vault([box('a', 'By {{author}}'), box('b', 'Total {{Budget$total}}', 500, 2)])
