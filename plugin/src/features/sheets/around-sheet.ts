@@ -20,8 +20,7 @@
 	  one side's anew with others, and each would be another line then, the sheet block's too.
 */
 
-import { matchLines, splitLines } from '@oxidian/content'
-import { plainBreaks, withBreaksOf } from '../../shared/line-breaks'
+import { matchLines, plainBreaks, splitLines, withBreaksOf } from '@oxidian/content'
 import { frontmatterEnd } from '../drawings/format'
 import { findSheetBlocks, valuesSectionPattern } from './format'
 

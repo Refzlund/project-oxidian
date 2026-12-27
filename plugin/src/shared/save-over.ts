@@ -12,10 +12,9 @@
 */
 
 import { TextFileView, type DataAdapter, type TFile } from 'obsidian'
-import { merge3, rebaseOver } from '@oxidian/content'
+import { merge3, plainBreaks, rebaseOver, withBreaksOf } from '@oxidian/content'
 import type { MergeRecords } from '@oxidian/sync-client'
 import type OxidianPlugin from '../main'
-import { plainBreaks, withBreaksOf } from './line-breaks'
 
 /** Writes a text into a file that still holds what is expected (`VaultFs.replaceText`). */
 export type Replaces = (path: string, expected: string, text: string) => Promise<boolean>
