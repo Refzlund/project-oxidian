@@ -480,6 +480,27 @@ describe('watermarks', () => {
 		await renderer.close()
 	})
 
+	test('a turned photo has the watermark’s angle and opacity', async () => {
+		const blank = await PDFDocument.create()
+		blank.addPage([200, 200])
+		const { bytes } = await addWatermark(await blank.save(), { image: { bytes: withSegments(quarters, exifSegment(6)), width: 60 }, angle: 30, opacity: 0.5 })
+		const renderer = testRenderer()
+		const { width, data } = await renderer.renderPage(bytes, 1, 72)
+		await renderer.close()
+		// The middle of each quarter of the 60 × 120 picture, counter-clockwise around the page's middle; half as strong on white.
+		const [cos, sin] = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6)]
+		const quarter = (x: number, up: number) => {
+			const from = (Math.round(100 - x * sin - up * cos) * width + Math.round(100 + x * cos - up * sin)) * (data.length / (width * 200))
+			return [0, 1, 2].map((c) => Math.round(data[from + c] / 32) * 32)
+		}
+		expect([quarter(-15, 30), quarter(15, 30), quarter(-15, -30), quarter(15, -30)]).toEqual([
+			[128, 128, 256],
+			[256, 128, 128],
+			[256, 256, 128],
+			[128, 224, 128]
+		])
+	})
+
 	test('a tab and a space its font lacks are spaces, where the mark is as wide as it’s drawn', async () => {
 		const blank = await PDFDocument.create()
 		blank.addPage([600, 200])

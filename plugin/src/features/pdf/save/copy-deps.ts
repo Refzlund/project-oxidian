@@ -80,7 +80,7 @@ function embeddableType(bytes: Uint8Array): 'image/png' | 'image/jpeg' | undefin
  */
 const largestPicture = { pixels: 16_777_216, side: 16_384 }
 
-/** The pixels a crop shows along a side `size` long: those it shows more than half of, and one at least. */
+/** The pixels a crop shows along a side `size` long: from the one nearest its start to the one nearest its end, and one at least. */
 function pixelsShown(from: number, share: number, size: number): [first: number, end: number] {
 	const first = Math.min(Math.round(from * size), Math.ceil((from + share) * size) - 1)
 	return [first, Math.max(first + 1, Math.round((from + share) * size))]
@@ -88,7 +88,7 @@ function pixelsShown(from: number, share: number, size: number): [first: number,
 
 /**
  * A picture, or the part of it a crop shows, drawn anew through the browser's own decoder, seen as the view shows it (a photo
- * turned as it says it is). As large as it is in its file, or as a canvas can hold. A part of a JPEG is a JPEG, anything else
+ * turned as it says it is). As large as the browser takes it for, or as a canvas can hold. A part of a JPEG is a JPEG, anything else
  * a PNG; where a crop goes past its picture, nothing is drawn.
  */
 async function drawnPicture(bytes: Uint8Array, type: string, crop: readonly [number, number, number, number]): Promise<Uint8Array | undefined> {
