@@ -6,7 +6,7 @@ import { browserPath, compileComponent, type CompiledComponent } from '../../tes
 import { useTestDom, window } from '../maths-editor/test-dom'
 import { packetMs } from '../../shared/live-presence'
 import { DRAFT_FIELD, PLACE_FIELD, type Draft } from '../../shared/live-view'
-import { emptyCompanion, parseCompanion, serializeCompanion } from '../pdf/core/companion'
+import { annotationLine, emptyCompanion, parseCompanion, serializeCompanion } from '../pdf/core/companion'
 import type { Annotation, Companion } from '../pdf/core/types'
 import { EditorBridge } from '../pdf/view/editor-bridge'
 import type { OpenedPdf } from '../pdf/view/opened-pdf.svelte'
@@ -225,14 +225,19 @@ describe('a PDF’s pages under the editor', () => {
 		bridge.layout(opened)
 		await settle()
 		const page = () => opened.arrangement.slots[1].page
-		const at = { x: page().x + 50.1234, y: page().y + 60.4567 }
+		const at = { x: page().x + 50.1234, y: page().y + 160.4567 }
+		/** The mouse at a place under the canvas (the editor's camera isn't at the origin once it showed the PDF). */
+		const press = (type: string, x: number, y: number) => {
+			const { camera } = editor.session
+			editor.canvas.dispatchEvent(pointer(type, x * camera.zoom + camera.x, y * camera.zoom + camera.y))
+		}
 		/** Draws with the pen; `meanwhile` happens with the stroke in hand. */
 		const draw = async (meanwhile = async () => {}) => {
-			editor.canvas.dispatchEvent(pointer('pointerdown', at.x, at.y))
-			editor.canvas.dispatchEvent(pointer('pointermove', at.x + 40, at.y + 10))
+			press('pointerdown', at.x, at.y)
+			press('pointermove', at.x + 40, at.y + 10)
 			await meanwhile()
-			editor.canvas.dispatchEvent(pointer('pointermove', at.x + 90, at.y + 60))
-			editor.canvas.dispatchEvent(pointer('pointerup', at.x + 90, at.y + 60))
+			press('pointermove', at.x + 90, at.y + 60)
+			press('pointerup', at.x + 90, at.y + 60)
 			await settle()
 		}
 		editor.session.setTool!('pen')
@@ -241,15 +246,21 @@ describe('a PDF’s pages under the editor', () => {
 			...editor,
 			page,
 			draw,
+			at,
+			press,
 			ids: () => companion.annotations.map((a) => a.id),
+			/** An annotation as the note has it (undefined: it has none). */
+			noted: (id: string) => companion.annotations.filter((a) => a.id === id).map(annotationLine)[0],
+			/** What the editor shows for one. */
+			shown: (id: string) => bridge.canvasElements().find((el) => el.id === id)!,
 			/** The note read again, as somebody else changed it. */
 			arrives: async (change: (annotations: Annotation[]) => Annotation[]) => {
 				companion = { ...companion, annotations: change(parseCompanion(serializeCompanion(companion)).annotations) }
 				bridge.storeChanged(opened)
 				await settle()
 			},
-			undo: async () => {
-				editor.session.handleShortcut!('z', false)
+			undo: async (redo = false) => {
+				editor.session.handleShortcut!('z', redo)
 				await settle()
 			}
 		}
@@ -271,11 +282,65 @@ describe('a PDF’s pages under the editor', () => {
 	})
 
 	test('a stroke in hand carries on as somebody else’s ink moves the page', async () => {
-		const { page, ids, arrives, draw, done } = await drawnOnPage2()
+		const { page, at, ids, noted, shown, arrives, draw, undo, done } = await drawnOnPage2()
 		const top = page().y
+		const mine = ids()[1]
 		await draw(() => arrives((there) => [...there, ink('theirs', 1, -70)]))
 		expect(page().y).toBeGreaterThan(top)
 		expect(ids()).toHaveLength(4)
+		// (Where the pen was, on the page that is there now.)
+		const drawn = ids()[3]
+		expect(noted(drawn)).toContain('"page":2')
+		expect(shown(drawn).x).toBeCloseTo(at.x)
+		expect(shown(drawn).y).toBeCloseTo(at.y)
+		await undo()
+		expect(ids()).toEqual(['there', mine, 'theirs'])
+		await undo()
+		expect(ids()).toEqual(['there', 'theirs'])
+		done()
+	})
+
+	test.each([['a pan', 'hand'], ['a selection box', 'select']])('%s in hand as somebody else’s ink moves the page: undo and redo still have what was drawn here', async (_, tool) => {
+		const { session, press, page, ids, noted, arrives, draw, undo, done } = await drawnOnPage2()
+		const top = page().y
+		await draw()
+		const [, mine, undone] = ids()
+		const lines = [mine, undone].map(noted)
+		await undo()
+		session.setTool!(tool)
+		// (Beside the page, where nothing is.)
+		press('pointerdown', page().x - 100, top)
+		press('pointermove', page().x - 60, top + 40)
+		await arrives((there) => [...there, ink('theirs', 1, -70)])
+		expect(page().y).toBeGreaterThan(top)
+		press('pointerup', page().x - 60, top + 40)
+		await undo(true)
+		expect([mine, undone].map(noted)).toEqual(lines)
+		await undo()
+		await undo()
+		expect(ids()).toEqual(['there', 'theirs'])
+		done()
+	})
+
+	test('a drag in hand as somebody else’s ink moves the page ends where it is let go, and nothing else moves on its page', async () => {
+		const { session, press, at, page, ids, noted, shown, arrives, done } = await drawnOnPage2()
+		const top = page().y
+		const mine = ids()[1]
+		const [there, was] = ['there', mine].map(noted)
+		const { x, y } = shown(mine)
+		session.setTool!('select')
+		press('pointerdown', at.x, at.y)
+		press('pointermove', at.x + 30, at.y + 20)
+		await arrives((notes) => [...notes, ink('theirs', 1, -70)])
+		expect(page().y).toBeGreaterThan(top)
+		press('pointermove', at.x + 60, at.y + 200)
+		press('pointerup', at.x + 60, at.y + 200)
+		await settle()
+		expect(noted(mine)).not.toBe(was)
+		// (A drag is on the grid: within a square of where it was let go.)
+		expect(Math.abs(shown(mine).x - x - 60)).toBeLessThan(20)
+		expect(Math.abs(shown(mine).y - y - 200)).toBeLessThan(20)
+		expect(noted('there')).toBe(there)
 		done()
 	})
 

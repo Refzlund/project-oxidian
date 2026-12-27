@@ -107,7 +107,7 @@ export class EditorBridge {
 		const order = [...this.#shown.keys()]
 		const sameInk = ink.length === order.length && ink.every((a, i) => a.id === order[i] && sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
-			// (Pages moved by what arrived: what the editor holds goes with them first. Not with a stroke or a drag in hand, which that
+			// (Pages moved by what arrived: what the editor holds goes with them first. Not while a drag is changing elements, which that
 			// would end: the editor is then given every element afresh.)
 			this.show(opened, !placed || this.#relocate(opened, placed, true))
 			return

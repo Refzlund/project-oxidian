@@ -627,7 +627,7 @@ export class DrawingSession {
 	 * them). `move` is called with every element the editor holds, now and in its undo and redo history; it
 	 * returns the element moved, or the same object when it stays. Nothing is saved (`onChange` isn't called):
 	 * the drawing is where it was relative to what's under it. A gesture in progress is cancelled; with
-	 * `unlessInHand` it carries on and nothing is moved, which false says.
+	 * `unlessInHand` it carries on, and where it is changing elements nothing is moved, which false says.
 	 */
 	relocate: ((move: (el: DrawingElement) => DrawingElement, unlessInHand?: boolean) => boolean) | null = null
 	/**

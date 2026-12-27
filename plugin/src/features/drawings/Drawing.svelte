@@ -1284,10 +1284,12 @@
 	/**
 	 * `DrawingSession.relocate`: the host moved what's under the elements; they move with it, in the history too,
 	 * which is kept. Not a change of the drawing, so nothing is saved.
+	 * → KEY: a pan, a selection box or a pen stroke in hand holds none of the elements, so they move under it (`unlessInHand`). One that
+	 *   changes elements is worked out from where they were as it began (`before`), so nothing moves then.
 	 */
 	function hostRelocate(move: (el: DrawingElement) => DrawingElement, unlessInHand = false): boolean {
-		if (gesture && unlessInHand) return false
-		if (gesture) cancelGesture()
+		if (gesture && 'before' in gesture && unlessInHand) return false
+		if (gesture && !unlessInHand) cancelGesture()
 		const asSavedLast = elements === lastSaved.elements
 		// (The undo step of a text being edited moves too, or undoing the edit would put things back where they were.)
 		;({ elements, editBefore: textStep.before } = relocateHeld({ elements, editBefore: textStep.before }, history, move))
