@@ -74,7 +74,7 @@ function numbersIn(words: string): string[] {
 		// Digits alone (also those right beside letters: `IBAN3267…`), and with the letters among them: `X7K-9P2`.
 		...rowsOf(part, /\p{N}+|\p{L}+/gu),
 		...rowsOf(part, /[\p{L}\p{N}]+/gu)
-	]).flatMap(numbersOf).flatMap((number) => [number, number.replace(/^0+(?=.{6})/, '')])
+	]).flatMap(numbersOf).flatMap((number) => [number, number.replace(/^0+/, '')])
 }
 
 /** The most words within a name that aren't sought by themselves: `van der`, `B.`. */

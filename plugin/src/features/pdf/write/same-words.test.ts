@@ -62,6 +62,7 @@ describe('the same words', () => {
 			['Try +44 7700 900123 after six', 'Mobile 07700900123 (evenings)'],
 			['Try +447700900123 after six', 'Mobile 07700900123 (evenings)'],
 			['Try 00447700900123 after six', 'Mobile 07700900123 (evenings)'],
+			['Customer 4711 has paid', 'Customer number 004711, due in May'],
 			['Ruf 01701234567 an', 'Mobil: +491701234567 privat'],
 			['It goes to account 0532013000 there', 'IBAN DE89370400440532013000'],
 			['It is 123456', 'No. 991234567'],
@@ -116,7 +117,6 @@ describe('the same words', () => {
 			['THE SHIP IS LATE', 'THE SHIP WAS SOLD'],
 			['There is a plan for that', 'Do it according to Plan A. It is due'],
 			['Particularly important', 'As set out in Part I. of it'],
-			['In 2024 it rained', 'No. 002024 of the list'],
 			['Ask Jane or call the office: Doe', 'Signed by Jane Doe today']
 		]) expect([words, same(words, phrase)]).toEqual([words, false])
 	})

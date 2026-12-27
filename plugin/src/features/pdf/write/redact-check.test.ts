@@ -294,6 +294,7 @@ describe('the check passes a correct copy', () => {
 			['and with a known encoding', (context: PDFContext) => simple({ Encoding: 'WinAnsiEncoding', FontDescriptor: { ...plain, FontFile2: context.register(context.stream('')) } })(), '426f62', 'Bob', none, true],
 			['glyphs with names of accented letters', simple(names('D', 'v', 'o', 'rcaron', 'aacute', 'k')), '010203040506', 'Dvořák', none, true],
 			['of a Latvian one, with a cedilla', simple(names('Gcommaaccent', 'i', 'r', 't', 's')), '0102030405', 'Ģirts', none, true],
+			['of a Romanian one, with a comma', simple(names('Scommaaccent', 'i', 'b')), '010203', 'Șib', none, true],
 			['of one that two letters go by', simple(names('I', 'o', 'n', 'tcommaaccent', 'a')), '0102030405', 'Ionţa', page, false],
 			['of one no letter has', simple(names('B', 'qmacron', 'b')), '010203', 'Bob', page, false],
 			['and of letters with a stroke', simple(names('Lslash', 'o', 'dmacron', 'zdotaccent')), '01020304', 'Łođż', none, true],
