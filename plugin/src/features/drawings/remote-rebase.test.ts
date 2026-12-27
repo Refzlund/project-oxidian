@@ -210,6 +210,23 @@ describe('letGo', () => {
 		expect(letGo({ elements: [{ ...a, x: a.x + 1e-9 }], before: [a] }, new Set([a.id]), now).elements).toEqual(now)
 	})
 
+	test('a line on what was left as it was is where they have it, and nothing is left of the gesture; one moved by hand stays', () => {
+		const line = (over: object = {}) => ({ id: 'l', type: 'line', x: 100, y: 25, w: 200, h: 0, points: [[0, 0], [200, 0]], start: { id: 'a' }, ...over }) as unknown as DrawingElement
+		const before = [a, line()]
+		const end = letGo({ elements: [{ ...a }, line({ x: 90, w: 210, points: [[0, 0], [210, 0]] })], before }, new Set(['a']), now)
+		expect(end.elements).toEqual([now[0], line()])
+		expect(end.elements).toBe(end.before)
+		const mine = line({ w: 260, points: [[0, 0], [260, 0]] })
+		expect(letGo({ elements: [a, mine], before }, new Set(['a']), now)).toEqual({ elements: [now[0], mine], before: [now[0], line()] } as never)
+	})
+
+	test('a text left as it was, measured otherwise here as they colour it: nothing is left of the gesture', () => {
+		const text = { ...rect('t'), type: 'text', text: 'Words', autoSize: true } as BoxElement
+		const end = letGo({ elements: [{ ...text, w: 140 }], before: [text] }, new Set(['t']), [{ ...text, stroke: 'red' }])
+		expect(end.elements).toEqual([{ ...text, w: 140, stroke: 'red' }])
+		expect(end.elements).toBe(end.before)
+	})
+
 	test('what they didn’t change meanwhile is the very same', () => {
 		const held = { elements: [a, { ...b, x: 5 }] as DrawingElement[], before: [a, b] }
 		const end = letGo(held, new Set([a.id]), now)

@@ -666,7 +666,8 @@
 		if (gesture && 'before' in gesture && gesture.passed) {
 			const now = letGo({ elements, before: gesture.before }, gesture.passed, lastSaved.elements)
 			gesture.before = now.before
-			elements = now.elements
+			// (Lines go to where what they are on is by now. With nothing changed they are there.)
+			elements = now.elements === now.before ? now.elements : reroute(now.elements)
 			const ids = new Set(elements.map((el) => el.id))
 			if ([...selected].some((id) => !ids.has(id))) selected = new Set([...selected].filter((id) => ids.has(id)))
 		}

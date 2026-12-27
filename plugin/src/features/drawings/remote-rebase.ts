@@ -19,7 +19,7 @@
 import { followedBy, onlyFollowed } from './followed'
 import { asSaved } from './format'
 import { mergeDrawings } from './merge'
-import type { DrawingElement } from './model'
+import { isPath, type DrawingElement } from './model'
 import type { History } from './edit'
 import { measuredAs } from './text-size'
 
@@ -350,27 +350,34 @@ const placeFields = ['x', 'y', 'w', 'h', 'points', 'angle', 'crop', 'start', 'en
  * @description What a gesture held while it changed elsewhere, as the gesture ends: one it left as it was is as the others have it by now,
  *   gone if they deleted it. One it changed has its change on top of theirs, field by field (`mergeDrawings`), but for where it is and its
  *   shape: those are this side's as soon as it changed any of them. In the undo step each is as the others have it, so undo takes back only the gesture.
+ *   A line that only went along with what it is on is as it was too: where that is now is for the caller to route.
  * @param held - the elements shown, and as the gesture began
  * @param passed - the ids that changed elsewhere meanwhile (`takeRemote`)
  * @param saved - the elements as last saved or taken in
- * @returns both, one list still where they were one (a gesture that changed nothing is told by that)
+ * @returns both, one list where nothing is left of the gesture (it changed nothing, and is told by that)
  */
 export function letGo(held: { elements: DrawingElement[]; before: DrawingElement[] }, passed: ReadonlySet<string>, saved: readonly DrawingElement[]): { elements: DrawingElement[]; before: DrawingElement[] } {
-	const began = new Map(held.before.filter((el) => passed.has(el.id)).map((el) => [el.id, el]))
+	const began = new Map(held.before.map((el) => [el.id, el]))
 	const now = new Map(saved.filter((el) => passed.has(el.id)).map((el) => [el.id, el]))
+	const left = new Map<string, DrawingElement>()
 	const changed = new Set<string>()
 	const elements = held.elements.flatMap((el) => {
 		const was = began.get(el.id)
 		if (!was) return [el]
+		if (!passed.has(el.id)) return [el !== was && isPath(el) && onlyFollowed(el, was, held.elements, held.before) ? was : el]
 		const theirs = now.get(el.id)
-		if (leftAsWas(was, el)) return theirs ? [measuredAs(theirs, el)] : []
+		if (leftAsWas(was, el)) {
+			if (!theirs) return []
+			left.set(el.id, measuredAs(theirs, el))
+			return [left.get(el.id)!]
+		}
 		changed.add(el.id)
 		return [theirs ? onTopOf(theirs, was, el) : el]
 	})
-	if (held.elements === held.before) return { elements, before: elements }
 	// (Deleted by them and changed here: it is there again, and undo puts it back as it was.)
-	const before = held.before.flatMap((el) => (began.has(el.id) ? (now.get(el.id) ?? (changed.has(el.id) ? el : [])) : [el]))
-	return { elements, before }
+	const before = held.before.flatMap((el) => (passed.has(el.id) ? (left.get(el.id) ?? now.get(el.id) ?? (changed.has(el.id) ? el : [])) : [el]))
+	const nothing = elements.length === before.length && elements.every((el, i) => el === before[i])
+	return { elements: nothing ? before : elements, before }
 }
 
 /** What this side made of `was` (`mine`), on top of what the others made of it meanwhile (`letGo`). */

@@ -10,6 +10,7 @@ import { annotationLine, emptyCompanion, parseCompanion, serializeCompanion } fr
 import type { Annotation, Companion } from '../pdf/core/types'
 import { EditorBridge, type EditorBridgeHost } from '../pdf/view/editor-bridge'
 import type { OpenedPdf } from '../pdf/view/opened-pdf.svelte'
+import { moveBy, reroute } from './edit'
 import { asSaved, parseDrawing, serializeDrawing, type ParsedDrawing } from './format'
 import { quantized } from './live-drafts'
 import { addIdea, estimateText, mapDefaults, newRoot, settleMindMaps } from './mindmap'
@@ -762,6 +763,29 @@ describe('what somebody else changes while it is in hand here', () => {
 		done()
 	})
 
+	const arrow = { ...line('l', 130), type: 'arrow', x: 200, start: { id: 'a' }, end: { id: 'b' } } as unknown as DrawingElement
+
+	/** Somebody else moves a shape down to `y`, the lines on it going along as their editor routes them. */
+	const moves = async ({ session }: Pick<Awaited<ReturnType<typeof shared>>, 'session'>, id: string, y: number) => {
+		const { elements } = session.drawing!
+		session.drawing = { ...session.drawing!, elements: asSaved(moveBy(elements, new Set([id]), 0, y - elements.find((el) => el.id === id)!.y)) }
+		await settle()
+	}
+
+	test('a shape dropped here as they moved it and the one its arrow goes to: the arrow is on both where they are', async () => {
+		const editor = await shared([box('a', 100), box('b', 400), arrow])
+		await drag(editor, [120, 120], [160, 150], async () => {
+			await moves(editor, 'a', 300)
+			await moves(editor, 'b', 500)
+		})
+		const drawn = editor.session.drawing!.elements
+		expect(editor.get('a')).toMatchObject({ x: 140, y: 130 })
+		expect(editor.get('b')).toMatchObject({ x: 400, y: 500 })
+		expect(editor.get('l')).toEqual(asSaved(reroute([box('a', 140, { y: 130 }), box('b', 400, { y: 500 }), arrow]))[2])
+		expect(drawn.map((el) => el.id)).toEqual(['a', 'b', 'l'])
+		editor.done()
+	})
+
 	/** Undoes and does again what was done here, and gives what is there after each. */
 	const thereAndBack = async ({ session, undo, ids }: Pick<Awaited<ReturnType<typeof shared>>, 'session' | 'undo' | 'ids'>) => {
 		await undo()
@@ -770,8 +794,6 @@ describe('what somebody else changes while it is in hand here', () => {
 		await settle()
 		return [undone, ids()]
 	}
-
-	const arrow = { ...line('l', 130), type: 'arrow', x: 200, start: { id: 'a' }, end: { id: 'b' } } as unknown as DrawingElement
 
 	test.each([['dragged', ['a', 'b']], ['deleted', ['b']]] as const)('an arrow they delete after the box it is on was %s here stays deleted, undone and done again', async (how, left) => {
 		const editor = await shared([box('a', 100), box('b', 400), arrow])
@@ -835,8 +857,17 @@ describe('what somebody else changes while it is in hand here', () => {
 		done()
 	})
 
-	test.each([['a drag', null, 150, 130], ['a resize', 'se', 200, 160], ['a turn', 'rotate-ne', 205, 95]] as const)('%s there and back saves nothing, takes no undo step and leaves redo', async (_, handle, x, y) => {
-		const { session, target, press, saved, get, undo, done } = await shared([box('a', 100), box('b', 400)])
+	const [dragged, resized, turned] = [{ handle: null, x: 150, y: 130 }, { handle: 'se', x: 200, y: 160 }, { handle: 'rotate-ne', x: 205, y: 95 }]
+	test.each([
+		['a drag', dragged, false],
+		['a resize', resized, false],
+		['a turn', turned, false],
+		['a drag, as they move the shape and its arrow,', dragged, true],
+		['a resize, as they move the shape and its arrow,', resized, true],
+		['a turn, as they move the shape and its arrow,', turned, true]
+	])('%s there and back saves nothing, takes no undo step and leaves redo', async (_, { handle, x, y }, moved) => {
+		const editor = await shared([box('a', 100), box('b', 400), ...(moved ? [arrow] : [])])
+		const { session, target, press, saved, get, undo, done } = editor
 		await drag({ session, press }, [450, 130], [450, 330])
 		await undo()
 		expect(saved).toHaveLength(2)
@@ -847,11 +878,14 @@ describe('what somebody else changes while it is in hand here', () => {
 		press('pointerdown', x, y, on)
 		press('pointermove', x + 40, y + 40, on)
 		await settle()
+		if (moved) await moves(editor, 'a', 180)
+		const there = [get('a'), get('l')]
 		press('pointermove', x, y, on)
 		press('pointerup', x, y, on)
 		await settle()
 		expect(saved).toHaveLength(2)
-		expect(get('a')).toEqual(box('a', 100))
+		expect([get('a'), get('l')]).toEqual(there)
+		expect(there[0]).toEqual(box('a', 100, moved ? { y: 180 } : {}))
 		session.handleShortcut!('z', true)
 		await settle()
 		expect(get('b')!.y).toBe(300)
