@@ -113,7 +113,8 @@ describe("a PDF's presence", () => {
 		};
 		await shares(1, 'one');
 		await shares(2, null);
-		laptop.fs.put('Drafts/Plan.pdf.annotations.md', 'Marks\n');
+		// (One with marks goes to her at once, `pdf-note-joins.ts`; an empty one waits, as any does.)
+		laptop.fs.put('Drafts/Plan.pdf.annotations.md', '\n');
 		await world.settle(1, false);
 		expect(basia.fs.files.has('Drafts/Plan.pdf.annotations.md')).toBe(false);
 		await shares(3, 'three');
