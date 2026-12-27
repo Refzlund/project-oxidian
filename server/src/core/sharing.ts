@@ -978,18 +978,20 @@ export class Sharing implements EmbedAccessHost {
 	// ── A PDF's second annotations note, that would go into its first (pdf-note-joins.ts) ──
 
 	/**
-	 * Whether what is in one note may stand in another: whoever has that one, gets it in time or by its owner's "Share now", or is
-	 * invited next, would have as much of the first. `from`: that note where it is, and in every other place it has a claim to.
-	 * `waits`: who would wait for it there (`LeftClosed.wouldWait`).
+	 * Whether what is in one note may stand in another, whose owner alone decides about it from then on. So of somebody else's, everybody
+	 * must have the first note as their own; of the same person's, whoever has the other one, gets it in time or by "Share now", or is
+	 * invited next, must have as much of the first. `from`: that note where it is, and in every other place it has a claim to.
+	 * `waits`: who would wait for it there (`LeftClosed.wouldWait`). With anybody it stays by itself: "Share now" is about it alone.
 	 */
 	mayStandIn(from: readonly FileRow[], into: FileRow, waits: readonly string[]): boolean {
+		if (waits.length) return false;
 		const has = (person: string): Level => {
 			if (person === into.owner) return 'edit';
 			const now = this.row(into.file_id, person);
 			return loosest([this.byItself(into, person), now?.level ?? 'hidden', now?.pending ?? 'hidden']);
 		};
-		const gets = (row: FileRow, person: string): Level => (waits.includes(person === NEWCOMER ? NEXT : person) ? 'hidden' : this.byItself(row, person));
-		return from.every((row) => !('error' in factsOf(row)) && [NEWCOMER, ...this.people.others(row.owner)].every((person) => LEVEL_ORDER[gets(row, person)] >= LEVEL_ORDER[has(person)]));
+		const needs = (row: FileRow, person: string): Level => (row.owner === into.owner ? has(person) : 'edit');
+		return from.every((row) => !('error' in factsOf(row)) && [NEWCOMER, ...this.people.others(row.owner)].every((person) => LEVEL_ORDER[this.byItself(row, person)] >= LEVEL_ORDER[needs(row, person)]));
 	}
 
 	/** Whether nothing but the short first hold of a new file keeps somebody from writing in it. Not the longer one, of a file that may be a closed one (`Files.holdNew`). */
