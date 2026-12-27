@@ -1,8 +1,9 @@
-import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
 import * as obsidian from 'obsidian'
 import { join } from 'node:path'
 import type { App } from 'obsidian'
 import type OxidianPlugin from '../../../main'
+import { installDomGlobals } from '../../../testing/obsidian-dom'
 import type { DrawingSession } from '../../drawings/session.svelte'
 import { VariablesService } from '../../variables/service'
 import { emptyCompanion } from '../core/companion'
@@ -50,12 +51,13 @@ mock.module('obsidian', () => ({
 	...original,
 	debounce: (fn: () => void) => Object.assign(() => void waiting.add(fn), { cancel: () => void waiting.delete(fn), run() {} })
 }))
+beforeAll(installDomGlobals)
 afterAll(() => {
 	mock.module('obsidian', () => original)
 	mock.module(watchPath, () => realWatch)
 })
 
-const { textValuesExtension } = await import('./extension')
+const { shownTexts, textValuesExtension } = await import('./extension')
 
 const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 /** A text box on page 1, in the page's user space (`y` counts up from the page's foot). */
@@ -73,8 +75,8 @@ async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\
 		metadataCache: {
 			on: (_name: string, heard: typeof metadataChanged) => ((metadataChanged = heard), {}),
 			offref() {},
-			getFirstLinkpathDest: () => null,
-			getFileCache: () => ({ frontmatter: { author: 'Ada' } })
+			getFirstLinkpathDest: (name: string) => (name === 'Budget' ? { path: 'Budget.md', extension: 'md' } : null),
+			getFileCache: (file: { path: string }) => ({ frontmatter: file.path === 'Budget.md' ? { variables: { total: 1250 } } : { author: 'Ada' } })
 		},
 		workspace: { on: () => ({}), offref() {} }
 	} as unknown as App
@@ -96,6 +98,8 @@ async function mounted(annotations: InkAnnotation[], onDisk = '---\nauthor: Ada\
 	return {
 		session,
 		stop,
+		/** What a copy or a print would write for each box, and whether it says the text holds another note's value, by id. */
+		written: () => (companion.annotations as InkAnnotation[]).map((a) => (({ text, fromOtherNotes }) => [a.id, text, fromOtherNotes])(shownTexts(ctx)!(a as never))),
 		edit(change: (now: InkAnnotation[]) => InkAnnotation[]) {
 			companion = { ...companion, annotations: change(companion.annotations as InkAnnotation[]) }
 			settle()
@@ -192,4 +196,15 @@ describe('a change Variables does not read works nothing out again', () => {
 		expect(view.session.valuesVersion).toBeGreaterThan(version)
 		view.stop()
 	})
+})
+
+test('only a text that reads a value counts as holding one from another note, not every text beside it', async () => {
+	const view = await mounted([box('a', 700, '**$x = {{Budget$total}}**'), box('b', 600, '$x * 2 ='), box('c', 500, 'By {{author}}'), box('d', 400, '6 * 7 =')])
+	expect(view.written()).toEqual([
+		['a', '$x = 1250', true],
+		['b', '$x * 2 = 2500', true],
+		['c', 'By Ada', false],
+		['d', '6 * 7 = 42', false]
+	])
+	view.stop()
 })
