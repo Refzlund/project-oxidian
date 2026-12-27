@@ -596,9 +596,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.requestSave()
 		this.#live?.changed()
 		this.#writeData()
-		// → GOTCHA: nothing changed, so nothing is ever sent, and what arrives next would be merged with a change of this device: the order
+		// → GOTCHA: nothing changed (or two changes that undo each other), so nothing is ever sent, and what arrives next would be merged with a change of this device: the order
 		//   of its shapes would stand, and take back what somebody else brought to the front.
-		if (!wasPending && this.data === text) this.#pending = false
+		if (this.#live ? this.data === this.#onDisk : !wasPending && this.data === text) this.#pending = false
 		this.#textChanged()
 		this.#computeValues()
 	}
@@ -882,6 +882,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 		if (!same(next, ours)) this.#session.drawing = next
 		this.data = data
 		this.#onDisk = text
+		// (The note has all of it already, as when it was bound anew before the file was saved: nothing is left to send.)
+		if (data === text) this.#pending = false
 		// (Written over it: a shape changed here takes the words along that others left in it.)
 		const told = this.#lostWords.arrived(theirs, next)
 		forgetTold(this.#knownWords, () => theirs)

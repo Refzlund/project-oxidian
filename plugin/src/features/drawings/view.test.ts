@@ -888,6 +888,41 @@ describe('two people in one drawing, live', () => {
 		expect(session.drawing.elements.find(({ id }) => id === 'r2')).toMatchObject({ x: 5 })
 	})
 
+	test('nor do two changes that undo each other, or one that the note has already as it is bound anew', async () => {
+		const shapes = [rect, { ...rect, id: 'r2' }]
+		const { view, session } = await openView({ Order: noteText(shapes) }, 'Order')
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		const order = () => session.drawing.elements.map(({ id }) => id).join()
+		const move = (x: number) => session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, x } : e)))
+		view.liveAttach(link())
+		move(5)
+		view.liveSent(view.liveText())
+		move(7)
+		move(5)
+		expect(view.liveIncoming(noteText([shapes[1], { ...rect, x: 5 }]))).toBe(false)
+		expect(order()).toBe('r2,r1')
+
+		move(9)
+		const text = view.liveText()
+		view.liveSent(text)
+		view.liveAttach(null)
+		view.liveAttach(link())
+		expect(view.liveIncoming(text)).toBe(false)
+		view.liveIncoming(noteText([{ ...rect, x: 9 }, shapes[1]]))
+		expect(order()).toBe('r1,r2')
+	})
+
+	test('words of one’s own over the ones that both had are nobody’s loss', async () => {
+		const start = { ...rect, text: 'Start' }
+		const { view, session } = await openView({ Own: noteText([start, { ...rect, id: 'r2' }]) }, 'Own')
+		const from = notices.length
+		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, text: 'Mine' } : e)))
+		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		expect(view.liveIncoming(noteText([start, { ...rect, id: 'r2', x: 8 }]))).toBe(true)
+		expect(session.drawing.elements).toMatchObject([{ text: 'Mine' }, { x: 8 }])
+		expect(notices.slice(from)).toEqual([])
+	})
+
 	test('words told of as they lost are told no second time when the drawing is opened again', async () => {
 		const { vault, view, session } = await openView({ Again: noteText([{ ...rect, text: 'Start' }]), Other: noteText([rect]) }, 'Again')
 		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
