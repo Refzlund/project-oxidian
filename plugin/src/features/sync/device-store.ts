@@ -1,6 +1,7 @@
 import type { App } from 'obsidian'
 import { localStoreName, type DeviceInfo, type Ports, type StoredKeys } from '@oxidian/sync-client'
 import type { SyncSettings } from '../../settings/settings'
+import { personColor } from '../../shared/person-color'
 
 /** What only this device knows: its key pair and which vault it's paired with. Never in data.json, which syncs. */
 export interface DeviceState {
@@ -91,6 +92,6 @@ export function engineOptions(
 		deviceFiles: lines(settings.deviceFiles),
 		adoptConfig: state.joined === true,
 		joinChoices: state.joinChoices,
-		presence: { name: settings.displayName || state.deviceName, color: settings.color }
+		presence: { name: settings.displayName || state.deviceName, color: personColor(settings.color, state.device.personId) }
 	}
 }

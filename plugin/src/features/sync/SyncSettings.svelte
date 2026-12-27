@@ -4,6 +4,7 @@
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import TextInput from '../../ui/TextInput.svelte'
 	import type { SettingsStore } from '../../settings/settings-store.svelte'
+	import { personColor } from '../../shared/person-color'
 	import type { SyncController } from './index'
 	import { parseSetupLink } from './invite'
 	import { joinFormNames } from './join-file'
@@ -145,8 +146,14 @@
 		}
 	}
 
-	const setText = (key: 'displayName' | 'exclusions' | 'deviceFiles' | 'color', value: string) => {
+	const setText = (key: 'displayName' | 'exclusions' | 'deviceFiles', value: string) => {
 		settings.data.sync[key] = value
+		settings.changed()
+	}
+
+	/** @param color - `#rrggbb`, or empty to choose none */
+	const setColor = (color: string) => {
+		Object.assign(settings.data.sync, { color, colorChosen: color !== '' })
 		settings.changed()
 	}
 
@@ -185,8 +192,11 @@
 	<SettingItem name="Your name" description="Shown on your cursor to others.">
 		<TextInput label="Your name" value={settings.data.sync.displayName} placeholder={device.deviceName} onchange={(v) => setText('displayName', v)} />
 	</SettingItem>
-	<SettingItem name="Cursor colour">
-		<input type="color" aria-label="Cursor colour" value={settings.data.sync.color} oninput={(e) => setText('color', e.currentTarget.value)} />
+	<SettingItem name="Cursor colour" description="Until you choose one, you have a colour of your own that others see everywhere.">
+		{#if settings.data.sync.color}
+			<button onclick={() => setColor('')}>Automatic</button>
+		{/if}
+		<input type="color" aria-label="Cursor colour" value={personColor(settings.data.sync.color, device.device.personId)} oninput={(e) => setColor(e.currentTarget.value)} />
 	</SettingItem>
 	<SettingItem name="Never sync" description="Folders or files, one per line.">
 		<textarea aria-label="Never sync" rows="3" value={settings.data.sync.exclusions} oninput={(e) => setText('exclusions', e.currentTarget.value)}></textarea>

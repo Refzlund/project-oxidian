@@ -49,7 +49,7 @@ function obsidian() {
 	const plugin = {
 		app,
 		manifest: { id: 'project-oxidian', version: '0.1.1' },
-		settings: { data: { sync: { displayName: '', color: '#f00', exclusions: '', deviceFiles: '' } } },
+		settings: { data: { sync: { displayName: '', color: '#ff0000', exclusions: '', deviceFiles: '' } } },
 		addStatusBarItem: () => statusEl
 	}
 	local.set('oxidian-sync-device', { device, keys, deviceName: 'PC', store: localStoreName(device) })

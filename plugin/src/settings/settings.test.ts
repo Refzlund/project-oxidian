@@ -216,3 +216,19 @@ describe('comments', () => {
 		expect(withDefaults({ comments: { side: 'top', enabled: 'no' } }).comments).toEqual(defaultSettings.comments)
 	})
 })
+
+describe('the cursor colour', () => {
+	const of = (sync: unknown) => withDefaults({ sync }).sync
+
+	test('none until one is chosen; the violet everybody had before counts as none', () => {
+		expect(withDefaults(null).sync).toMatchObject({ color: '', colorChosen: false })
+		expect(of({ color: '#7c3aed' })).toMatchObject({ color: '', colorChosen: false })
+		expect(of({ color: 'violet' }).color).toBe('')
+	})
+
+	test('a chosen one stays, that violet too, saved and read again', () => {
+		expect(of({ color: '#12ab34' }).color).toBe('#12ab34')
+		const violet = { color: '#7c3aed', colorChosen: true }
+		expect(of(of(violet))).toMatchObject(violet)
+	})
+})

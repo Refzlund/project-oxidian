@@ -99,7 +99,7 @@ function obsidianPlugin() {
 		app,
 		manifest: { id: 'project-oxidian', version: '0.1.0' },
 		settings: {
-			data: { sync: { displayName: '', color: '#f00', exclusions: '', deviceFiles: '' } },
+			data: { sync: { displayName: '', color: '#ff0000', exclusions: '', deviceFiles: '' } },
 			// `register` sends the sync colour to the server when the settings change (comments).
 			onChange: () => () => {}
 		},

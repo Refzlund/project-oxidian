@@ -91,7 +91,7 @@ export function registerComments(plugin: OxidianPlugin): CommentsUI {
 		identity: () => plugin.sync?.identity() ?? null,
 		local: () => ({
 			displayName: plugin.settings.data.sync.displayName || plugin.sync?.device?.deviceName || plugin.sync?.defaultDeviceName() || 'Me',
-			color: plugin.settings.data.sync.color
+			color: plugin.sync?.color() ?? plugin.settings.data.sync.color
 		}),
 		people: () => peopleOf(plugin.sync),
 		// (A PDF's companion note not made yet is asked about through its PDF: `gate.ts`'s KEY.)

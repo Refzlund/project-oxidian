@@ -3,6 +3,7 @@ import { branchStyles, centerStyles, defaultLook, mindColorModes, mindLayouts, m
 import { colorNames, opacityLevels } from '../shared/colors'
 import { savedBrushesOf, type SavedBrush } from '../features/drawings/brushes'
 import { savedPaletteOf } from '../shared/color-palette'
+import { isHexColor } from '../shared/person-color'
 import { isOwnRepo } from '../features/updates/server-updater'
 import { typesetModes, type TypesetMode } from '../features/variables/typeset-modes'
 import { fractionSizes, typedTimesSigns, type FractionSize, type TypedTimesSign } from '../features/math/notation-symbols'
@@ -292,8 +293,13 @@ export interface IntegrationsSettings {
 export interface SyncSettings {
 	/** The name others see on your cursor; empty: the device's name. */
 	displayName: string
-	/** Your cursor's colour. */
+	/** Your cursor's colour; empty: none chosen, so it is worked out from who you are (`shared/person-color.ts`). */
 	color: string
+	/**
+	 * Whether `color` was chosen by you. Up to plugin 0.17.2 everybody's was the same violet unless they chose, and
+	 * settings are saved whole, so that violet saved without this can't be told from the default: it is read as none chosen.
+	 */
+	colorChosen: boolean
 	/** Folders and files never synced, one per line. */
 	exclusions: string
 	/** Folders and files each device keeps its own of (not synced), one per line, as well as the built-in ones. */
@@ -362,7 +368,8 @@ export const defaultSettings: OxidianSettings = {
 	typesSetOnce: [],
 	sync: {
 		displayName: '',
-		color: '#7c3aed',
+		color: '',
+		colorChosen: false,
 		exclusions: '',
 		deviceFiles: ''
 	},
@@ -576,8 +583,8 @@ export function withDefaults(saved: unknown): OxidianSettings {
 			// The public release repository is never the user's own server; an earlier search could have saved it.
 			serverRepo: (v) => typeof v === 'string' && (v === '' || isOwnRepo(v))
 		}),
-		sync: section(data.sync, defaultSettings.sync, {
-			color: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
+		sync: section(withoutOldColour(data.sync), defaultSettings.sync, {
+			color: (v) => typeof v === 'string' && (v === '' || isHexColor(v))
 		}),
 		typesSetOnce: Array.isArray(data.typesSetOnce)
 			? data.typesSetOnce.filter((k): k is string => typeof k === 'string')
@@ -625,6 +632,12 @@ function withOriginalPages(saved: unknown): unknown {
 	if (!isRecord(saved) || saved.originalByDefault === true) return saved
 	const original = (look: unknown) => (look === 'theme' ? 'original' : look)
 	return { ...saved, darkMode: original(saved.darkMode), lightMode: original(saved.lightMode), originalByDefault: true }
+}
+
+/** Saved sync settings without the violet everybody's cursor had by default (`SyncSettings.colorChosen`). */
+function withoutOldColour(saved: unknown): unknown {
+	if (!isRecord(saved) || saved.colorChosen === true || saved.color !== '#7c3aed') return saved
+	return { ...saved, color: '' }
 }
 
 /** A check that a saved value is one of a list's. */

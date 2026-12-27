@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { personColor } from '../../shared/person-color'
+import { withDefaults } from '../../settings/settings'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 
 const state: DeviceState = {
@@ -7,9 +9,17 @@ const state: DeviceState = {
 	deviceName: 'Laptop',
 	joined: true
 }
-const settings = { exclusions: ' Big/\n\nTmp ', deviceFiles: 'Local.md', displayName: '', color: '#f00' }
+const settings = { exclusions: ' Big/\n\nTmp ', deviceFiles: 'Local.md', displayName: '', color: '#ff0000' }
 
 describe("what the engine gets from this device's pairing", () => {
+	test('two people who never chose a cursor colour have one each, the same on every device of theirs', () => {
+		const never = withDefaults(null).sync
+		const colourOf = (personId: string, deviceId: string) => engineOptions({ ...state, device: { ...state.device, personId, deviceId } }, never, '.obsidian').presence!.color
+		expect(colourOf('p1', 'laptop')).toMatch(/^#[0-9a-f]{6}$/)
+		expect(colourOf('p1', 'phone')).toBe(colourOf('p1', 'laptop'))
+		expect(colourOf('p2', 'laptop')).not.toBe(colourOf('p1', 'laptop'))
+	})
+
 	test("the join choices kept with the pairing reach the engine at every start (it applies them once)", () => {
 		const joinChoices = { folders: [{ path: 'Archive', mode: 'skip' as const }], quietDays: 3 }
 		expect(engineOptions({ ...state, joinChoices }, settings, '.obsidian').joinChoices).toEqual(joinChoices)
@@ -25,8 +35,10 @@ describe("what the engine gets from this device's pairing", () => {
 			deviceFiles: ['Local.md'],
 			adoptConfig: true,
 			joinChoices: undefined,
-			presence: { name: 'Laptop', color: '#f00' }
+			presence: { name: 'Laptop', color: '#ff0000' }
 		})
+		// (No colour chosen: one worked out from the person, the same on every device of theirs.)
+		expect(engineOptions(state, { ...settings, color: '' }, '.obsidian').presence!.color).toBe(personColor('', state.device.personId))
 		expect(engineOptions({ ...state, joined: undefined }, { ...settings, displayName: 'Arthur' }, '.obsidian')).toMatchObject({
 			adoptConfig: false,
 			presence: { name: 'Arthur' }

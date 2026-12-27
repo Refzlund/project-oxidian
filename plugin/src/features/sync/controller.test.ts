@@ -60,7 +60,7 @@ function obsidian(files: Record<string, string> = {}) {
 	const plugin = {
 		app,
 		manifest: { id: 'project-oxidian', version: '0.1.1' },
-		settings: { data: { sync: { displayName: '', color: '#f00', exclusions: '', deviceFiles: '' } } },
+		settings: { data: { sync: { displayName: '', color: '#ff0000', exclusions: '', deviceFiles: '' } } },
 		addStatusBarItem: () => statusEl
 	}
 	return { app, plugin, local, disk }
