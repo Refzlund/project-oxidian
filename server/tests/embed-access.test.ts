@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { SyncError, type CommitOp, type Level, type Principal } from '@oxidian/protocol';
+import { SyncError, type CommitOp, type Level, type LogEntry, type Principal } from '@oxidian/protocol';
 import { VaultCore, type Conn } from '../src/core/vault';
 import { bunSql } from '../src/local/bun-sql';
 import { noteOf } from './agent-harness';
@@ -66,7 +66,12 @@ function vault(): Vault {
 		told(who = basia) {
 			const page = core.changes(who, cursor.get(who.person) ?? 0);
 			cursor.set(who.person, page.next);
-			return page.entries.map((e) => ({ action: e.action, path: 'file' in e ? e.file.path : e.path })).filter((e) => !e.path.endsWith('.md'));
+			// What is gone for them is told by its id alone. Where the server says it went from is in its own log.
+			const wentFrom = (e: LogEntry & { action: 'hidden' }) => {
+				expect(e.path).toBe('');
+				return sql.all<{ path: string }>('SELECT path FROM log WHERE seq = ?', e.seq)[0].path;
+			};
+			return page.entries.map((e) => ({ action: e.action, path: e.action === 'hidden' ? wentFrom(e) : e.file.path })).filter((e) => !e.path.endsWith('.md'));
 		}
 	};
 	return v;

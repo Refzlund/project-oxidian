@@ -66,7 +66,7 @@ export type LogEntry =
 	/** `from`: always empty. A device finds what it has of the file by its id. */
 	| { seq: number; action: 'rename'; file: FileMeta; from: string }
 	| { seq: number; action: 'delete'; file: FileMeta }
-	/** The reader lost access: remove the file without the trash. */
+	/** The reader lost access: remove the file without the trash. `path`: always empty, as `from`. */
 	| { seq: number; action: 'hidden'; fileId: FileId; path: string };
 
 /** What `GET changes` and `GET snapshot` also say, to an agent's machine alone. */

@@ -305,7 +305,7 @@ export class Files {
 		const entries: LogEntry[] = [];
 		for (const r of rows) {
 			if (r.action === 'hidden') {
-				entries.push({ seq: r.seq, action: 'hidden', fileId: r.file_id, path: r.path });
+				entries.push({ seq: r.seq, action: 'hidden', fileId: r.file_id, path: '' });
 				continue;
 			}
 			const row = getFile(this.sql, r.file_id);
@@ -854,6 +854,8 @@ export class Files {
 		this.beforeWrite(reader, this.device, op.to, 'move', row.file_id);
 		const key = pathKey(op.to, row.scope, row.owner);
 		if (key !== row.path_key) this.taken(reader, key, op.to);
+		// While it's at its old place: whoever loses it by that is told of that one.
+		if (reader.agent) this.keepsMark(row, key, reader.agent.agentId);
 		const leaving = key !== row.path_key ? this.clashWitnesses(row, row.path_key) : [];
 		const heldFrom = op.unseen && !reader.agent ? this.sharing.heldFrom(row.file_id) : null;
 		this.sharing.agentPrivacy.moved(reader, row, op.to);
@@ -870,7 +872,6 @@ export class Files {
 		// A new path can match other rules (by folder, by name), and change which embeds point at it. Whoever loses it by that
 		// is told it left the place they knew, never the new one.
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
-		if (reader.agent) this.keepsMark(row, key, reader.agent.agentId);
 		this.sharing.changed(row.file_id, editorFor(reader, op), false, row.path);
 		if (heldFrom) this.sharing.leftClosed.moved(row, heldFrom, this.device);
 		if (this.mayBeClosed(reader, op.to)) this.sharing.leftClosed.named(row.file_id, { person: reader.person, device: this.device });
