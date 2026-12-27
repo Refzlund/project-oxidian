@@ -105,6 +105,18 @@ test('a vault from server 0.3.0 (before agents) works after updating, and its pe
 	expect(columns(sql)).toEqual(columns(fresh()));
 });
 
+test('a server that ran every later step before 32 was there gets that one, and nothing else changes', () => {
+	const sql = fresh();
+	const steps = () => sql.all<{ n: number }>('SELECT n FROM _migrations ORDER BY n').map((r) => r.n);
+	const shape = () => sql.all('SELECT name, sql FROM sqlite_master ORDER BY name');
+	const [ran, all] = [steps(), shape()];
+	for (const table of ['pdf_deleted', 'pdf_sent']) sql.db.run(`DROP TABLE ${table}`);
+	sql.run('DELETE FROM _migrations WHERE n = 32');
+	new VaultCore(sql, { conns: () => [] });
+	expect([steps(), shape()]).toEqual([ran, all]);
+	expect(ran).toContain(32);
+});
+
 test('a server that ran step 46 before 44 was there gets that too; and one from before both, and up again', () => {
 	const sql = bunSql();
 	const ran = () => sql.all<{ n: number }>('SELECT n FROM _migrations ORDER BY n').map((r) => r.n);
