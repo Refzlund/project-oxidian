@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
-import { Awareness } from 'y-protocols/awareness'
+import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { editorPage } from '../../testing/editor-page'
 import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { useTestDom, window } from '../maths-editor/test-dom'
@@ -46,6 +46,11 @@ function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> 
 	const target = doc.createElement('div')
 	doc.body.appendChild(target)
 	const awareness = new Awareness(new Y.Doc())
+	// (Somebody else is there: nobody is sent a pointer otherwise.)
+	const other = new Awareness(new Y.Doc())
+	other.setLocalStateField('user', { name: 'Someone' })
+	applyAwarenessUpdate(awareness, encodeAwarenessUpdate(other, [other.clientID]), 'remote')
+	other.destroy()
 	/** The draft field as each update left it (null: none). */
 	const sent: (Draft | null)[] = []
 	awareness.on('update', () => sent.push((awareness.getLocalState()?.[DRAFT_FIELD] as Draft | null | undefined) ?? null))
