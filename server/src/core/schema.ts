@@ -470,7 +470,10 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 				`${key}0`
 			);
 		}
-	}
+	},
+	// 49: which calendar views' reminder rules a phone rings, as JSON (`reportReminders`). Null: it didn't say, as every report from
+	// before this. A server that is rolled back writes its reports without it, which makes it null again.
+	(sql) => addColumn(sql, 'reminder_status', 'rule_views', 'TEXT')
 ];
 
 /**

@@ -387,6 +387,25 @@ test('reminder reports: the phone tells, its person full devices read the latest
 	expect((await raw(phone, phoneInfo, 'reminder-status')).body).toEqual({ error: 'forbidden' });
 });
 
+test("a phone's report names the calendars whose reminder rules it rings, until it says otherwise or nothing", async () => {
+	const until = Date.UTC(2026, 11, 25);
+	const said = async (report: Record<string, unknown>) => {
+		expect((await post(phone, phoneInfo, 'reminder-status', { on: true, plannedUntil: until, ...report })).status).toBe(200);
+		const [status, ...more] = (await raw(laptop.engine.api, laptop.info, 'reminder-status')).body.phones;
+		expect(more).toEqual([]);
+		expect(status).toMatchObject({ on: true, plannedUntil: until });
+		return status;
+	};
+	const ruleViews = [{ base: 'People/Family.base', view: 'Birthdays' }];
+	expect((await said({ ruleViews })).ruleViews).toEqual(ruleViews);
+	expect((await said({ ruleViews: [] })).ruleViews).toEqual([]);
+	// An older app, and a list that isn't one: not said, also when the report before said it.
+	await said({ ruleViews });
+	expect(await said({})).not.toHaveProperty('ruleViews');
+	await said({ ruleViews });
+	expect(await said({ ruleViews: [{ base: 'People/Family.base' }] })).not.toHaveProperty('ruleViews');
+});
+
 test('a widget key unpairs itself and is then refused', async () => {
 	expect(await post(phone, phoneInfo, 'device/unpair', {})).toEqual({ status: 200, body: { ok: true } });
 	expect((await phone.subscription('every').catch((e) => e)).code).toBe('revoked');

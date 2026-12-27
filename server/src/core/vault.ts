@@ -63,7 +63,8 @@ import {
 	type LaneMergeResult,
 	type LaneOpenRequest,
 	type LanesAnswer,
-	type LaneTexts
+	type LaneTexts,
+	type RuleViews
 } from '@oxidian/protocol';
 import { Attachments } from './attachments';
 import { atMost } from './embed-access';
@@ -1714,28 +1715,41 @@ export class VaultCore {
 		this.kick((c) => c.principal.device === p.device);
 	}
 
-	/** The phone app's report on its reminders: on or off, and how far ahead they're planned (ms, or null). */
-	reportReminders(p: Principal, on: boolean, plannedUntil: number | null): void {
+	/**
+	 * The phone app's report on its reminders: on or off, how far ahead they're planned (ms, or null), and the calendar
+	 * views whose reminder rules it rings (undefined: it didn't say).
+	 */
+	reportReminders(p: Principal, on: boolean, plannedUntil: number | null, ruleViews?: RuleViews): void {
 		this.people.authorize(p);
 		this.sql.run(
-			'INSERT OR REPLACE INTO reminder_status (device_id, person_id, on_, planned_until, at) VALUES (?, ?, ?, ?, ?)',
+			'INSERT OR REPLACE INTO reminder_status (device_id, person_id, on_, planned_until, at, rule_views) VALUES (?, ?, ?, ?, ?, ?)',
 			p.device,
 			p.person,
 			on ? 1 : 0,
 			plannedUntil,
-			this.now()
+			this.now(),
+			ruleViews ? JSON.stringify(ruleViews) : null
 		);
 	}
 
 	/** The latest report of each of the caller's person's phones (devices still paired), newest first. */
-	reminderStatus(p: Principal): { phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number }[] } {
+	reminderStatus(p: Principal): { phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number; ruleViews?: RuleViews }[] } {
 		const reader = this.people.authorize(p);
-		const rows = this.sql.all<{ device_id: string; name: string; on_: number; planned_until: number | null; at: number }>(
-			`SELECT r.device_id, d.name, r.on_, r.planned_until, r.at FROM reminder_status r JOIN devices d ON d.device_id = r.device_id
+		const rows = this.sql.all<{ device_id: string; name: string; on_: number; planned_until: number | null; at: number; rule_views: string | null }>(
+			`SELECT r.device_id, d.name, r.on_, r.planned_until, r.at, r.rule_views FROM reminder_status r JOIN devices d ON d.device_id = r.device_id
 			 WHERE r.person_id = ? AND d.revoked = 0 AND d.person_id = r.person_id ORDER BY r.at DESC`,
 			reader.person
 		);
-		return { phones: rows.map((r) => ({ deviceId: r.device_id, name: r.name, on: !!r.on_, plannedUntil: r.planned_until, at: r.at })) };
+		return {
+			phones: rows.map((r) => ({
+				deviceId: r.device_id,
+				name: r.name,
+				on: !!r.on_,
+				plannedUntil: r.planned_until,
+				at: r.at,
+				...(r.rule_views ? { ruleViews: JSON.parse(r.rule_views) as RuleViews } : {})
+			}))
+		};
 	}
 
 	/** Throws unless the caller is an admin (for server-wide settings, which the Worker keeps). */
