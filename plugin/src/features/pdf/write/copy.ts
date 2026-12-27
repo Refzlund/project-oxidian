@@ -113,6 +113,8 @@ export interface CopyResult {
 	notes: string[]
 	/** The redaction check's report and the finished copy's comparison, when something was redacted. */
 	redactionReport?: { check: RedactionCheck; finishProblems: string[] }
+	/** The items planned that aren't in the copy, by id. */
+	leftOut: string[]
 }
 
 /*
@@ -129,6 +131,8 @@ export interface CopyPlan {
 	/** Where the marks for redaction are seen (`markedPlaces`): nothing of the person's goes there. */
 	places: Place[]
 	notes: string[]
+	/** What `notes` say of each element that is written otherwise than it's seen, by its id: said of one in the copy alone. */
+	about: Map<string, string[]>
 	/** Each item's description for notes, by id: "Page 3: a text box". */
 	described: Map<string, string>
 }
@@ -160,6 +164,7 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 	const items: ExportItem[] = []
 	const marks: RedactionArea[] = []
 	const phrases: string[] = []
+	const about: CopyPlan['about'] = new Map()
 	const own: Parameters<typeof companionToExport>[0] = []
 
 	// (Without the cleared areas in the copy, nothing is cleared in the parts moved either.)
@@ -180,6 +185,7 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 			const mapped = await drawingItems(annotation, deps)
 			items.push(...mapped.items)
 			notes.push(...mapped.notes)
+			if (mapped.items.length) about.set(annotation.id, mapped.notes)
 			continue
 		}
 		// (A comment's highlight is drawn by the comments layer alone: never in a copy, `isCommentMark`.)
@@ -200,7 +206,7 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 	items.push(...companionToExport(own, include.comments ? (options.comments ?? []) : [], deps.colour))
 
 	const described = new Map(items.map((item) => [item.id, describeItem(item)]))
-	return { items, marks, phrases, places: include.redactions ? markedPlaces(companion.annotations) : [], notes, described }
+	return { items, marks, phrases, places: include.redactions ? markedPlaces(companion.annotations) : [], notes, about, described }
 }
 
 /*
@@ -223,6 +229,12 @@ const leastCompared = 3
 /** The fewest letters and digits a number in a phrase has to be looked for by itself. */
 const leastNumber = 4
 
+/** A redacted phrase as words are compared with it (`repeats`). */
+interface Compared {
+	whole: string
+	numbers: string[]
+}
+
 /** The numbers in a phrase, squeezed: words with a digit, those side by side as one (`1234 5678 9012`). */
 function numbersIn(phrase: string): string[] {
 	const words = phrase.split(/\s+/).map((word) => (/\p{N}/u.test(word) ? squeeze(word) : ' '))
@@ -233,22 +245,19 @@ function numbersIn(phrase: string): string[] {
  * Whether words repeat what a redacted phrase says: they hold it, are part of it themselves, or hold a number it has.
  * Compared as letters and digits alone, whatever their case, spaces and lines.
  */
-function repeats(words: string[], phrases: string[]): boolean {
+function repeats(words: string[], phrases: Compared[]): boolean {
 	const said = [...words, words.join('')].map(squeeze).filter((each) => each.length >= leastCompared)
-	return phrases.some((phrase) => {
-		const whole = squeeze(phrase)
-		if (whole.length < leastCompared) return false
-		return said.some((each) => each.includes(whole) || whole.includes(each) || numbersIn(phrase).some((number) => each.includes(number)))
-	})
+	return said.some((each) => phrases.some(({ whole, numbers }) => each.includes(whole) || whole.includes(each) || numbers.some((number) => each.includes(number))))
 }
 
 /** Leaves out what may not follow a redaction, each with a note: why is in the file's notes. */
 async function afterRedaction(plan: CopyPlan, { mode }: CopyOptions, { font }: CopyDeps): Promise<ExportItem[]> {
 	const under = await itemsUnder(plan.items, plan.places, { mode, font })
+	const phrases = [...new Set(plan.phrases)].map((phrase) => ({ whole: squeeze(phrase), numbers: numbersIn(phrase) })).filter(({ whole }) => whole.length >= leastCompared)
 	const why = (item: ExportItem): string | null => {
 		if (item.kind === 'field') return 'a redacted copy has no form fields'
-		if (under.has(item.id)) return 'it’s under a mark for redaction, or partly'
-		return repeats(wordsOf(item), plan.phrases) ? 'its words repeat a redacted phrase' : null
+		if (under.has(item.id)) return 'it’s under or around a mark for redaction'
+		return repeats(wordsOf(item), phrases) ? 'its words repeat a redacted phrase' : null
 	}
 	const labels = new Set(plan.items.flatMap((item) => (item.kind === 'shape' && under.has(item.id) ? [labelId(item.id)] : [])))
 	// (Handwriting is many strokes: said once for each kind on a page.)
@@ -256,9 +265,14 @@ async function afterRedaction(plan: CopyPlan, { mode }: CopyOptions, { font }: C
 	const kept: ExportItem[] = []
 	for (const item of plan.items) {
 		const reason = why(item)
-		if (reason === null) kept.push(item)
+		if (reason === null) {
+			kept.push(item)
+			continue
+		}
+		for (const note of plan.about.get(item.id) ?? []) plan.notes.splice(plan.notes.indexOf(note), 1)
+		plan.about.delete(item.id)
 		// (A label left out with its shape: the shape's note says it.)
-		else if (!labels.has(item.id)) {
+		if (!labels.has(item.id)) {
 			const name = describeItem(item)
 			const key = `${name}\n${reason}`
 			said.set(key, { name, reason, count: (said.get(key)?.count ?? 0) + 1 })
@@ -298,7 +312,7 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 	let items = plan.items
 	let redactionReport: CopyResult['redactionReport']
 	/** What there is to say without a copy. (No copy, so no page of it to look at.) */
-	const refused = (): CopyResult => ({ notes: [...plan.notes.filter((note) => !saysLook(note)), 'The redacted copy failed its check, so no copy was written'], redactionReport })
+	const refused = (): CopyResult => ({ notes: [...plan.notes.filter((note) => !saysLook(note)), 'The redacted copy failed its check, so no copy was written'], redactionReport, leftOut: plan.items.map(({ id }) => id) })
 	if (plan.marks.length) {
 		const { renderPage, renderArea } = deps
 		if (!renderPage || !renderArea) throw new Error('A redacted copy needs renderPage and renderArea to remove and check what is under the marks')
@@ -344,7 +358,9 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 		}
 	}
 	const notes = [...plan.notes, ...exportNotes(exported, plan.described, options.outside)]
-	return { bytes: await applyPasswordChoice(pdfBytes, exported.bytes, encryption, choice), notes, ...(redactionReport ? { redactionReport } : {}) }
+	const written = new Set(items.map(({ id }) => id))
+	const leftOut = [...plan.items.map(({ id }) => id).filter((id) => !written.has(id)), ...exported.leftOut]
+	return { bytes: await applyPasswordChoice(pdfBytes, exported.bytes, encryption, choice), notes, leftOut, ...(redactionReport ? { redactionReport } : {}) }
 }
 
 /** The export's own findings, in words: what was left out, pictured or couldn't be shown, which pages grew. */

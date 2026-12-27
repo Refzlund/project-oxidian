@@ -3,7 +3,7 @@ import type { App } from 'obsidian'
 import { imageFile } from '../../drawings/media'
 import { loadPdfLib, readLiberationSans } from '../render/pdfjs'
 import type { CopyDeps } from '../write/copy'
-import type { PlacedElement } from '../write/drawing-items'
+import { labelId, type PlacedElement } from '../write/drawing-items'
 import type { CanvasAndContext, PdfjsLike } from '../write/render'
 import { lightColour, lightFill } from './light-colours'
 import type { SaveContext } from './save-context'
@@ -31,8 +31,8 @@ export interface CopyRuntime {
 	deps: CopyDeps
 	/** What the copy will lack (the font couldn't be read), in words for the person. */
 	notes: string[]
-	/** What to say of the texts written so far (`textNotes`). */
-	texts: WrittenTexts
+	/** What to say of the texts written (`textNotes`), without the items that were left out (`CopyResult.leftOut`). */
+	texts(leftOut: readonly string[]): WrittenTexts
 	/** Frees the renderer's documents. */
 	close(): Promise<void>
 }
@@ -147,12 +147,11 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 		? (await import('../write/render')).pdfjsRenderer({ pdfjs: (await loadPdfLib()) as unknown as PdfjsLike, makeCanvas, documentParams: pdfjsAssets })
 		: undefined
 	// (Last: the texts are of the moment the annotations are read, `SaveContext.shownTexts`.)
-	const texts: WrittenTexts = { notReady: new Set(), fromOtherNotes: false }
+	const texts: { id: string; page: number; ready: boolean; fromOtherNotes: boolean }[] = []
 	const shown = ctx.shownTexts?.()
 	const plainText = (element: BoxElement): string => {
 		const { text, ready, fromOtherNotes } = shown!(element)
-		if (!ready) texts.notReady.add((element as PlacedElement).page)
-		texts.fromOtherNotes ||= fromOtherNotes
+		texts.push({ id: element.type === 'text' ? element.id : labelId(element.id), page: (element as PlacedElement).page, ready, fromOtherNotes })
 		return text
 	}
 
@@ -170,7 +169,10 @@ export async function copyRuntime(ctx: SaveContext, render: boolean): Promise<Co
 			renderArea: renderer?.renderArea
 		},
 		notes,
-		texts,
+		texts: (leftOut) => {
+			const written = texts.filter(({ id }) => !leftOut.includes(id))
+			return { notReady: new Set(written.filter(({ ready }) => !ready).map(({ page }) => page)), fromOtherNotes: written.some((each) => each.fromOtherNotes) }
+		},
 		close: async () => {
 			await renderer?.close()
 		}

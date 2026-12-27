@@ -65,7 +65,7 @@ describe('redacted copies, by place', () => {
 				// (Its left edge and its top: a comment's icon is all there is of it when it can be edited.)
 				for (const rect of [[190, 290, 330, 350], [190, 325, 206, 345]] as UserRect[]) {
 					const copy = await buildCopy(base, companion([...annotations, mark(rect)]), options({ mode, comments }), deps)
-					expect(copy.notes).toEqual([`Page 1: a ${name} is left out: it’s under a mark for redaction, or partly`])
+					expect(copy.notes).toEqual([`Page 1: a ${name} is left out: it’s under or around a mark for redaction`])
 					expect((await allShownText(copy.bytes!)) + (await allStrings(copy.bytes!))).not.toContain('Kestrel')
 					// (The page itself, as a picture.)
 					expect(await imagesIn(copy.bytes!)).toHaveLength(1)
@@ -80,7 +80,7 @@ describe('redacted copies, by place', () => {
 	test('handwriting has one note', async () => {
 		const strokes = [0, 1, 2].map((i) => on(`k${i}`, 'stroke', 200 + i * 20, 300, 10, 10, { points: [[0, 0, 0.5], [10, 10, 0.5]], size: 2 }))
 		const { notes } = await buildCopy(base, companion([...strokes, mark([190, 290, 330, 350])]), options(), deps)
-		expect(notes).toEqual(['Page 1: a pen stroke (3 of them) is left out: it’s under a mark for redaction, or partly'])
+		expect(notes).toEqual(['Page 1: a pen stroke (3 of them) is left out: it’s under or around a mark for redaction'])
 	}, 60_000)
 
 	/** The ids left out for marks. */
@@ -164,6 +164,14 @@ describe('redacted copies, by words', () => {
 		expect(await stays('grey\nHERON', 'The grey heron flew')).toBe(false)
 		expect(await stays('It was 5678 9012', 'Room 5678-9012, north')).toBe(false)
 		expect(await stays('It was 56789012', 'Room 5678 9012, north')).toBe(false)
+		expect(await stays('It was 123456', 'Room 12 34 56, north')).toBe(false)
+	}, 60_000)
+
+	test('a comment and its answer', async () => {
+		const marked = { ...mark([72, 100, 200, 120]), text: 'Grey heron' } as Annotation
+		const thread: ExportComment = { ...comment('c', 300, 320, 'It was a grey'), replies: [{ text: 'heron, then', time: '2026-01-05T11:00:00Z' }] }
+		const { notes } = await buildCopy(base, companion([marked]), options({ comments: [thread] }), deps)
+		expect(notes).toEqual(['Page 1: a comment is left out: its words repeat a redacted phrase'])
 	}, 60_000)
 
 	test('short words and numbers', async () => {

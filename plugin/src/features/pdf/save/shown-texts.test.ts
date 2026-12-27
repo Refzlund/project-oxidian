@@ -261,6 +261,17 @@ describe('a copy with redactions', () => {
 		// (Its whole text, two values side by side, and a shape's label.)
 		expect(result.notes).toEqual(['Page 1: a text box (3 of them) is left out: its words repeat a redacted phrase'])
 	}, 60_000)
+
+	test('says of a text that isn’t in the copy only that', async () => {
+		const mark = { id: 'm', type: 'redaction', page: 1, map: 0, rects: [[60, 440, 300, 480]], text: 'Grey heron' } as Annotation
+		const pane = await view([mark, box('a', 'Sum {{Budget:A1}}, {{Budget$total}}', 450, { angle: 90 }), box('label', '', 1, { type: 'rectangle', autoSize: undefined, y: 445, x: 200, w: 60, h: 30, radius: 4, text: '{{Budget$total}}' }), box('label alone', '', 1, { type: 'rectangle', autoSize: undefined, y: 200, w: 200, h: 60, text: 'Grey heron, {{Budget$total}}' }), box('fine', 'By {{author}}', 300)])
+		// (A sheet that is still being read when the wait is over.)
+		pane.service.cellReader = () => ({ error: sheetLoading })
+		await pane.arrive()
+		const { bytes, notes } = await pane.copy('annotated')
+		expect(await read(bytes!)).toContain('By Ada')
+		expect(notes).toEqual(['Page 1: a text box is left out: it’s under or around a mark for redaction', 'Page 1: a shape is left out: it’s under or around a mark for redaction', 'Page 1: a text box is left out: its words repeat a redacted phrase'])
+	}, 60_000)
 })
 
 describe('values that aren’t ready when a copy is made', () => {

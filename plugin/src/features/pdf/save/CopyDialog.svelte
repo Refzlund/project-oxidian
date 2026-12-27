@@ -33,7 +33,7 @@
 		{@const outcome = model.outcome}
 		{#if outcome.path}
 			<p>Saved <strong>{outcome.path}</strong>.</p>
-		{:else if outcome.failed.length}
+		{:else}
 			<p class="mod-warning">The redacted copy failed its check, so nothing was written. Your PDF is unchanged.</p>
 		{/if}
 		{#if outcome.passed.length}
