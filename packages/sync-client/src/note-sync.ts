@@ -1,4 +1,5 @@
 import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
+import { pdfOfNote } from '@oxidian/notes/pdf-notes';
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
 import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, putAside, reportRefused, sendDelete, textHash, whileEmpty, type Ctx } from './context';
@@ -361,6 +362,7 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 	if (result.code === 'path-taken' && result.current) {
 		// Another device made a note at this path first. Same text: it's the same note. Otherwise ours is a copy.
 		await ctx.notes.sync(result.current.fileId);
+		if (result.joined) return joinedWith(ctx, path, text, result.current);
 		const theirText = await ctx.notes.text(result.current.fileId);
 		if (theirText !== text) {
 			const copy = await conflictPath(ctx, path);
@@ -374,6 +376,35 @@ export async function noteCreated(ctx: Ctx, path: string, made: NewNote, result:
 		return;
 	}
 	reportRefused(ctx, path, result);
+}
+
+/** This device's annotations note `text` is in the first one its PDF has (`CommitResult.joined`), synced just now: the file is that one's from here on. */
+async function joinedWith(ctx: Ctx, path: string, text: string, first: FileMeta): Promise<void> {
+	ctx.asPut.forget(path);
+	ctx.madeEmpty.forget(path);
+	ctx.leaving.went(path);
+	// What was sent is what the note and the file have in common, so a mark saved since goes in as a change to that.
+	await agree(ctx, path, first.fileId, first.version, text, false);
+	await writeNote(ctx, first.fileId, first);
+	ctx.events.emit('note-created', { path });
+}
+
+/**
+ * Sends an annotations note that isn't in the vault yet, though the first one of its PDF is here to go to its path: the server puts it into that one.
+ * @returns false when the server keeps the two apart, or it may not go now: nothing was done
+ */
+async function sendSecond(ctx: Ctx, path: string, stat: Stat, text: string): Promise<boolean> {
+	if (ctx.api.forAgent || pdfOfNote(path) === null || ctx.madeEmpty.isBack(path)) return false;
+	if (!(await ctx.leaving.mayGo(path, stat, await textHash(text)))) return false;
+	const made = await newNote(ctx, path, text);
+	if (!made) return false;
+	const [result] = await ctx.api.commit([made.op], ctx.notes.markerForCommit());
+	if (!result.ok && !result.joined) {
+		made.docs.forEach((d) => d.destroy());
+		return false;
+	}
+	await noteCreated(ctx, path, made, result);
+	return true;
 }
 
 /** Notes (ids) that may hold more than their records say: open in an editor, or let go of by one and not written since, or gone by then. */
@@ -607,6 +638,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		return null;
 	}
 	if (!rec) {
+		if (await sendSecond(ctx, path, stat!, disk)) return null;
 		// An untracked file already sits where this note goes: it's kept as a copy.
 		const copy = await conflictPath(ctx, path);
 		await ctx.fs.rename(path, copy);

@@ -1,0 +1,126 @@
+import { afterEach, expect, test } from 'bun:test'
+import { SyncError } from '@oxidian/protocol'
+import { idsIn, pdfOfNote } from '@oxidian/notes/pdf-notes'
+import { NoteMerges } from '@oxidian/sync-client'
+import { offline, online, until, World, type JoinOptions, type TestDevice } from '../../../../../server/tests/harness'
+import { companionNoteMerge } from '../core/note-merge'
+
+/**
+ * What a device does with its annotations note for a PDF that has one already (`sendSecond` and `joinedWith` in the sync client): they
+ * become one note, and nobody is told of a conflict copy, for there is none.
+ */
+let world: World
+let arthur: TestDevice
+let basia: TestDevice
+
+const pdf = 'Papers/Paper.pdf'
+const note = `${pdf}.annotations.md`
+
+/** Notes merged as the plugin has them merged (`registerCompanionMerge`). */
+function options(more: JoinOptions = {}): JoinOptions {
+	const merges = new NoteMerges()
+	merges.register('PDFs', (path) => pdfOfNote(path) !== null, companionNoteMerge)
+	return { merges, ...more }
+}
+
+async function start(basias: JoinOptions = {}): Promise<void> {
+	world = new World(undefined, true)
+	arthur = await world.setup('Arthur', options())
+	await online(arthur)
+	basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', options(basias))
+	await online(basia)
+	arthur.fs.put(pdf, 'a pdf')
+	await world.settle()
+}
+afterEach(() => world.stop())
+
+const stroke = (id: string, more: Record<string, unknown> = {}) => JSON.stringify({ id, type: 'stroke', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, points: [[0, 0, 0.5]], ...more })
+const noteWith = (...lines: string[]) =>
+	['---', 'oxidian-pdf: "[[Paper.pdf]]"', '---', '```oxidian-pdf', '{"version":1,"pageMap":0,"remaps":[]}', ...lines, '```', '', '<!-- oxidian-pdf-text -->', '', '<!-- /oxidian-pdf-text -->', ''].join('\n')
+
+/** The annotations notes of both, which are to be the same, by path with the ids of their marks; and that nobody heard of a conflict. */
+function oneAndQuiet(): Record<string, string[]> {
+	const of = (d: TestDevice) => Object.fromEntries([...d.fs.files.keys()].filter((path) => path.includes('.annotations')).map((path) => [path, d.fs.text(path)]))
+	expect(of(basia)).toEqual(of(arthur))
+	expect([...arthur.events, ...basia.events].filter(({ type }) => type === 'conflict' || type === 'refused')).toEqual([])
+	return Object.fromEntries(Object.entries(of(arthur)).map(([path, text]) => [path, [...idsIn(text!)].sort()]))
+}
+
+test('one offline, with the other’s note there as she comes back', async () => {
+	await start()
+	await offline(basia)
+	basia.fs.put(note, noteWith(stroke('b1')))
+	arthur.fs.put(note, noteWith(stroke('a1')))
+	await world.settle()
+	await online(basia)
+	await world.settle(6)
+	expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1'] })
+})
+
+test('one who may only read the first keeps hers as a copy', async () => {
+	await start()
+	await arthur.engine.api.setRules([{ id: 'r', filter: 'file.inFolder("Papers")', who: 'everyone', level: 'read' }])
+	await offline(basia)
+	basia.fs.put(note, noteWith(stroke('b1')))
+	arthur.fs.put(note, noteWith(stroke('a1')))
+	await world.settle()
+	await online(basia)
+	await world.settle(6)
+	expect([...idsIn(arthur.fs.text(note)!)]).toEqual(['a1'])
+	expect(basia.fs.text(note)).toBe(arthur.fs.text(note))
+	expect(basia.events.filter(({ type }) => type === 'conflict')).toHaveLength(1)
+})
+
+test('two first notes at once', async () => {
+	await start()
+	arthur.fs.put(note, noteWith(stroke('a1')))
+	basia.fs.put(note, noteWith(stroke('b1'), stroke('b2')))
+	await world.settle(6)
+	expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1', 'b2'] })
+})
+
+test('what is drawn while the first save is on its way isn’t lost', async () => {
+	let hold: Promise<void> | null = null
+	await start({
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			const response = await fetch(input as string, init)
+			if (hold && String(input).endsWith('/commit')) await hold
+			return response
+		}) as typeof fetch
+	})
+	await offline(basia)
+	basia.fs.put(note, noteWith(stroke('b1')))
+	arthur.fs.put(note, noteWith(stroke('a1')))
+	await world.settle()
+	let answer!: () => void
+	hold = new Promise((resolve) => (answer = resolve))
+	const sending = online(basia)
+	await until(async () => (await arthur.engine.syncNow(), arthur.fs.text(note)!.includes('"b1"')))
+	basia.fs.put(note, noteWith(stroke('b1', { x: 50 }), stroke('b2')))
+	hold = null
+	answer()
+	await sending
+	await world.settle(6)
+	expect(oneAndQuiet()).toEqual({ [note]: ['a1', 'b1', 'b2'] })
+	expect(arthur.fs.text(note)).toContain(stroke('b1', { x: 50 }))
+	expect(arthur.fs.text(note)).not.toContain(stroke('b1'))
+})
+
+test('one the server won’t take there is kept as a copy, and the first one comes', async () => {
+	let refuse = false
+	await start({
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			if (!refuse || !String(input).endsWith('/commit') || !String(init?.body).includes(note)) return fetch(input as string, init)
+			return Response.json({ results: [{ ok: false, code: new SyncError('forbidden').code }] })
+		}) as typeof fetch
+	})
+	await offline(basia)
+	basia.fs.put(note, noteWith(stroke('b1')))
+	arthur.fs.put(note, noteWith(stroke('a1')))
+	await world.settle()
+	refuse = true
+	await online(basia)
+	await world.settle()
+	expect(basia.fs.text(note)).toBe(arthur.fs.text(note))
+	expect(basia.events.filter(({ type }) => type === 'conflict')).toHaveLength(1)
+})
