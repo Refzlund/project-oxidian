@@ -6,53 +6,20 @@
 	offers, so the row controls are graded as the person meets them: a menu per control, never a switch that changes
 	a setting on a click, and one tooltip per element.
 
-	→ GOTCHA: Bun resolves `svelte` to its server build (no `mount`). The plugin below compiles `.svelte` and
-	  `.svelte.ts` files for the browser and points their `svelte` imports at the client build.
+	→ GOTCHA: Bun resolves `svelte` to its server build (no `mount`), and another test file may have loaded the view's
+	  model uncompiled before. So both are compiled into a folder of their own (`compileSvelte`).
 */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { compile, compileModule } from 'svelte/compiler'
 import { SyncError, type SharingTree } from '@oxidian/protocol'
 import type { DeviceMode } from '@oxidian/sync-client'
 import type { SharingPorts } from './model.svelte'
 import { Sayings } from './sayings'
+import { obsidianStandIns as standIns } from '../../../testing/obsidian-stand-ins'
+import { compileSvelte, type CompiledSvelte } from '../../../testing/rune-modules'
 import { AGENT_MADE } from '../held'
 import { ABOUT_COPIES, ABOUT_PRIVATE, notMarkedText, whyNotMarked } from './wording'
-
-// ── Svelte for the browser ──
-
-const svelteDir = require.resolve('svelte/package.json').replace(/[\\/]package\.json$/, '').replace(/\\/g, '/')
-const exportsMap = (await Bun.file(`${svelteDir}/package.json`).json()).exports as Record<string, string | Record<string, string>>
-/** A `svelte/...` import, pointed at its browser file. */
-function clientPath(spec: string): string | null {
-	const key = spec === 'svelte' ? '.' : `./${spec.slice('svelte/'.length)}`
-	const entry = exportsMap[key]
-	const file = typeof entry === 'string' ? entry : entry && (entry.browser ?? entry.default)
-	return file ? `${svelteDir}/${file.replace(/^\.\//, '')}` : null
-}
-/** Every `svelte/...` import in compiled code (`import … from '…'` and side-effect `import '…'`), pointed at the browser build. */
-const pointAtClient = (code: string) =>
-	code.replace(/(from\s+|import\s+)(['"])(svelte(?:\/[\w/-]+)?)\2/g, (all, lead: string, q: string, spec: string) => {
-		const path = clientPath(spec)
-		return path ? `${lead}${q}${path}${q}` : all
-	})
-
-Bun.plugin({
-	name: 'svelte-for-the-browser',
-	setup(build) {
-		const ts = new Bun.Transpiler({ loader: 'ts' })
-		build.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
-			const js = ts.transformSync(await Bun.file(path).text())
-			const out = compileModule(js, { filename: path, generate: 'client' })
-			return { contents: pointAtClient(out.js.code), loader: 'js' }
-		})
-		build.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
-			const out = compile(await Bun.file(path).text(), { filename: path, generate: 'client', css: 'injected' })
-			return { contents: pointAtClient(out.js.code), loader: 'ts' }
-		})
-	}
-})
 
 // ── Obsidian's Menu, recorded ──
 
@@ -90,7 +57,10 @@ class RecordingMenu {
 		menus.push(this.items)
 	}
 }
-mock.module('obsidian', () => ({ Menu: RecordingMenu, setIcon: () => {} }))
+mock.module('obsidian', () => ({ ...standIns, Menu: RecordingMenu }))
+afterAll(() => {
+	mock.module('obsidian', () => standIns)
+})
 
 // ── The page ──
 
@@ -105,10 +75,14 @@ for (const name of [...names, 'window', 'document', 'navigator', 'customElements
 	saved[name] = g[name]
 	g[name] = page[name]
 }
+saved.requestAnimationFrame = g.requestAnimationFrame
 g.requestAnimationFrame = (fn: () => void) => setTimeout(fn, 0)
 
 afterAll(() => {
-	for (const [name, value] of Object.entries(saved)) g[name] = value
+	for (const [name, value] of Object.entries(saved)) {
+		if (value === undefined) delete g[name]
+		else g[name] = value
+	}
 })
 
 // ── A vault: the reader's shared and private notes, a Private folder, and someone else's note ──
@@ -153,19 +127,19 @@ const ports: SharingPorts = {
 let target: HTMLElement
 let model: import('./model.svelte').SharingModel
 let flush: () => void
+let compiled: CompiledSvelte
 
 beforeAll(async () => {
-	const { mount, flushSync } = await import(clientPath('svelte')!)
-	const { SharingModel } = await import('./model.svelte')
-	const View = (await import('./SharingView.svelte')).default
-	flush = flushSync
+	compiled = await compileSvelte(import.meta.dir, { components: ['SharingView'], runes: ['model'] })
+	const { SharingModel } = await compiled.load<typeof import('./model.svelte')>('model')
+	flush = compiled.flush
 	model = new SharingModel(ports)
 	await model.load()
 	target = window.document.createElement('div') as unknown as HTMLElement
 	window.document.body.appendChild(target as never)
-	mount(View, { target, props: { model } })
-	flushSync()
+	compiled.mount('SharingView', target, { model })
 })
+afterAll(() => compiled.remove())
 
 const row = (name: string) =>
 	[...target.querySelectorAll<HTMLElement>('.oxidian-sharing-row')].find((r) => r.querySelector('.oxidian-sharing-name')?.textContent === name)!
