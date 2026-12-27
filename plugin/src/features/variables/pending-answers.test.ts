@@ -103,7 +103,7 @@ function setup(notes: Record<string, Note>, onWrite?: (path: string) => void) {
 				change(notes[file.path].frontmatter)
 				writes.push(file.path)
 				if (writes.length >= 20) return
-				setTimeout(() => fireChanged(file.path), 0)
+				soon(() => fireChanged(file.path))
 				onWrite?.(file.path)
 			}
 		},
@@ -148,9 +148,22 @@ function setup(notes: Record<string, Note>, onWrite?: (path: string) => void) {
 	return { app, plugin, service, render, read: (path: string) => render(path).innerHTML, log, writes, reads, startSync, fireChanged }
 }
 
-/** Lets a settled job's answer, and the saving that follows a refresh (and the change its write causes), finish. */
+/** How many changes that a write causes haven't been told of yet, here or on another device. */
+let coming = 0
+/** Tells of a change after the write that caused it has returned. */
+function soon(tell: () => void): void {
+	coming++
+	setTimeout(() => {
+		coming--
+		tell()
+	}, 0)
+}
+
+/** Lets a settled job's answer, and the saving that follows a refresh, finish, and every change that its write causes (each a few turns). */
 const settled = async () => {
-	for (let i = 0; i < 5; i++) await Bun.sleep(0)
+	do {
+		for (let i = 0; i < 5; i++) await Bun.sleep(0)
+	} while (coming)
 }
 
 const working = '<span class="oxidian-answer oxidian-answer--pending" aria-label="Working on the answer…"> working…</span>'
@@ -352,14 +365,9 @@ describe('random numbers while waiting', () => {
  */
 function twoDevices(notes: Record<string, Note>) {
 	const devices: ReturnType<typeof setup>[] = []
-	const hear = (to: number) => (path: string) => void setTimeout(() => devices[to].fireChanged(path), 0)
+	const hear = (to: number) => (path: string) => soon(() => devices[to].fireChanged(path))
 	devices.push(setup(notes, hear(1)), setup(notes, hear(0)))
 	return { a: devices[0], b: devices[1] }
-}
-
-/** Lets a chain of writes and the changes they cause run out (each step is a few turns). */
-const settledLong = async () => {
-	for (let i = 0; i < 10; i++) await settled()
 }
 
 describe('two devices saving one note', () => {
@@ -371,7 +379,7 @@ describe('two devices saving one note', () => {
 		const savedOnA = a.startSync()
 		b.startSync()
 		await savedOnA('Here.md')
-		await settledLong()
+		await settled()
 		// A saved it; B, seeing the note for the first time, drew its own and saved that once.
 		expect(a.writes).toEqual(['Here.md'])
 		expect(b.writes).toEqual(['Here.md'])
@@ -383,14 +391,14 @@ describe('two devices saving one note', () => {
 		const savedOnA = a.startSync()
 		const savedOnB = b.startSync()
 		await savedOnA('Here.md')
-		await settledLong()
+		await settled()
 		const [writesOnA, writesOnB] = [a.writes.length, b.writes.length]
 
 		// B edits the note; the edit reaches A (B's save of its variables follows it there).
 		notes['Here.md'].text = '**$r = RAND()** and more'
 		await savedOnB('Here.md')
 		a.fireChanged('Here.md')
-		await settledLong()
+		await settled()
 		expect(b.writes.length - writesOnB).toBe(1)
 		expect(a.writes.length - writesOnA).toBe(1)
 	})
