@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Menu, setIcon } from 'obsidian'
 	import { onMount } from 'svelte'
-	import { AGENT_MADE } from '../held'
+	import { AGENT_MADE, UNSHOWN } from '../held'
 	import type { SharingModel } from './model.svelte'
 	import { isMarkedOpen, toggleOf, type FileNode, type FolderNode, type TreeNode } from './tree'
 	import { ABOUT_COPIES, ABOUT_PRIVATE, accessLines, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel } from './wording'
@@ -407,6 +407,8 @@
 	{/if}
 	{#if node.status === 'held' && node.entry.mine?.agentMade}
 		<p class="oxidian-sharing-note">{AGENT_MADE}</p>
+	{:else if node.status === 'held' && node.entry.mine?.unshown}
+		<p class="oxidian-sharing-note">{UNSHOWN}</p>
 	{:else if node.status === 'held'}
 		<p class="oxidian-sharing-note">A change you didn't make (someone else's edit, an AI's, or the server reading notes again after an update) would have opened this up, so it was kept as strict as before.</p>
 	{/if}

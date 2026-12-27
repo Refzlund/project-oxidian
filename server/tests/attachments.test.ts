@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import type { CommitOp, PathSetting, Principal } from '@oxidian/protocol';
 import type { Attachments } from '../src/core/attachments';
 import type { Reader } from '../src/core/access';
+import { FILE as LISTED } from '../src/core/last-shown';
 import { getFile, type FileRow } from '../src/core/rows';
 import type { Sql } from '../src/core/sql';
 import { VaultCore } from '../src/core/vault';
@@ -337,7 +338,7 @@ function compare(seed: number, steps: number, look: (core: VaultCore, sql: Sql) 
 			both((core) => core.tick());
 		}
 		askOfAll();
-		for (const table of [...TABLES, "meta WHERE key LIKE 'closed-given:%'"]) {
+		for (const table of [...TABLES, "meta WHERE key LIKE 'closed-given:%'", `meta WHERE key LIKE '${LISTED}%'`]) {
 			const [was, is] = sides.map(({ sql }) => sql.all(`SELECT * FROM ${table}`).map((row) => JSON.stringify(row)).sort());
 			rows += is.length;
 			expect([seed, i, table, is]).toEqual([seed, i, table, was]);
@@ -395,7 +396,8 @@ test('all tables that working an attachment out goes by are looked at when they 
 				// What was found counts only when nothing was written: the rest is worked out the next time too.
 				if (!wrote) for (const query of asked) for (const [, table] of query.matchAll(/\b(?:FROM|JOIN)\s+(\w+)/g)) {
 					read.add(table);
-					if (table === 'meta') expect(query).toContain(`'${COUNTS_IN_META}'`);
+					// (Whether a file is in its owner's list already changes nobody's access.)
+					if (table === 'meta' && !query.includes(`'${LISTED}'`)) expect(query).toContain(`'${COUNTS_IN_META}'`);
 				}
 				[asked, wrote] = [outer, had || wrote];
 				return done;

@@ -2,8 +2,8 @@
 	──────────────────────────────
 	   Telling of what waits
 	──────────────────────────────
-	Files that another program moved, or that moved while Oxidian was closed, may wait for this person to share them, and folders are Private
-	under a new name. So may what their AI accesses make. The server says that there is something (`waits-to-be-shared`), a few files at a time.
+	Files that another program moved, or that moved while Oxidian was closed, may wait for this person to share them, as may some that no note
+	shows, and folders are Private under a new name. So may what their AI accesses make. The server says that there is something (`waits-to-be-shared`), a few files at a time.
 
 	→ KEY: what is said is read off the list it points to ("Held back from others"), once things are quiet. So a file that has gone by its
 	  folder's mark meanwhile isn't named, and nobody is sent to a list that has nothing in it.
@@ -71,14 +71,14 @@ export class TellHeld {
 
 	private async tell(): Promise<void> {
 		const { files, folders } = await this.ports.held()
-		const moved = files.filter((file) => file.reason === 'was-closed')
+		const waits = files.filter((file) => file.reason === 'was-closed' || file.unshown)
 		const told = new Set(this.ports.told())
 		const isNew = (key: string) => !told.has(key)
-		const news = moved.filter((file) => isNew(`file ${file.fileId}`))
+		const news = waits.filter((file) => isNew(`file ${file.fileId}`))
 		const like = [...new Set(news.flatMap((file) => (file.like && this.ports.pathOf(file.like)) || []))]
 		const text = waitsText({ files: news.map((file) => file.path), like, folders: folders.filter((folder) => isNew(`folder ${folder.folder}`)), replaced: [...this.replaced] })
 		this.replaced.clear()
-		this.ports.setTold([...moved.map((file) => `file ${file.fileId}`), ...folders.map((folder) => `folder ${folder.folder}`)])
+		this.ports.setTold([...waits.map((file) => `file ${file.fileId}`), ...folders.map((folder) => `folder ${folder.folder}`)])
 		if (text) this.ports.notice(text)
 		this.tellMade(files)
 	}

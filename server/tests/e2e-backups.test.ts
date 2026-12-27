@@ -393,7 +393,9 @@ describe('by its name, whatever is in it and whatever its device says', () => {
 			// More is marked in them while they're new.
 			for (let i = 0; i < 12; i++) write(`P/in${i}.pdf.annotations.md`, marked(`in${i}.pdf`, `marked ${i}, and more`));
 			await back(4);
-			expect(await waits()).toEqual(files);
+			// (The one alone waits for its owner, who is told of it.)
+			expect(await waits()).toEqual(isTold ? ['P/alone.pdf', ...files] : files);
+			expect(has().includes('P/alone.pdf')).toBe(!isTold);
 			expect(has().filter((path) => /^P\/(n|in)\d/.test(path) && !path.endsWith('.bak'))).toHaveLength(48);
 			expect(has()).toContain('P/alone.pdf.annotations.md');
 			for (let i = 0; i < 12; i++) expect(text(`P/in${i}.pdf.annotations.md`, basia)).toContain('and more');

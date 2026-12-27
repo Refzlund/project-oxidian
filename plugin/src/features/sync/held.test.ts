@@ -8,6 +8,9 @@ const file = (over: object) => ({ fileId: 'f', path: 'Pics/a.png', reason: 'wait
 test('why a file is held, and the warning before sharing an attachment nothing embeds', () => {
 	expect(describeHeld(file({}))).toContain("waiting for the edits made on Arthur's phone")
 	expect(describeHeld(file({ reason: 'held', device: null }))).toContain('A change by someone else, or by an AI of yours')
+	const unshown = file({ reason: 'held', device: null, embedded: false, unshown: true })
+	expect(describeHeld(unshown)).toStartWith('Oxidian finds no note of yours that shows this file')
+	expect(shareWarning(unshown)).toBe("It isn't a note, so others get it at once, as far as your rules let them.")
 	expect(shareWarning(file({ path: 'a.md' }))).toBeNull()
 	expect(shareWarning(file({ embedded: false }))).toBe(
 		'The note that embeds this never arrived. It will follow your rules, and with none everyone gets it, at once.'

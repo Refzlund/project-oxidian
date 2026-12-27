@@ -695,6 +695,7 @@ export class Files {
 				baseFacts === null ? null : op.hash
 			);
 			if (facts) this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
+			if (facts) this.sharing.lastShown.lettingGo(getFile(this.sql, fileId)!, facts.facts, editorOf(reader));
 			this.recordVersion(fileId, version, op, editorOf(reader));
 			this.holdNew(fileId, scope, 'blob', reader.person, { looked: !!op.mayBe || !!reader.agent, copyOf: op.copyOf });
 			this.sharing.embedAccess.named(fileId, null, editorOf(reader));
@@ -732,6 +733,7 @@ export class Files {
 			);
 			this.recordVersion(fileId, version, op, editorOf(reader));
 			if (facts) {
+				this.sharing.lastShown.lettingGo(row, facts.facts, editorOf(reader));
 				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 				this.sharing.changed(fileId, editorOf(reader));
 				this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
@@ -778,6 +780,7 @@ export class Files {
 		);
 		const facts = notes.create(fileId, op.segments?.length ? op.segments.map(fromBase64) : [fromBase64(op.update)], op.path);
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
+		this.sharing.lastShown.lettingGo(getFile(this.sql, fileId)!, facts.facts, editorOf(reader));
 		this.log(fileId, 'note', op.path);
 		this.tellWitnesses(fileId, key, this.clashWitnesses(getFile(this.sql, fileId)!, key));
 		// Made empty, as its device says, or empty as it arrived: typed after, so held while it's typed.
@@ -794,6 +797,7 @@ export class Files {
 		this.beforeWrite(reader, this.device, row.path, 'delete', row.file_id);
 		const witnesses = this.clashWitnesses(row, row.path_key);
 		if (this.mayBeClosed(reader, row.path)) this.sharing.leftClosed.leaves(row, { person: reader.person, device: this.device });
+		this.sharing.lastShown.lettingGo(row, null, editorOf(reader));
 		this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
 		// Its last content is kept for a while too, like any replaced version.
 		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
@@ -851,6 +855,7 @@ export class Files {
 		if (heldFrom) this.sharing.leftClosed.moved(row, heldFrom, this.device);
 		if (this.mayBeClosed(reader, op.to)) this.sharing.leftClosed.named(row.file_id, { person: reader.person, device: this.device });
 		this.sharing.embedAccess.arrived(getFile(this.sql, row.file_id)!);
+		this.sharing.lastShown.arrived(row.file_id);
 		// The last file to leave a renamed Private folder ends that folder's old mark.
 		this.sharing.dropMoved(row.owner);
 		this.afterWrite(reader, getFile(this.sql, row.file_id)!, 'move', false, { from: row.path });

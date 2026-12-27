@@ -520,6 +520,8 @@ export interface HeldFile {
 	device: string | null;
 	/** False for an attachment no note of its owner embeds: sharing it then follows the rules alone. */
 	embedded: boolean;
+	/** `held`: it began to wait as no note of its owner's embedded it. By now one may (`embedded`). Never from an older server. */
+	unshown?: boolean;
 	/** `was-closed`: the file of theirs that it may be a copy of (none from an older server, or where that one is gone). */
 	like?: FileId;
 }

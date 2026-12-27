@@ -10,6 +10,7 @@ import { EmbedAccess, type EmbedAccessHost, type NowAndSoon } from './embed-acce
 import type { Files } from './files';
 import { KeptClosed } from './kept-closed';
 import { LanePlaces, PLACES_MAX } from './lane-places';
+import { LastShown } from './last-shown';
 import { NEXT, type LeftClosed } from './left-closed';
 import type { People } from './people';
 import { inFolder } from './folder-state';
@@ -87,6 +88,8 @@ export class Sharing implements EmbedAccessHost {
 	readonly lanes: LanePlaces;
 	/** How far a file that notes embed is open to others at most. */
 	readonly embedAccess: EmbedAccess;
+	/** What showed attachments before they came. */
+	readonly lastShown: LastShown;
 	/** While the files of somebody who is removed go over to an admin: whose they were, and which. */
 	private goingOver: { from: string; files: ReadonlySet<string> } | null = null;
 
@@ -101,6 +104,7 @@ export class Sharing implements EmbedAccessHost {
 		this.keptClosed = new KeptClosed(sql);
 		this.lanes = new LanePlaces(sql, () => attachments.forgetKnown());
 		this.embedAccess = new EmbedAccess(sql, this, configDir, now);
+		this.lastShown = new LastShown(sql, this, configDir, now);
 	}
 
 	/** Rules and marks may have been put back as they were (a transaction undone): read again when asked for. */
@@ -653,6 +657,7 @@ export class Sharing implements EmbedAccessHost {
 		const agentId = agentOf(editor);
 		if (created) {
 			this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
+			if (this.lastShown.made(row)) row.embedded_ever = 1;
 			this.agentPrivacy.made(row, editor);
 			// (Before anybody has a row for it below: each starts held.)
 			if (agentId !== null) this.agentMade.keep(row, agentId);
@@ -718,12 +723,13 @@ export class Sharing implements EmbedAccessHost {
 				} else if (prev.pending && (!awaited || prev.loosen_at !== null)) {
 					// Nor a wait, but for that note's, which goes by the note and not by a time.
 					this.change(fileId, person, prev.level, awaited, null, 0);
+					if (!awaited && prev.level === 'hidden' && row.embedded_ever) this.lastShown.stays(row);
 				} else if (byOther && byNote && names && !((prev.pending || itsMaker) && this.waitsForOwn(person, row, agentId, via))) {
 					// Someone else put a picture they are kept from in a new note: open by that once the note is, by nobody's change
 					// then (`tick`). Held now, as putting it in an open one is. So is one that waits for its owner's note, which may
 					// close it still.
 					this.change(fileId, person, 'hidden', null, null, 1);
-				}
+				} else if (target === 'hidden' && row.embedded_ever && this.newFileHeld(row)) this.lastShown.stays(row, true);
 			} else if (prev.held) {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
 			} else if (keptClosed && this.leftClosed.waits(fileId, person) !== false) {
@@ -835,6 +841,7 @@ export class Sharing implements EmbedAccessHost {
 				}
 				this.lanes.shared(row);
 				this.leftClosed.shared(fileId);
+				this.lastShown.shared(fileId);
 				this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
 				this.changed(fileId, owner);
 				this.openUnshown(row);
@@ -925,6 +932,7 @@ export class Sharing implements EmbedAccessHost {
 		for (const row of this.sql.all<Pick<FileRow, 'file_id' | 'hold_ms'>>('SELECT file_id, hold_ms FROM files WHERE wait_device = ? AND wait_mark <= ?', device, mark)) {
 			this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL, created = ? WHERE file_id = ?', now, row.file_id);
 			this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NULL', now + this.holdOf(row), row.file_id);
+			this.lastShown.arrived(row.file_id);
 		}
 	}
 
@@ -973,11 +981,13 @@ export class Sharing implements EmbedAccessHost {
 	 * - `agent-made`: an access that was given files others can't see made it (agent-made.ts), and which;
 	 * - `was-closed`: somebody couldn't see it where it was before, and no device saw it move (left-closed.ts).
 	 * `embedded`: an attachment no note of the owner's embeds (sharing it then follows the rules alone).
+	 * `unshown`: a `held` one began to wait as no note of the owner's embedded it (last-shown.ts). By now one may (`embedded`).
 	 * `like`: the file of the owner's that a `was-closed` one may be a copy of. For the owner alone.
 	 */
-	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held' | 'agent-made' | 'was-closed'; agent?: { agentId: string; name: string }; device: string | null; embedded: boolean; like?: string }[] {
+	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held' | 'agent-made' | 'was-closed'; agent?: { agentId: string; name: string }; device: string | null; embedded: boolean; like?: string; unshown?: true }[] {
 		const makers = this.waitingMade(owner);
 		const wasClosed = this.leftClosed.waiting(owner);
+		const lastShown = this.lastShown.waiting(owner);
 		const rows = this.sql.all<FileRow & { device_name: string | null; held_itself: number }>(
 			`SELECT f.*, COALESCE(d.name, m.name) AS device_name,
 			   (f.wait_device IS NOT NULL OR EXISTS (SELECT 1 FROM access a WHERE a.file_id = f.file_id AND a.held = 1)
@@ -985,23 +995,26 @@ export class Sharing implements EmbedAccessHost {
 			 FROM files f LEFT JOIN devices d ON d.device_id = f.wait_device
 			 LEFT JOIN agent_machines m ON m.device_id = f.wait_device
 			 WHERE f.owner = ? AND f.deleted = 0 AND f.scope = 'vault'
-			   AND (held_itself OR EXISTS (SELECT 1 FROM embed_access e WHERE e.file_id = f.file_id AND e.held = 1)
+			   AND (held_itself OR f.file_id IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM embed_access e WHERE e.file_id = f.file_id AND e.held = 1)
 			     OR EXISTS (SELECT 1 FROM kept_closed k WHERE k.file_id = f.file_id AND k.by_notes = 1))
 			 ORDER BY f.path`,
-			owner
+			owner,
+			JSON.stringify([...lastShown])
 		);
 		// Held from somebody, or from whoever is invited next, only by the notes that embed it (embed-access.ts).
 		const offered = (row: FileRow) =>
 			this.people.others(owner).some((person) => this.embedAccess.offers(row, person)) ||
 			(!!this.keptClosed.of(row.file_id)?.byNotes && this.embedAccess.naming(row).sure.some((note) => this.newcomerLevel(getFile(this.sql, note.file_id)!) !== 'hidden'));
-		return rows.filter((r) => (r.held_itself || offered(r)) && (r.wait_device || !this.settingsCovering(r).length)).map((r) => ({
+		const reason = (r: FileRow) => (r.wait_device ? 'waiting' : makers.has(r.file_id) ? 'agent-made' : wasClosed.has(r.file_id) ? 'was-closed' : 'held');
+		return rows.filter((r) => (r.held_itself || offered(r) || lastShown.has(r.file_id)) && (r.wait_device || !this.settingsCovering(r).length)).map((r) => ({
 			fileId: r.file_id,
 			path: r.path,
-			reason: r.wait_device ? 'waiting' : makers.has(r.file_id) ? 'agent-made' : wasClosed.has(r.file_id) ? 'was-closed' : 'held',
+			reason: reason(r),
 			agent: r.wait_device ? undefined : (makers.get(r.file_id) ?? undefined),
 			device: r.wait_device ? (r.device_name ?? 'a removed device') : null,
 			embedded: this.isNote(r) || this.embedders(r).length > 0,
-			like: (!r.wait_device && !makers.has(r.file_id) && wasClosed.get(r.file_id)) || undefined
+			like: (!r.wait_device && !makers.has(r.file_id) && wasClosed.get(r.file_id)) || undefined,
+			unshown: (reason(r) === 'held' && lastShown.has(r.file_id)) || undefined
 		}));
 	}
 
@@ -1231,6 +1244,11 @@ export class Sharing implements EmbedAccessHost {
 		}));
 	}
 
+	/** Whether somebody else can't see a file, or whoever is invited next won't. */
+	closedToSomebody(row: FileRow): boolean {
+		return this.newcomerLevel(row) === 'hidden' || this.others(row.owner).some((person) => this.hasOf(person, row).now === 'hidden');
+	}
+
 	/** What someone invited now would have of one file in `access`. */
 	newcomerLevel(row: FileRow): Level {
 		return this.heldBack(row.file_id) ? 'hidden' : this.newcomerSays(row);
@@ -1258,7 +1276,7 @@ export class Sharing implements EmbedAccessHost {
 	}
 
 	/** The owner's live notes that embed this attachment, by its path or its name. */
-	private embedders(row: FileRow): NoteRef[] {
+	embedders(row: FileRow): NoteRef[] {
 		const [is] = this.attachments.ofFile(row.file_id, 'attachment of', () => this.sql.all<{ owner: string }>("SELECT owner FROM files WHERE file_id = ? AND deleted = 0 AND kind = 'blob'", row.file_id));
 		const notes = is?.owner === row.owner ? embedsOfPath(row.path).flatMap((embed) => this.notesWith(embed, row.owner)) : [];
 		return this.naming(notes, row);
@@ -1379,7 +1397,7 @@ export const isShut = ({ level, pending }: Pick<AccessRow, 'level' | 'pending'>)
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 /** The embeds that count for an attachment at a path, as `embeds` keeps them: its whole path, and its name alone. */
-const embedsOfPath = (path: string): string[] => [...new Set([path.toLowerCase(), baseName(path).toLowerCase()])];
+export const embedsOfPath = (path: string): string[] => [...new Set([path.toLowerCase(), baseName(path).toLowerCase()])];
 
 /** The loosest of what somebody has of some notes: as open as can be is enough. */
 function loosestOf(notes: readonly NoteRef[], levelOf: (note: NoteRef) => Level): Level {

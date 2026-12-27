@@ -98,6 +98,7 @@ import { NoteSegments } from './segments';
 import { FactsReread, type NoteReread } from './facts-reread';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
+import { namesInEdit, namesInFacts, PUT_ASIDE } from './last-shown';
 import { isPhoneNotice, People, type Joined } from './people';
 import { checkPhoneInvite, lateStepUpKey, presyncReader, storedFolders } from './phone-links';
 import { joinFiles, nestedFolders, topFolders } from './join-folders';
@@ -551,6 +552,7 @@ export class VaultCore {
 			this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('gc_at', ?)", String(this.now() + GC_EVERY_MS));
 			this.cleanUp.begin();
 			this.sharing.leftClosed.collect(VERSION_KEEP_MS, () => this.cleanUp.room());
+			this.sharing.lastShown.collect();
 			this.history.collect(VERSION_KEEP_MS, () => this.cleanUp.room());
 			// A replaced segment's copy is kept as long as a replaced version: a device offline for longer keeps its
 			// unsent edits to it as a conflict copy instead of merged.
@@ -720,6 +722,7 @@ export class VaultCore {
 			this.sharing.addPerson(j.personId);
 			// Somebody more to be kept from files, though no file changed.
 			this.agentPrivacy.lookAgain();
+			this.sharing.lastShown.look(this.people.others(j.personId));
 			return j;
 		});
 		// Joined with a recovery link: the person's devices that are connected now are told at once.
@@ -744,6 +747,7 @@ export class VaultCore {
 		this.sharing.setRules(reader.person, rules);
 		// What a new file of theirs would get changed too, which decides on files no rule names (`AgentPrivacy.narrower`).
 		this.agentPrivacy.lookAgain(reader.person);
+		this.sharing.lastShown.look([reader.person]);
 		this.enforceOpen();
 		this.announceHead();
 	}
@@ -766,6 +770,7 @@ export class VaultCore {
 		const change = () => this.sharing.setPathSetting(reader.person, kind, target, level);
 		if (kind === 'file') this.agentPrivacy.telling([target, ...this.agentPrivacy.picturesOf({ file_id: target, owner: reader.person }, reader.person)], reader.person, change);
 		else this.agentPrivacy.markFolder(reader.person, target, change);
+		this.sharing.lastShown.look([reader.person]);
 		this.enforceOpen();
 		this.announceHead();
 	}
@@ -898,6 +903,7 @@ export class VaultCore {
 			access.set(a.file_id, list);
 		}
 		const made = this.sharing.waitingMade(reader.person);
+		const unshown = new Set(this.sharing.heldFiles(reader.person).flatMap((file) => (file.unshown && !file.embedded ? [file.fileId] : [])));
 		const entries: SharingEntry[] = [];
 		for (const row of rows) {
 			const level = this.sharing.level(reader, row);
@@ -910,7 +916,8 @@ export class VaultCore {
 					settings: this.sharing.settingsCovering(row),
 					rules: this.sharing.rulesMatching(row),
 					waiting: !!row.wait_device,
-					agentMade: made.has(row.file_id) || undefined
+					agentMade: made.has(row.file_id) || undefined,
+					unshown: unshown.has(row.file_id) || undefined
 				};
 			}
 			entries.push(entry);
@@ -1127,7 +1134,7 @@ export class VaultCore {
 	 */
 	tellRescoped(): void {
 		// (Never whoever else is here, nor the access: only its person can do something about it.)
-		for (const person of this.sharing.agentMade.takeNews()) this.nudge('held', person);
+		for (const person of new Set([...this.sharing.agentMade.takeNews(), ...this.sharing.lastShown.takeNews()])) this.nudge('held', person);
 		const told = this.agentPrivacy.tellTurned();
 		if (this.files.writeRescopes()) this.enforceOpen();
 		else if (!told) return;
@@ -1953,6 +1960,7 @@ export class VaultCore {
 			const embedded = this.agentPrivacy.picturesIn(reader.person, rows.map((row) => row.file_id));
 			this.agentPrivacy.telling(embedded, personId, () => this.takeOver(reader, personId, rows));
 			this.agentPrivacy.lookAgain();
+			this.sharing.lastShown.look([reader.person, ...this.people.others(reader.person)]);
 		});
 		this.enforceOpen();
 		this.kick((c) => c.principal.person === personId);
@@ -2025,6 +2033,10 @@ export class VaultCore {
 			hold,
 			p.device
 		);
+		for (const [i, r] of results.entries()) {
+			const read = facts[i];
+			if (!r.ok && PUT_ASIDE.has(r.code) && read && 'facts' in read) this.noteUntaken(reader.person, () => namesInFacts(read.facts));
+		}
 		if (hold && !reader.agent) this.sql.tx(() => this.sharing.leftClosed.settle({ person: reader.person, device: p.device }));
 		// Only who can do something about it is told: the caller by the answer, somebody else whose files they are by themselves.
 		for (const person of this.sharing.leftClosed.takeNews()) {
@@ -2204,6 +2216,7 @@ export class VaultCore {
 		if (facts.facts === row.facts) return;
 		const embedsBefore = embedsOf(row.facts ?? '{}');
 		const embeds = embedsOf(facts.facts);
+		this.sharing.lastShown.lettingGo(row, facts.facts, editor);
 		// Private or not now, for agents too: the note, and the pictures it embedded and embeds.
 		this.agentPrivacy.telling(this.agentPrivacy.touchedBy(row, facts.facts, editor), editor, () => {
 			this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
@@ -2338,7 +2351,8 @@ export class VaultCore {
 			// Connected while an agent works: told when it stops, as the devices that saw it start are.
 			if (!reader.agent) this.watchWork(reader.person);
 			// Something came into their list while none of their devices was there to hear of it. (Each tells of the same once.)
-			if (!reader.agent && (this.sharing.leftClosed.hasList(reader.person) || this.sharing.agentMade.hasWaiting(reader.person))) conn.send(JSON.stringify({ t: 'changed', what: 'held' } satisfies ServerMessage));
+			if (!reader.agent && (this.sharing.leftClosed.hasList(reader.person) || this.sharing.agentMade.hasWaiting(reader.person) || this.sharing.lastShown.hasWaiting(reader.person)))
+				conn.send(JSON.stringify({ t: 'changed', what: 'held' } satisfies ServerMessage));
 			return;
 		}
 		if (msg.t === 'close') {
@@ -2416,7 +2430,7 @@ export class VaultCore {
 				if (!parts || frame.file !== fileId || parts.some(([k]) => fileOfKey(k) !== fileId)) throw new SyncError('bad-request');
 			}
 			try {
-				this.applyNoteUpdates(reader, fileId, parts, conn, `${conn.principal.device}:live`);
+				this.deviceEdit(reader, fileId, parts, conn, `${conn.principal.device}:live`);
 			} catch (e) {
 				// An update for a segment the layout replaced: the device gets the current layout and catches up.
 				if (e instanceof SyncError && e.code === 'old-epoch') {
@@ -2450,7 +2464,37 @@ export class VaultCore {
 	 * outside call in between. Text typed after `Private: true` never reaches anyone who just lost access.
 	 */
 	private applyNoteUpdate(reader: Reader, key: string, update: Uint8Array, from: Conn | null, source: string): void {
-		this.applyNoteUpdates(reader, fileOfKey(key), [[key, update]], from, source);
+		this.deviceEdit(reader, fileOfKey(key), [[key, update]], from, source);
+	}
+
+	/** `applyNoteUpdates` of what a device wrote. One that is refused for good it puts aside, and what that embeds is noted (last-shown.ts). */
+	private deviceEdit(reader: Reader, fileId: string, parts: [string, Uint8Array][], from: Conn | null, source: string): void {
+		try {
+			this.applyNoteUpdates(reader, fileId, parts, from, source);
+		} catch (e) {
+			const code = e instanceof SyncError ? e.code : null;
+			// (So does one on top of it, piece by piece: `tooLarge`.)
+			const follows = code === 'conflict' && !!from && !!this.tooLarge.get(from)?.has(fileId);
+			if (code !== null && (follows || PUT_ASIDE.has(code))) this.noteUntaken(reader.person, () => namesInEdit(this.segments, fileId, parts, !follows && code !== 'not-found'));
+			throw e;
+		}
+	}
+
+	/** Notes what a text embeds that wasn't taken. One that can't be read stands for any name. */
+	private noteUntaken(person: string, read: () => ReturnType<typeof namesInEdit>): void {
+		const failed = (e: unknown) => console.error('[oxidian-server] noting what a text embeds that was not taken failed', e);
+		try {
+			let names: ReturnType<typeof read> = 'any';
+			try {
+				names = read();
+			} catch (e) {
+				failed(e);
+			}
+			this.sharing.lastShown.refused(person, names);
+		} catch (e) {
+			// REPORT: the device has to hear why the text wasn't taken, and puts it aside by that.
+			failed(e);
+		}
 	}
 
 	/**

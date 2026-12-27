@@ -200,6 +200,8 @@ export interface SharingEntry {
 		waiting: boolean;
 		/** Made by an AI access that has the reader's Private files, and kept from everybody until they share it (`HeldFile` `agent-made`). */
 		agentMade?: true;
+		/** It waits for the reader to share it, as no note of theirs embeds it (`HeldFile.unshown`; never from an older server). */
+		unshown?: true;
 	};
 }
 

@@ -5,6 +5,9 @@ import { count, cut, listed } from './agents/wording'
 /** Why a file is kept from others that was made through an AI access that has Private files. */
 export const AGENT_MADE = "Others don't see this file yet. An AI that has your Private files made it. Share it when you've looked at it. If it's a note, pictures in it that the AI made and that wait too are shared with it."
 
+/** Why a file waits that no note of theirs shows. */
+export const UNSHOWN = "Oxidian finds no note of yours that shows this file, so it can't tell who may see it. Others get it when a note of yours that they can see shows it, or when you share it. If a note does show it, look at that note's properties, and whether it is held back too."
+
 /** Why files wait that were moved, or got another name, where Oxidian didn't see it, or that may have been. */
 const wasClosed = (n: number): string =>
 	n === 1
@@ -24,6 +27,7 @@ export function describeHeld(f: HeldFile): string {
 	}
 	if (f.reason === 'agent-made') return AGENT_MADE
 	if (f.reason === 'was-closed') return wasClosed(1)
+	if (f.unshown && !f.embedded) return UNSHOWN
 	return "A change by someone else, or by an AI of yours, would share it more widely, so it stays as it was until you share it as it is now."
 }
 
@@ -78,8 +82,8 @@ export const atOnceQuestion = (file: Waiting): string | null => (isNote(file) ? 
 
 /** What "Share now" asks before going ahead, or null when there's nothing to say first. */
 export function shareWarning(f: HeldFile): string | null {
-	if (!f.embedded && f.reason !== 'agent-made' && f.reason !== 'was-closed') return 'The note that embeds this never arrived. It will follow your rules, and with none everyone gets it, at once.'
-	return atOnceQuestion(f)
+	if (!f.embedded && !f.unshown && f.reason !== 'agent-made' && f.reason !== 'was-closed') return 'The note that embeds this never arrived. It will follow your rules, and with none everyone gets it, at once.'
+	return f.unshown ? "It isn't a note, so others get it at once, as far as your rules let them." : atOnceQuestion(f)
 }
 /** What "Share all" asks first. */
 export const shareAllQuestion = (files: readonly Waiting[]): string => `Share the ${files.length} files listed here, as they are now? ${whenText(files)}`

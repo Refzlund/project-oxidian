@@ -153,3 +153,12 @@ test('a file that made place for another is named, with where it is', async () =
 	await d.quiet()
 	expect(d.said).toEqual(['Sync: others don’t see Open/a.md until you share it. The file that was there before, Open/a.md, is under Recently deleted. See Settings → Oxidian → Sync → Held back from others.'])
 })
+
+test('files that wait as no note shows them are told of once each; whatever else is held is not', async () => {
+	const d = device()
+	const unshown = (path: string): HeldFile => ({ ...file(path, 'held'), embedded: false, unshown: true })
+	await d.tell(unshown('a.png'), file('b.md', 'held'), file('c.png', 'waiting'))
+	await d.tell(unshown('a.png'), unshown('d.png'))
+	await d.tell(unshown('a.png'), unshown('d.png'))
+	expect(d.said).toEqual(['a.png', 'd.png'].map((path) => `Sync: others don’t see ${path} until you share it. ${SEE}`))
+})

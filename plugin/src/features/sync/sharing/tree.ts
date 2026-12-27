@@ -189,7 +189,7 @@ function ownStatus(entry: SharingEntry, skew: number): { status: Status; opensAt
 	// What an AI made and its person then marked Private is Private, whatever else it waits for.
 	if (mine.agentMade && covered && mine.access.every((a) => a.level === 'hidden' && !a.pending)) return { status: 'private', opensAt: null }
 	// (Also while nobody else is here yet: it's held from whoever is invited later.)
-	if (mine.agentMade || mine.access.some((a) => a.held)) return { status: 'held', opensAt: null }
+	if (mine.agentMade || mine.unshown || mine.access.some((a) => a.held)) return { status: 'held', opensAt: null }
 	const pending = mine.access.filter((a) => a.pending && a.loosenAt !== null)
 	if (pending.length) return { status: 'becoming', opensAt: Math.min(...pending.map((a) => a.loosenAt!)) + skew }
 	// Nobody else is in the vault yet: it says what whoever is invited will find, so a mark or the property counts already.

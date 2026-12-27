@@ -79,6 +79,27 @@ export class NoteSegments {
 		return texts.join('');
 	}
 
+	/** The whole note's text as it would be with these updates in it, none of which is kept. One that can't be read is left out. */
+	textWith(fileId: string, parts: readonly (readonly [string, Uint8Array])[]): string {
+		return this.layout(fileId)
+			.keys.map((key) => {
+				const own = parts.filter(([of]) => of === key);
+				if (!own.length) return this.notes.text(key);
+				const doc = docFrom(this.notes.state(key, Y.encodeStateVector(new Y.Doc())).update);
+				for (const [, update] of own) {
+					try {
+						Y.applyUpdate(doc, update);
+					} catch {
+						// RECOVER: what can't be read says nothing.
+					}
+				}
+				const text = textOf(doc).toString();
+				doc.destroy();
+				return text;
+			})
+			.join('');
+	}
+
 	/** Whether the segment holds everything `update` says (`NoteHost.has`). Refused, as an edit is, once it isn't in the layout. */
 	has(key: string, update: Uint8Array): boolean {
 		if (!this.layout(fileOfKey(key)).keys.includes(key)) throw new SyncError('old-epoch');

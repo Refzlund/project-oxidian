@@ -66,10 +66,10 @@ describe('statuses', () => {
 	})
 
 	test('a file nobody else is in the vault for is shared', () => {
-		const alone = buildTree({ now: 0, settings: [], entries: [own('A.md', { access: [] }), own('Made.md', { access: [], agentMade: true })] }, ME)
+		const alone = buildTree({ now: 0, settings: [], entries: [own('A.md', { access: [] }), own('Made.md', { access: [], agentMade: true }), own('Pic.png', { access: [], unshown: true })] }, ME)
 		expect((findNode(alone, 'A.md') as FileNode).status).toBe('shared')
-		// But for one an AI made that waits for its owner: it's held from whoever is invited later.
-		expect((findNode(alone, 'Made.md') as FileNode).status).toBe('held')
+		// But for one an AI made, or that no note shows, that waits for its owner: it's held from whoever is invited later.
+		expect(['Made.md', 'Pic.png'].map((path) => (findNode(alone, path) as FileNode).status)).toEqual(['held', 'held'])
 	})
 
 	test('with nobody else in the vault yet, what is made Private says Private, and its folder and the filter too', () => {
