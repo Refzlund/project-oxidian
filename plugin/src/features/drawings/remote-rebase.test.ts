@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { History, moveBy } from './edit'
 import type { BoxElement, DrawingElement, StrokeElement } from './model'
 import { mergeDrawings } from './merge'
-import { rebased, remoteChange, sameJson, takeRemote, type RebaseOptions, type RemoteChange } from './remote-rebase'
+import { letGo, rebased, remoteChange, sameJson, takeRemote, type RebaseOptions, type RemoteChange } from './remote-rebase'
 
 /*
 	A change from elsewhere arriving while this person is in the middle of something (`remote-rebase.ts`), played
@@ -102,6 +102,30 @@ describe('other gestures and texts in hand', () => {
 		const shown = moveBy(saved, new Set(['a']), 5, 5)
 		const held = { elements: shown, gestureBefore: saved, editBefore: null }
 		expect(takeRemote(held, new History(), saved, saved.map((el) => ({ ...el })), nothingHeld)).toBe(held)
+	})
+})
+
+describe('letGo', () => {
+	const a = rect('a')
+	const b = rect('b')
+	const now = [{ ...a, x: 90 }]
+
+	test('what was left as it was is as the others have it by now, or gone', () => {
+		const before = [a, b]
+		const end = letGo({ elements: before, before }, new Set([a.id, b.id]), now)
+		expect(end.elements).toEqual(now)
+		expect(end.before).toBe(end.elements)
+	})
+
+	test('what was changed stays, and so does its undo step', () => {
+		const before = [a, b]
+		const elements = [a, { ...b, y: 77 }] as DrawingElement[]
+		expect(letGo({ elements, before }, new Set([a.id, b.id]), now)).toEqual({ elements: [now[0], elements[1]], before: [now[0], b] } as never)
+	})
+
+	test('nothing of it left as it was: the very same lists', () => {
+		const held = { elements: [{ ...a, x: 5 }, b] as DrawingElement[], before: [a, b] }
+		expect(letGo(held, new Set([a.id]), now)).toBe(held)
 	})
 })
 

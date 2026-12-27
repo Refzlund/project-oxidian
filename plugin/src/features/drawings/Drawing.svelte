@@ -69,7 +69,7 @@
 	} from './edit'
 	import { copyText, drawingClipboardType, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 	import { DrawingHistory, followTargets, movedPin, pinFor, pinsHandedOver, pinsOn, pinSpotAt, placePins, type PinSpot } from './comment-pins'
-	import { takeRemote } from './remote-rebase'
+	import { letGo, takeRemote } from './remote-rebase'
 	import { worldSpace } from './presence'
 	import { DrawingPresence } from './drawing-presence'
 	import { elementsDraft, heldDraft, moveDraft, withPreviews, type HeldDraft, type Preview } from './live-drafts'
@@ -643,7 +643,9 @@
 		// (Nothing in hand: what arrived is shown as it is, its own order and all.)
 		const idle = !gesture && !editing && elements === lastSaved.elements
 		const before = gesture && 'before' in gesture ? gesture.before : null
-		const held = takeRemote({ elements, gestureBefore: before, editBefore: textStep.before }, history, lastSaved.elements, next.elements, { pinned: heldByGesture(), editing })
+		const pinned = heldByGesture()
+		const held = takeRemote({ elements, gestureBefore: before, editBefore: textStep.before }, history, lastSaved.elements, next.elements, { pinned, editing })
+		for (const id of held.passed ?? []) passed.add(id)
 		if (gesture && 'before' in gesture && held.gestureBefore) gesture.before = held.gestureBefore
 		textStep.before = held.editBefore
 		elements = idle ? next.elements : held.elements
@@ -655,6 +657,21 @@
 		const ids = new Set(elements.map((el) => el.id))
 		if ([...selected].some((id) => !ids.has(id))) selected = new Set([...selected].filter((id) => ids.has(id)))
 		if (editing && !ids.has(editing)) editing = null
+	}
+
+	/** What changed elsewhere of the elements in hand, since they were taken in hand: not shown while they are (`heldByGesture`). */
+	const passed = new Set<string>()
+
+	/** The gesture in progress ends: what it leaves as it was is as the others have it by now, gone if they deleted it. */
+	function endHold() {
+		if (passed.size && gesture && 'before' in gesture) {
+			const now = letGo({ elements, before: gesture.before }, passed, lastSaved.elements)
+			gesture.before = now.before
+			elements = now.elements
+			const ids = new Set(elements.map((el) => el.id))
+			if ([...selected].some((id) => !ids.has(id))) selected = new Set([...selected].filter((id) => ids.has(id)))
+		}
+		passed.clear()
 	}
 
 	/**
@@ -1631,6 +1648,7 @@
 		pressedLink = null
 		if (gesture?.kind === 'zoom') releaseZoomCursor()
 		if (gesture && 'before' in gesture) elements = gesture.before
+		endHold()
 		const hostPress = gesture?.kind === 'host' ? gesture.tool : null
 		// (What it had in hand, the others are shown no more; a host's tool gives up its own, `cancel` below.)
 		if (gesture && gesture.kind !== 'host') presence?.cancel()
@@ -2377,6 +2395,7 @@
 			return
 		}
 		if (wasPinch || !gesture) return
+		endHold()
 		const g = gesture
 		gesture = null
 		guides = []
@@ -2850,6 +2869,12 @@
 		// (An existing text left as it was: no undo step, nothing to save. One that becomes an embed changed.)
 		const unchanged = !typedEmbed && (el.text ?? '').replace(/\s+$/, '') === text && !emptied
 		const end = textStep.end(id, emptied ? 'emptied' : unchanged ? 'same' : 'changed')
+		// (Deleted elsewhere while it was open, and left as it was: gone here too.)
+		if (end.untouched && newTextId !== id && !lastSaved.elements.some((x) => x.id === id)) {
+			elements = elements.filter((x) => x.id !== id)
+			selected = new Set()
+			return
+		}
 		const mind = mindOf(el)
 		if (emptied) {
 			elements = elements.filter((x) => x.id !== id)

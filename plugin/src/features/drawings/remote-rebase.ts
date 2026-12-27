@@ -16,6 +16,7 @@
 	  the shape being dragged doesn't jump when someone else moves it, and the drag wins when it's dropped.
 */
 
+import { asSaved } from './format'
 import { mergeDrawings } from './merge'
 import type { DrawingElement } from './model'
 import type { History } from './edit'
@@ -288,7 +289,8 @@ export interface HeldForRemote {
  * @param saved - the elements as the editor last saved them
  * @param incoming - the elements as they arrived
  * @param holding - what's in hand: the ids the gesture is changing (`pinned`), and the text being typed in
- * @returns what's shown and the two undo steps, changed; the same `held` when no element differs
+ * @returns what's shown and the two undo steps, changed; the same `held` when no element differs. `passed`: those the gesture holds that
+ *   changed elsewhere, for `letGo` as it ends
  * @remarks Changes `history` in place.
  */
 export function takeRemote(
@@ -297,7 +299,7 @@ export function takeRemote(
 	saved: readonly DrawingElement[],
 	incoming: readonly DrawingElement[],
 	holding: { pinned: ReadonlySet<string>; editing: string | null }
-): HeldForRemote {
+): HeldForRemote & { passed?: string[] } {
 	const change = remoteChange(saved, incoming)
 	if (!change) return held
 	history.map((step) => rebased(step, change, { order: 'list' }))
@@ -309,6 +311,27 @@ export function takeRemote(
 	return {
 		elements: unchanged ? gestureBefore! : rebased(held.elements, change, { order: 'incoming', pinned: holding.pinned, kept }),
 		gestureBefore,
-		editBefore: held.editBefore && rebased(held.editBefore, change, { order: 'list' })
+		editBefore: held.editBefore && rebased(held.editBefore, change, { order: 'list' }),
+		passed: [...holding.pinned].filter((id) => change.touched.has(id))
 	}
+}
+
+/**
+ * @description What a gesture held while it changed elsewhere, as the gesture ends: one it left as it was is as the others have it by now,
+ *   gone if they deleted it. One it changed stays as it is here, and so does its undo step.
+ * @param held - the elements shown, and as the gesture began
+ * @param passed - the ids that changed elsewhere meanwhile (`takeRemote`)
+ * @param saved - the elements as last saved or taken in
+ * @returns both, the very same list still where they were one (a gesture that changed nothing is told by that)
+ */
+export function letGo(held: { elements: DrawingElement[]; before: DrawingElement[] }, passed: ReadonlySet<string>, saved: readonly DrawingElement[]): { elements: DrawingElement[]; before: DrawingElement[] } {
+	// (As they're saved: dragged there and back, one is a hair off.)
+	const inHand = (list: DrawingElement[]) => asSaved(list.filter((el) => passed.has(el.id)))
+	const began = new Map(inHand(held.before).map((el) => [el.id, el]))
+	const left = new Set(inHand(held.elements).filter((el) => began.has(el.id) && same(el, began.get(el.id)!)).map((el) => el.id))
+	if (!left.size) return held
+	const now = new Map(saved.filter((el) => left.has(el.id)).map((el) => [el.id, el]))
+	const taken = (list: DrawingElement[]) => list.flatMap((el) => (left.has(el.id) ? (now.get(el.id) ?? []) : [el]))
+	const elements = taken(held.elements)
+	return { elements, before: held.elements === held.before ? elements : taken(held.before) }
 }

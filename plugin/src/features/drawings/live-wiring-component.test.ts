@@ -38,6 +38,8 @@ import type { DrawingSession } from './session.svelte'
 
 useTestDom()
 
+type Press = (type: string, x: number, y: number) => void
+
 let component: CompiledComponent<Record<string, unknown>>
 beforeAll(async () => {
 	editorPage()
@@ -424,6 +426,64 @@ describe('a PDF’s pages under the editor', () => {
 		await undo()
 		expect(ids()).toEqual(['there', mine, 'theirs'])
 		expect(noted('there')).toBe(there)
+		done()
+	})
+
+	test.each([
+		['a click', false, (press: Press, { x, y }: { x: number; y: number }) => press('pointerup', x, y)],
+		['a drag there and back', true, (press: Press, { x, y }: { x: number; y: number }) => (press('pointermove', x, y), press('pointerup', x, y))],
+		['a drag given up', true, (press: Press, { x, y }: { x: number; y: number }, session: DrawingSession) => (session.cancelPress!(), press('pointerup', x, y))]
+	])('what somebody else deletes while it is in hand stays deleted after %s', async (_how, drags, end) => {
+		const { ids, noted, arrives, draw, press, at, session, done } = await drawnOnPage2()
+		const [mine] = ids().filter((id) => id !== 'there')
+		session.setTool!('select')
+		// (Or a drag there and back ends on the nearest line of it.)
+		session.options.grid = false
+		await settle()
+		press('pointerdown', at.x, at.y)
+		if (drags) press('pointermove', at.x + 40, at.y + 40)
+		await arrives((there) => there.filter((a) => a.id !== mine))
+		end(press, at, session)
+		await settle()
+		session.setTool!('pen')
+		await draw()
+		expect(ids()).toHaveLength(2)
+		expect(noted(mine)).toBeUndefined()
+		done()
+	})
+
+	test.each([['read', false], ['typed in', true]])('a text open as somebody else deletes it: %s', async (_how, typed) => {
+		const { target, ids, arrives, draw, session, done } = await drawnOnPage2()
+		await arrives((there) => [...there, { ...ink('words', 2, 500), type: 'text', text: 'Some words', w: 90, h: 24 } as unknown as Annotation])
+		session.setTool!('select')
+		session.select!(['words'])
+		await settle()
+		target.querySelector('.oxidian-drawing-editor')!.dispatchEvent(new (window as unknown as { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+		await settle()
+		const field = target.querySelector<HTMLTextAreaElement>('textarea.oxidian-drawing-textarea')
+		expect(field).not.toBeNull()
+		if (typed) {
+			field!.value = 'Other words'
+			field!.dispatchEvent(new (window as unknown as { Event: typeof Event }).Event('input', { bubbles: true }))
+		}
+		await arrives((there) => there.filter((a) => a.id !== 'words'))
+		session.setTool!('pen')
+		await draw()
+		expect(ids().includes('words')).toBe(typed)
+		done()
+	})
+
+	test('what somebody else deletes while it is dragged somewhere else stays, where it was put', async () => {
+		const { ids, arrives, press, at, session, done } = await drawnOnPage2()
+		const [mine] = ids().filter((id) => id !== 'there')
+		session.setTool!('select')
+		await settle()
+		press('pointerdown', at.x, at.y)
+		press('pointermove', at.x + 40, at.y + 40)
+		await arrives((there) => there.filter((a) => a.id !== mine))
+		press('pointerup', at.x + 40, at.y + 40)
+		await settle()
+		expect(ids()).toContain(mine)
 		done()
 	})
 
