@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { offline, online, World, type TestDevice } from './harness';
+import { offline, online, until, World, type TestDevice } from './harness';
 
 /**
  * Requests a device needn't make. The server's free plan counts every request, so a pass that asks about files
@@ -168,6 +168,8 @@ test('…and when the disk is then put back to its recorded time and bytes (a ba
 	laptop.fs.put('x.bin', 'cccc');
 	laptop.engine.fileChanged('x.bin');
 	await laptop.engine.idle();
+	// The phone hears of it by the push, maybe only now: until then its `idle` has nothing to wait for.
+	await until(() => touches() > 0);
 	await phone.engine.idle();
 	// Premise: the download was put off, and its look dropped (as by a restart).
 	expect(touches()).toBe(1);
