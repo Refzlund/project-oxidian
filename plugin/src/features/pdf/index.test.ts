@@ -30,7 +30,8 @@ const anything: unknown = new Proxy(function () {}, {
 /** An object with these parts, and `anything` for the rest. */
 const withRest = (parts: object) => new Proxy(parts, { get: (target, key) => (key in target ? target[key as never] : anything) })
 
-test('recognised text follows its PDF: the part that hears of the vault’s files is registered', async () => {
+/** The PDF feature registered in a stand-in of the plugin: what hears a rename, and `undo`, as when the plugin unloads. */
+async function registered() {
 	const { registerPdf } = await import('./index')
 	const heard: ((...args: unknown[]) => unknown)[] = []
 	const undo: (() => void)[] = []
@@ -42,13 +43,39 @@ test('recognised text follows its PDF: the part that hears of the vault’s file
 		settings: withRest({ data: { pdf: { enabled: true, copyFormats: '', pdfjsNoticed: '' } } }),
 		register: (work: () => void) => void undo.push(work)
 	})
+	registerPdf(plugin as never, anything as never)
+	return {
+		heard,
+		undo: () => {
+			for (const work of undo.splice(0).reverse()) work()
+		}
+	}
+}
+
+test('recognised text follows its PDF: the part that hears of the vault’s files is registered', async () => {
+	const { heard, undo } = await registered()
 	const moved = spyOn(keptText, 'moved').mockResolvedValue()
 	try {
-		registerPdf(plugin as never, anything as never)
 		for (const listener of heard) listener({ path: 'New' }, 'Old')
 		expect(moved.mock.calls).toEqual([['vault|Old', 'vault|New']])
 	} finally {
 		moved.mockRestore()
-		for (const work of undo.reverse()) work()
+		undo()
 	}
+})
+
+test('texts show their values outside the view too: embeds are given them, and pictures of pages what draws them', async () => {
+	const { EmbedValues } = await import('./text-values/embeds')
+	const { canPaintAnnotations } = await import('./tools/pdfjs-pages')
+	const parts = await import('./embed/part')
+	const given = spyOn(parts, 'setPdfPartService')
+	const { undo } = await registered()
+	try {
+		expect(given.mock.calls[0][0]?.values).toBeInstanceOf(EmbedValues)
+		expect(canPaintAnnotations()).toBe(true)
+	} finally {
+		undo()
+		given.mockRestore()
+	}
+	expect(canPaintAnnotations()).toBe(false)
 })
