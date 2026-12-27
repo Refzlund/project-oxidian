@@ -6726,7 +6726,8 @@ export class SyncEngine {
 		rec = this.tree.get(path);
 		if (!rec) return null;
 		if (this.ctx.held.has(rec.fileId)) return 'open';
-		if (rec.kind === 'note' && this.notes.unsent(rec.fileId)) return 'unsent';
+		// (Words the server just refused count as sent, yet they are only here until `refusedNote` has put them aside.)
+		if (rec.kind === 'note' && (this.notes.unsent(rec.fileId) || this.refusing.has(rec.fileId))) return 'unsent';
 		if (this.progressOf.failed.has(path)) return 'unsent';
 		const stat = await this.ports.fs.stat(path);
 		if (stat && this.owed.has(rec.fileId)) return 'unsent';
