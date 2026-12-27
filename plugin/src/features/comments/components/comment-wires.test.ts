@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { compileComponent, type CompiledComponent } from '../../../testing/rune-modules'
-import { useTestDom, window } from '../../maths-editor/test-dom'
+import { pressEnter } from '../../../testing/dialog-stand-in'
+import { settle, useTestDom, window } from '../../maths-editor/test-dom'
 
 /*
 	The comments' components wired to the pane and the shared context, as they run on the page (compiled for
@@ -116,16 +117,17 @@ describe('the `@` list (MentionList)', () => {
 })
 
 describe('the reply box (ReplyBox)', () => {
+	const ctx = {
+		canMention: true,
+		people: [arthur],
+		look,
+		me: () => ({ by: 'p-arthur', name: 'Arthur' }),
+		mentionable: (query: string) => [arthur].filter((p) => p.name.toLowerCase().includes(query.toLowerCase())),
+		audience: { cannotSee: () => false }
+	}
+
 	test("typing `@` and the user's own name offers the user (mutant: the box filters the user back out)", () => {
 		const el = target()
-		const ctx = {
-			canMention: true,
-			people: [arthur],
-			look,
-			me: () => ({ by: 'p-arthur', name: 'Arthur' }),
-			mentionable: (query: string) => [arthur].filter((p) => p.name.toLowerCase().includes(query.toLowerCase())),
-			audience: { cannotSee: () => false }
-		}
 		const unmount = replyBox.mount(el, { ctx, onsend: async () => true })
 		const field = el.querySelector('textarea')!
 		field.value = '@Arth'
@@ -134,5 +136,53 @@ describe('the reply box (ReplyBox)', () => {
 		flushSync()
 		expect([...el.querySelectorAll('.oxidian-comments-mention-option')].map((option) => option.lastElementChild?.textContent)).toEqual(['Arthur'])
 		unmount()
+	})
+
+	/** The box with a text typed into it, what it sent, and an Enter in whatever has the focus (`held`: its own repeat, three times). */
+	function box(props: Props, typed?: string) {
+		const el = target()
+		const sent: string[] = []
+		const unmount = replyBox.mount(el, { ctx, onsend: async (text: string) => (sent.push(text), true), ...props })
+		const field = el.querySelector('textarea')!
+		if (typed) {
+			field.value = typed
+			field.setSelectionRange(typed.length, typed.length)
+			field.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event)
+			flushSync()
+		}
+		const enter = async (held = false) => {
+			for (let i = 0; i < (held ? 3 : 1); i++) {
+				pressEnter(held)
+				await settle(20)
+			}
+		}
+		return { el, field, sent, enter, end: () => (unmount(), el.remove()) }
+	}
+
+	test('the Enter on "Mention someone" mentions nobody and sends nothing while it is held; the next picks, and the one after sends', async () => {
+		const { el, field, sent, enter, end } = box({}, 'half a thought')
+		el.querySelector<HTMLElement>('[aria-label="Mention someone"]')!.focus()
+		await enter()
+		await enter(true)
+		expect([document.activeElement === field, field.value, sent]).toEqual([true, 'half a thought @', []])
+		await enter()
+		await enter(true)
+		expect([field.value, sent]).toEqual(['half a thought @Arthur ', []])
+		await enter()
+		expect(sent).toEqual(['half a thought @[Arthur](oxidian-person:p-arthur)'])
+		end()
+	})
+
+	test('the Enter on a menu\'s "Edit" sends the message unchanged only when pressed anew; with Shift a held one goes on making lines', async () => {
+		const { field, sent, enter, end } = box({ initial: 'As it was', focus: true })
+		expect(document.activeElement).toBe(field)
+		await enter(true)
+		expect(sent).toEqual([])
+		const line = new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, repeat: true, bubbles: true, cancelable: true }) as unknown as Event
+		field.dispatchEvent(line)
+		expect(line.defaultPrevented).toBe(false)
+		await enter()
+		expect(sent).toEqual(['As it was'])
+		end()
 	})
 })

@@ -8,6 +8,7 @@
 
 import { Modal, type App } from 'obsidian'
 import type { EditScope } from '@oxidian/calendar'
+import { ignoreHeldEnter } from '../../../shared/held-enter'
 
 /** The three answers, in the order every calendar lists them. */
 const CHOICES: { scope: EditScope; label: string }[] = [
@@ -32,6 +33,8 @@ class ScopeModal extends Modal {
 	onOpen() {
 		this.setTitle(`${this.verb} a repeating event`)
 		this.contentEl.createEl('p', { text: `${this.eventTitle || '(No title)'} repeats. Which repetitions should change?` })
+		// (The Enter that saved the event may still be held down.)
+		this.contentEl.addEventListener('keydown', ignoreHeldEnter)
 		const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' })
 		// Stacked, so all three fit a phone screen.
 		buttons.style.flexDirection = 'column'
@@ -54,7 +57,7 @@ class ScopeModal extends Modal {
 }
 
 /**
- * @description Asks which repetitions a change applies to.
+ * @description Asks which repetitions a change applies to. A held Enter answers nothing.
  * @param eventTitle - the event's title, shown in the question
  * @param verb - "Change", "Move" or "Delete", for the modal's title
  * @returns the answer, or null when the person cancelled

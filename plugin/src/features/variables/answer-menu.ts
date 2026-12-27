@@ -25,8 +25,9 @@
 */
 
 import type { EditorView } from '@codemirror/view'
-import { Component, FuzzySuggestModal, MarkdownRenderer, MarkdownView, Menu, Modal, Notice, type App, type TFile } from 'obsidian'
+import { Component, FuzzySuggestModal, MarkdownRenderer, MarkdownView, Menu, Modal, Notice, type App, type FuzzyMatch, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
+import { isHeldEnter } from '../../shared/held-enter'
 import { titleWithShortcut } from '../drawings/menu-shortcut'
 import type { FractionSize } from '../math/notation-symbols'
 import { workingCallout } from '../math/steps/print'
@@ -655,6 +656,11 @@ class UnitModal extends FuzzySuggestModal<string> {
 	getItemText(unit: string): string {
 		const name = unitName(unit)
 		return name ? `${unit} ${name}` : unit
+	}
+
+	/** A held Enter chooses nothing: it may still be the one that opened this. */
+	selectSuggestion(value: FuzzyMatch<string>, evt: MouseEvent | KeyboardEvent): void {
+		if (!isHeldEnter(evt)) super.selectSuggestion(value, evt)
 	}
 
 	/** Writes ` in <unit>` before the calculation's `=`. */

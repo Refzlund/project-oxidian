@@ -1,9 +1,10 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, setDefaultTimeout, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, onTestFinished, setDefaultTimeout, test } from 'bun:test'
 import type { DeviceMode } from '@oxidian/sync-client'
 import { online, until, World, type TestDevice } from '../../../../../server/tests/harness'
 import { copyOf, databaseOf, newPhone, onScreen, PhoneObsidian, told, type Phone } from '../../../testing/phone-with-oxidian'
 import { DialogStandIn, dialogs, pressEnter } from '../../../testing/dialog-stand-in'
 import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
+import { lend } from '../../../testing/shared-process'
 import { useTestDom } from '../../maths-editor/test-dom'
 
 /*
@@ -47,6 +48,8 @@ function open(on: Phone) {
 /** Puts a file there, as another program does. */
 const put = (path: string, content: string) => phone.disk.set(path, { bytes: new TextEncoder().encode(content), mtime: Date.now() })
 const choose = (mode: DeviceMode = 'skip', path = 'Trips') => obsidian.sync.sharing!.chooseDeviceMode(path, mode)
+/** Obsidian's own way to make an element, for as long as a test runs. */
+const lendCreateEl = () => onTestFinished(lend(document.head, { createEl: (tag: string) => document.createElement(tag) }))
 /** Long enough for whatever would wrongly go on by itself. */
 const aWhile = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -175,8 +178,7 @@ describe('while sync loads', () => {
 	})
 
 	test('Oxidian is switched off meanwhile: the choice ends with it, unasked, and nothing changes', async () => {
-		// (Obsidian's own way to make an element.)
-		Object.assign(document.head, { createEl: (tag: string) => document.createElement(tag) })
+		lendCreateEl()
 		obsidian.sync.sharing!.register()
 		const chosen = choose()
 		await until(() => onScreen.has(LOADING))

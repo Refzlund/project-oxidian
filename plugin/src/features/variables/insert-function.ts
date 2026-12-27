@@ -17,6 +17,7 @@
 
 import type { EditorView } from '@codemirror/view'
 import { FuzzySuggestModal, type App, type Editor, type FuzzyMatch } from 'obsidian'
+import { isHeldEnter } from '../../shared/held-enter'
 import type OxidianPlugin from '../../main'
 import { fieldTarget, type FieldTarget } from '../maths-editor/field-widget'
 import { insertLatex } from '../maths-editor/insert-maths'
@@ -101,6 +102,11 @@ export class InsertFunctionModal extends FuzzySuggestModal<FunctionHint> {
 		content.createDiv({ cls: 'suggestion-title', text: item.signature })
 		content.createDiv({ cls: 'suggestion-note', text: item.description })
 		el.createDiv({ cls: 'suggestion-aux' }).createEl('small', { cls: 'suggestion-flair', text: item.category })
+	}
+
+	/** A held Enter chooses nothing: it may still be the one that opened this. */
+	selectSuggestion(value: FuzzyMatch<FunctionHint>, evt: MouseEvent | KeyboardEvent): void {
+		if (!isHeldEnter(evt)) super.selectSuggestion(value, evt)
 	}
 
 	/** Writes the function where the command started. */

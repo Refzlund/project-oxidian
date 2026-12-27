@@ -6,7 +6,8 @@
 	*Add file* in merge, and the system's file dialog for pictures from outside the vault.
 */
 
-import { FuzzySuggestModal, Modal, type App, type TFile } from 'obsidian'
+import { FuzzySuggestModal, Modal, type App, type FuzzyMatch, type TFile } from 'obsidian'
+import { isHeldEnter } from '../../../shared/held-enter'
 
 /** Picture types a PDF can hold (watermark) or a scan can start from. */
 export const pictureExtensions = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'heic', 'avif']
@@ -25,6 +26,10 @@ export function pickVaultFile(app: App, accept: (file: TFile) => boolean, placeh
 			}
 			getItemText(file: TFile) {
 				return file.path
+			}
+			// (A held Enter chooses nothing: it may still be the one that opened this.)
+			selectSuggestion(value: FuzzyMatch<TFile>, evt: MouseEvent | KeyboardEvent) {
+				if (!isHeldEnter(evt)) super.selectSuggestion(value, evt)
 			}
 			onChooseItem(file: TFile) {
 				picked = file

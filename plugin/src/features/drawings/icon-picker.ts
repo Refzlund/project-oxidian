@@ -82,7 +82,8 @@ export function pickIcon(app: App): Promise<string | null> {
 					if (e.isComposing) return
 					if (e.key === 'Enter' && first) {
 						e.preventDefault()
-						first.click()
+						// (A held one takes none: it may still be the Enter that opened this, or that chose a tab.)
+						if (!e.repeat) first.click()
 					} else if (e.key === 'ArrowDown' && first) {
 						e.preventDefault()
 						first.focus()

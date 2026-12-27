@@ -1,4 +1,5 @@
-import { Component, FuzzySuggestModal, MarkdownRenderer, Modal, Notice, Setting, SuggestModal, TFile, type App } from 'obsidian'
+import { Component, FuzzySuggestModal, MarkdownRenderer, Modal, Notice, Setting, SuggestModal, TFile, type App, type FuzzyMatch } from 'obsidian'
+import { isHeldEnter } from '../../shared/held-enter'
 import { isWebAddress } from './web-embed'
 import { withBlockId } from './embed'
 
@@ -102,7 +103,7 @@ async function addBlockId(app: App, file: TFile, at: number, ownLine: boolean, e
 
 /**
  * Asks for a note, then which part of it to embed (the whole note, a heading or a block). What goes inside
- * `[[…]]`, written as this vault writes links from `sourcePath`; null when dismissed.
+ * `[[…]]`, written as this vault writes links from `sourcePath`; null when dismissed. A held Enter chooses nothing in either.
  */
 export function pickEmbedTarget(app: App, sourcePath: string): Promise<string | null> {
 	return new Promise((resolve) => {
@@ -113,6 +114,10 @@ export function pickEmbedTarget(app: App, sourcePath: string): Promise<string | 
 			}
 			getItemText(f: TFile) {
 				return f.path
+			}
+			// (A held Enter chooses nothing: it may still be the one that opened this.)
+			selectSuggestion(value: FuzzyMatch<TFile>, evt: MouseEvent | KeyboardEvent) {
+				if (!isHeldEnter(evt)) super.selectSuggestion(value, evt)
 			}
 			onChooseItem(f: TFile) {
 				file = f
@@ -151,6 +156,10 @@ export function pickEmbedTarget(app: App, sourcePath: string): Promise<string | 
 				renderSuggestion(part: NotePart, el: HTMLElement) {
 					el.createDiv({ text: part.label })
 					el.createEl('small', { text: part.kind, cls: 'suggestion-note' })
+				}
+				// (Nor here: it may still be the Enter that chose the note.)
+				selectSuggestion(value: NotePart, evt: MouseEvent | KeyboardEvent) {
+					if (!isHeldEnter(evt)) super.selectSuggestion(value, evt)
 				}
 				onChooseSuggestion(part: NotePart) {
 					chosen = part
@@ -204,9 +213,10 @@ export function askWebAddress(app: App, initial = ''): Promise<string | null> {
 			text.setPlaceholder('https://www.youtube.com/watch?v=…').setValue(initial).onChange((v) => (value = v))
 			text.inputEl.style.width = '100%'
 			text.inputEl.addEventListener('keydown', (e) => {
-				if (e.key === 'Enter') {
+				if (e.key === 'Enter' && !e.isComposing) {
 					e.preventDefault()
-					submit()
+					// (A held one doesn't answer: it may still be the Enter that opened this.)
+					if (!e.repeat) submit()
 				}
 			})
 		})
@@ -276,9 +286,10 @@ export function askName(app: App, title: string, initial: string, options: AskNa
 			input = text.inputEl
 			text.setValue(initial).onChange((v) => (value = v))
 			text.inputEl.addEventListener('keydown', (e) => {
-				if (e.key === 'Enter') {
+				if (e.key === 'Enter' && !e.isComposing) {
 					e.preventDefault()
-					submit()
+					// (A held one doesn't answer: it may still be the Enter that opened this.)
+					if (!e.repeat) submit()
 				}
 			})
 		})

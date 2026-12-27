@@ -159,7 +159,8 @@
 	}
 
 	function keydown(event: KeyboardEvent) {
-		if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented || event.shiftKey) return
+		// (A held one doesn't count: it may still be the Enter that opened this, and nobody has seen the event yet.)
+		if (event.key !== 'Enter' || event.repeat || event.isComposing || event.defaultPrevented || event.shiftKey) return
 		const target = event.target as HTMLElement
 		// Ctrl/Cmd+Enter is Save and open, even from the notes box (where Enter alone is a new line).
 		const andOpen = isNew && (event.ctrlKey || event.metaKey)

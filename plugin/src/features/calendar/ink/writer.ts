@@ -30,6 +30,7 @@ import { addDays, colorOf, colorValue, dayOf, expand, fromInstant, MONTHS, parts
 import { fitsInkLimit, inkNotePath, newInkNote, parseInkDay } from '@oxidian/drawing/ink-day'
 import { emptyDrawing } from '@oxidian/drawing/model'
 import { strokeCss } from '../../../shared/colors'
+import { ignoreHeldEnter } from '../../../shared/held-enter'
 import { ensureFolder, noteTextAt, restoreNotes, type NoteWrite } from '../editor/apply'
 import { undoNotice } from '../editor/history'
 import type { CalendarHost } from '../host'
@@ -387,7 +388,7 @@ interface Choice<T> {
 }
 
 /**
- * Asks a question with buttons.
+ * Asks a question with buttons. A held Enter answers nothing.
  * @returns the chosen button's value, or null when closed without one
  */
 function ask<T>(app: App, title: string, text: string, choices: Choice<T>[]): Promise<T | null> {
@@ -396,6 +397,7 @@ function ask<T>(app: App, title: string, text: string, choices: Choice<T>[]): Pr
 		const modal = new Modal(app)
 		modal.setTitle(title)
 		modal.contentEl.createEl('p', { text })
+		modal.contentEl.addEventListener('keydown', ignoreHeldEnter)
 		const buttons = modal.contentEl.createDiv({ cls: 'modal-button-container' })
 		for (const choice of choices) {
 			const button = buttons.createEl('button', { text: choice.label, cls: choice.cta ? 'mod-cta' : choice.warning ? 'mod-warning' : '' })

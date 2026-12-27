@@ -392,6 +392,41 @@ describe('making one', () => {
 		expect(target.querySelector('input[aria-label="New folder"]')).toBeNull()
 	})
 
+	test('the Enter on "New folder…" adds none while it is held, though the field starts with the folder above', async () => {
+		await openAgents({ at: 'form', id: null })
+		;[...target.querySelectorAll<HTMLElement>('[role="treeitem"]')][2].focus()
+		await settle(10)
+		await press('New folder…')
+		const enter = async (repeat: boolean) => {
+			document.activeElement!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true }) as unknown as Event)
+			await settle(10)
+		}
+		await enter(true)
+		expect(target.querySelector<HTMLInputElement>('input[aria-label="New folder"]')?.value).toBe('Site/')
+		expect(text()).not.toContain('Chats can read and edit')
+		await set('input[aria-label="New folder"]', 'Site/Drafts')
+		await enter(false)
+		expect(text()).toContain('Chats can read and edit Site/Drafts')
+	})
+
+	test('in the fields for a folder, the Enter that takes a word of an input method adds none, nor does a held one', async () => {
+		await openAgents({ at: 'form', id: null })
+		await press('New folder…')
+		for (const [field, typed] of [['New folder', '旅行'], ['Hidden folder', '.旅行']]) {
+			await set(`input[aria-label="${field}"]`, typed)
+			const input = target.querySelector<HTMLInputElement>(`input[aria-label="${field}"]`)!
+			const enter = async (more: { isComposing?: boolean; repeat?: boolean }) => {
+				input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...more }) as unknown as Event)
+				await settle(10)
+			}
+			await enter({ isComposing: true })
+			await enter({ repeat: true })
+			expect(input.value).toBe(typed)
+			await enter({})
+			expect(input.isConnected && input.value).toBeFalsy()
+		}
+	})
+
 	test('a name, a folder to read and a new one to edit; the server gets just that, and no end', async () => {
 		await openAgents({ at: 'form', id: null })
 		expect(button('Give access')!.disabled).toBe(true)

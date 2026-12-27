@@ -1,4 +1,5 @@
-import { AbstractInputSuggest, FuzzySuggestModal, prepareFuzzySearch, type App, type TFile } from 'obsidian'
+import { AbstractInputSuggest, FuzzySuggestModal, prepareFuzzySearch, type App, type FuzzyMatch, type TFile } from 'obsidian'
+import { isHeldEnter } from '../../shared/held-enter'
 import { isImageExtension } from './picture'
 
 /** File types the upload button offers: the ones Obsidian (and link pictures) can show. */
@@ -80,6 +81,11 @@ export class ImagePickerModal extends FuzzySuggestModal<TFile> {
 
 	renderSuggestion(match: { item: TFile }, el: HTMLElement) {
 		thumbnail(this.app, match.item, el)
+	}
+
+	/** A held Enter chooses nothing: it may still be the one that opened this. */
+	selectSuggestion(value: FuzzyMatch<TFile>, evt: MouseEvent | KeyboardEvent): void {
+		if (!isHeldEnter(evt)) super.selectSuggestion(value, evt)
 	}
 
 	onChooseItem(file: TFile) {

@@ -85,6 +85,11 @@
 		// The view under the card (a drawing's tools, a sheet's keys) must not act on what's typed here.
 		event.stopPropagation()
 		if (event.isComposing) return
+		// A held Enter picks nobody and sends nothing: it may still be the one on "Mention someone" or on a menu's "Edit". New lines go on.
+		if (event.key === 'Enter' && event.repeat && (people.length || !event.shiftKey)) {
+			event.preventDefault()
+			return
+		}
 		if (people.length) {
 			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 				event.preventDefault()

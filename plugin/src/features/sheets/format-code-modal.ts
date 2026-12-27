@@ -155,7 +155,8 @@ export function askFormatCode(app: App, code: string, value: CellValue): Promise
 		input.addEventListener('keydown', (event) => {
 			if (event.key !== 'Enter' || event.isComposing) return
 			event.preventDefault()
-			finish()
+			// (A held one doesn't answer: it may still be the Enter that opened this, or that chose an example.)
+			if (!event.repeat) finish()
 		})
 		update()
 

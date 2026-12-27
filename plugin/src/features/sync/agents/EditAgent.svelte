@@ -137,7 +137,8 @@
 				bind:value={form.typed}
 				use:typing
 				onkeydown={(e) => {
-					if (e.key === 'Enter') void addFolder()
+					// (Not a held one: it may still be the Enter on "New folder…", and the field starts with the folder above.)
+					if (e.key === 'Enter' && !e.repeat && !e.isComposing) void addFolder()
 				}}
 			/>
 			<button disabled={!form.typed.trim()} onclick={() => void addFolder()}>Add</button>
@@ -180,7 +181,7 @@
 				placeholder=".scratch"
 				bind:value={form.hiddenTyped}
 				onkeydown={(e) => {
-					if (e.key === 'Enter') form.addHidden()
+					if (e.key === 'Enter' && !e.repeat && !e.isComposing) form.addHidden()
 				}}
 			/>
 			<button aria-label="Add hidden folder" disabled={!form.hiddenTyped.trim()} onclick={() => form.addHidden() && hiddenInput?.focus()}>Add</button>

@@ -1,5 +1,6 @@
 import { Modal, type App } from 'obsidian'
 import { mount, unmount, type Component } from 'svelte'
+import { ignoreHeldEnter } from '../../shared/held-enter'
 
 /** The prop every dialog component gets: call it with the answer (null for none), and the dialog closes. */
 export interface Finishing<Result> {
@@ -12,6 +13,7 @@ type Answer<Props extends Finishing<never>> = Parameters<Props['finish']>[0]
 /**
  * Opens an Obsidian modal showing a Svelte component, and resolves with what the component finishes
  * with: null when it finishes with nothing, or the modal is closed (Escape, the cross, a click outside).
+ * A held Enter presses none of its buttons.
  *
  * @param props - The component's props but `finish`, which this supplies.
  * @param className - A class for the modal, for its size.
@@ -26,6 +28,8 @@ export function askWith<Props extends Finishing<never>>(app: App, title: string,
 			answer = result
 			modal.close()
 		}
+		// (The Enter that opened this may still be held down, and a component may put the focus on a button.)
+		modal.contentEl.addEventListener('keydown', ignoreHeldEnter)
 		const instance = mount(component, { target: modal.contentEl, props: { ...props, finish } as Props })
 		modal.onClose = () => {
 			void unmount(instance)

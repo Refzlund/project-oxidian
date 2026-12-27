@@ -110,7 +110,8 @@ class PlaceModal extends Modal {
 			text.inputEl.addEventListener('keydown', (event) => {
 				if (event.key === 'Enter' && !event.isComposing) {
 					event.preventDefault()
-					this.#submit()
+					// (A held one doesn't answer: it may still be the Enter that chose the command.)
+					if (!event.repeat) this.#submit()
 				}
 			})
 			window.setTimeout(() => text.inputEl.select())

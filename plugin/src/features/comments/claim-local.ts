@@ -1,6 +1,7 @@
 import { claimEdits, localLinesBy } from '@oxidian/comments/claim'
 import type { Edit } from '@oxidian/comments/section'
 import { Modal, Notice, type App } from 'obsidian'
+import { ignoreHeldEnter } from '../../shared/held-enter'
 import { NotOnDevice, writeNoteComments, type NoteCommentsPlugin } from './hosts/note-comments'
 
 /*
@@ -199,6 +200,8 @@ function reviewClaim(app: App, files: readonly ClaimableFile[], name: string): P
 		})
 		const list = modal.contentEl.createEl('ul')
 		for (const file of files) list.createEl('li', { text: `${file.path} (${file.lines} ${file.lines === 1 ? 'line' : 'lines'})` })
+		// (The Enter on "Review" may still be held down.)
+		modal.contentEl.addEventListener('keydown', ignoreHeldEnter)
 		const buttons = modal.contentEl.createDiv({ cls: 'modal-button-container' })
 		const decline = buttons.createEl('button', { text: "Don't claim" })
 		const claim = buttons.createEl('button', { text: 'Claim', cls: 'mod-cta' })

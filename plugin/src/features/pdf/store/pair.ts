@@ -1,5 +1,6 @@
 import { Modal, Notice, TFile, type App, type TAbstractFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
+import { ignoreHeldEnter } from '../../../shared/held-enter'
 import { registerNoteKind } from '../../../shared/view-switch'
 import { companionPathFor, isCompanionPath, pdfPathForCompanion } from '../core/companion'
 import { mainPart, partPath } from '../core/companion-parts'
@@ -209,6 +210,8 @@ class DeleteCompanionModal extends Modal {
 		const parts = this.notes.length - 1
 		const where = `“${this.notes[0].name}”${parts ? ` and ${parts === 1 ? 'one more note' : `${parts} more notes`} beside it` : ''}`
 		this.contentEl.createEl('p', { text: `“${this.pdfName}” was deleted. Its highlights, drawings and comments are in ${where}.` })
+		// (The Enter that deleted the PDF may still be held down.)
+		this.contentEl.addEventListener('keydown', ignoreHeldEnter)
 		const row = this.contentEl.createDiv({ cls: 'modal-button-container' })
 		row.createEl('button', { text: parts ? 'Delete the notes' : 'Delete the note', cls: 'mod-warning' }).addEventListener('click', () => {
 			this.close()

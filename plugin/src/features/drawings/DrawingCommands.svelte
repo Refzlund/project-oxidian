@@ -60,7 +60,8 @@
 			if (to >= 0) chosen = ranked[to].id
 		} else if (e.key === 'Enter') {
 			e.preventDefault()
-			choose(ranked[highlight])
+			// (A held one runs none: it may still be the Enter that opened this.)
+			if (!e.repeat) choose(ranked[highlight])
 		} else if (e.key === 'Escape') {
 			e.preventDefault()
 			close()

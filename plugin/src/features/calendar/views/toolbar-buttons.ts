@@ -18,6 +18,7 @@
 
 import { setIcon, type App, type Component } from 'obsidian'
 import { mount, unmount, type Component as Svelte, type ComponentProps } from 'svelte'
+import { ignoreHeldEnter } from '../../../shared/held-enter'
 import { FLAG_FONT } from './flag-font'
 import RemindersPanel from './RemindersPanel.svelte'
 import StylePanel from './StylePanel.svelte'
@@ -162,6 +163,8 @@ function openPanel(button: HTMLElement, label: string, content: PanelContent, on
 		fontFamily: `"${FLAG_FONT}", var(--font-interface)`
 	})
 	const mounted = content(panel)
+	// (The Enter that opened it may still be held down, and the focus goes to its first button.)
+	panel.addEventListener('keydown', ignoreHeldEnter)
 
 	const outside = (e: PointerEvent) => {
 		const target = e.target as Element | null

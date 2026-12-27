@@ -103,6 +103,16 @@ describe('the command palette', () => {
 		done()
 	})
 
+	test('an Enter still held from opening it runs nothing, while held arrow keys go on', async () => {
+		const { input, active, calls, done } = mounted()
+		await press(input, 'Enter', { repeat: true })
+		await press(input, 'ArrowDown', { repeat: true })
+		expect([calls.ran, active()]).toEqual([[], 'Bring to front'])
+		await press(input, 'Enter')
+		expect(calls.ran).toEqual(['bring'])
+		done()
+	})
+
 	test('typing filters, best match first and highlighted', async () => {
 		const { input, rows, active, calls, done } = mounted()
 		await type(input, 'bf')

@@ -1,4 +1,5 @@
-import { FuzzySuggestModal, TFile, type App } from 'obsidian'
+import { FuzzySuggestModal, TFile, type App, type FuzzyMatch } from 'obsidian'
+import { isHeldEnter } from '../../shared/held-enter'
 import { isImagePath } from './images'
 
 /*
@@ -41,6 +42,10 @@ export function pickImage(app: App): Promise<string | null> {
 			}
 			getItemText(file: TFile) {
 				return file.path
+			}
+			// (A held Enter chooses nothing: it may still be the one that opened this.)
+			selectSuggestion(value: FuzzyMatch<TFile>, evt: MouseEvent | KeyboardEvent) {
+				if (!isHeldEnter(evt)) super.selectSuggestion(value, evt)
 			}
 			onChooseItem(file: TFile) {
 				picked = file.path

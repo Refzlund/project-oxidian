@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { settle, useTestDom, window } from '../maths-editor/test-dom'
+import { loadAnew } from '../../testing/shared-process'
 
 /*
 	The answer menu end to end in a Live Preview editor (`answer-menu.ts`): right-clicking the drawn answer
@@ -23,6 +24,7 @@ Object.defineProperty(window.DocumentFragment.prototype, 'createSpan', {
 const { StateField } = await import('@codemirror/state')
 const { EditorView } = await import('@codemirror/view')
 const { history, undo } = await import('@codemirror/commands')
+const { dialogs, FuzzyStandIn, pressEnter } = await import('../../testing/dialog-stand-in')
 
 /** A menu entry as Obsidian's menu would draw it. */
 interface Entry {
@@ -61,7 +63,7 @@ class RecordingMenu {
 
 const livePreview = StateField.define<boolean>({ create: () => true, update: (on) => on })
 const obsidian = await import('obsidian')
-mock.module('obsidian', () => ({ ...obsidian, editorLivePreviewField: livePreview, Menu: RecordingMenu, Notice: class {} }))
+mock.module('obsidian', () => ({ ...obsidian, editorLivePreviewField: livePreview, Menu: RecordingMenu, FuzzySuggestModal: FuzzyStandIn, Notice: class {} }))
 
 const { evaluateNote } = await import('./evaluate')
 const { variablesLivePreview } = await import('./live-preview')
@@ -205,6 +207,23 @@ describe('the answer menu in Live Preview', () => {
 		expect(menus.length).toBe(0)
 		answer.dispatchEvent(mouse('mousedown', { button: 0 }))
 		expect(view.state.doc.toString()).toBe('1/3 + 1/6 = 0.5')
+	})
+
+	test('"Convert to…": the Enter that chose it takes no unit while it is held, and a new one does', async () => {
+		const { openAnswerMenu, setAnswerMenuHost } = await loadAnew<typeof import('./answer-menu')>('features/variables/answer-menu.ts')
+		setAnswerMenuHost({ app: app as never, service: service as never, enabled: () => true, commandId: (id) => id })
+		const { scan } = await import('./scan')
+		const text = '2 km + 1 km ='
+		const evaluation = service.evaluate(scan(text))
+		const [answer] = evaluation.answers
+		const written: string[] = []
+		const site = { place: { text, query: answer.query, inCode: false }, assignments: [], answerOf: (query: never) => evaluation.answer(query), writesBlocks: false, writesLatex: false, tabInserts: false, sourcePath: 'Note.md', apply: ([change]: { insert: string }[]) => written.push(change.insert) }
+		openAnswerMenu(window.document.body as unknown as HTMLElement, answer, () => site as never, { x: 0, y: 0 })
+		menus[0].find((entry) => entry.title === 'Convert to…')!.run()
+		for (let i = 0; i < 3; i++) pressEnter(true)
+		expect([dialogs.length, written]).toEqual([1, []])
+		pressEnter()
+		expect([dialogs.length, written]).toEqual([0, [expect.stringContaining(' in ')]])
 	})
 
 	test('in a drawing’s text, an edit goes through the drawing, at the text’s own places', async () => {
