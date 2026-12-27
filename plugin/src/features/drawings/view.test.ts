@@ -854,6 +854,40 @@ describe('two people in one drawing, live', () => {
 		}
 	})
 
+	test('words written just before the drawing is bound are written over what somebody else wrote: told here', async () => {
+		const { view, session } = await openView({ Before: noteText([{ ...rect, text: 'Start' }, { ...rect, id: 'r2', text: 'Start' }]) }, 'Before')
+		const from = notices.length
+		session.edit((els) => els.map((e) => (e.id === 'r2' ? { ...e, x: 5 } : { ...e, text: 'Mine' })))
+		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		// (Of the shape that was only moved here, their words are taken: nothing is lost.)
+		expect(view.liveIncoming(noteText([{ ...rect, text: 'Hers' }, { ...rect, id: 'r2', text: 'Hers too' }]))).toBe(true)
+		expect(session.drawing.elements).toMatchObject([{ text: 'Mine' }, { x: 5, text: 'Hers too' }])
+		expect(notices.slice(from)).toEqual(['Oxidian: Two people changed one shape in “Before” at the same moment. The other is shown: Mine\nThis one isn’t: Hers'])
+		view.liveSent(view.liveText())
+		view.liveIncoming(noteText([{ ...rect, text: 'Hers' }, { ...rect, id: 'r2', text: 'Hers too' }]))
+		expect(notices.slice(from)).toHaveLength(1)
+	})
+
+	test('a change that changes nothing leaves the order somebody else gives the shapes', async () => {
+		const shapes = [rect, { ...rect, id: 'r2' }]
+		const { view, session } = await openView({ Order: noteText(shapes) }, 'Order')
+		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		// (The first change also writes the words that search finds.)
+		session.edit((els) => els.map((e) => ({ ...e })))
+		const text = view.liveText()
+		view.liveSent(text)
+		session.edit((els) => els.map((e) => ({ ...e })))
+		expect(view.liveText()).toBe(text)
+		const theirs = noteText([...shapes].reverse())
+		expect(view.liveIncoming(theirs)).toBe(false)
+		expect(view.liveText()).toBe(theirs)
+		// (With a change here that wasn't sent yet, one that changes nothing doesn't count it as sent.)
+		session.edit((els) => els.map((e) => (e.id === 'r2' ? { ...e, x: 5 } : e)))
+		session.edit((els) => els.map((e) => ({ ...e })))
+		expect(view.liveIncoming(noteText(shapes))).toBe(true)
+		expect(session.drawing.elements.find(({ id }) => id === 'r2')).toMatchObject({ x: 5 })
+	})
+
 	test('words told of as they lost are told no second time when the drawing is opened again', async () => {
 		const { vault, view, session } = await openView({ Again: noteText([{ ...rect, text: 'Start' }]), Other: noteText([rect]) }, 'Again')
 		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })

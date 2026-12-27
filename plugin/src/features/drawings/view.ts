@@ -3,7 +3,7 @@ import { debounce, Notice, Scope, TextFileView, type App, type Menu, type TFile,
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
 import { drawingProperty, findDrawingBlocks, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
-import { hiddenIn, LostWords, nameOf, type HiddenWords } from './lost-words'
+import { hiddenIn, LostWords, nameOf, replacedIn, type HiddenWords } from './lost-words'
 import { applyEdits, endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { recordOf } from '@oxidian/notes'
 import { unclosedBlockReason, unclosedFenceReason } from '../comments/gate'
@@ -590,11 +590,15 @@ export class DrawingView extends TextFileView implements LiveHost {
 	}
 
 	#changed(drawing: ParsedDrawing) {
+		const [text, wasPending] = [this.data, this.#pending]
 		this.#unwritten = drawing
 		this.#pending = true
 		this.requestSave()
 		this.#live?.changed()
 		this.#writeData()
+		// → GOTCHA: nothing changed, so nothing is ever sent, and what arrives next would be merged with a change of this device: the order
+		//   of its shapes would stand, and take back what somebody else brought to the front.
+		if (!wasPending && this.data === text) this.#pending = false
 		this.#textChanged()
 		this.#computeValues()
 	}
@@ -859,13 +863,17 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#takeIn(text: string) {
 		const ours = readDrawingNote(this.data).drawing
 		const theirs = readDrawingNote(text).drawing
+		/** Words of theirs that this device's own are written over. */
+		let replaced: HiddenWords[] = []
 		const same = (a: ParsedDrawing, b: ParsedDrawing) => serializeDrawing(a) === serializeDrawing(b)
 		let next = theirs
 		let data = text
 		if (this.#pending) {
-			const merged = mergeDrawings(readDrawingNote(this.#onDisk).drawing, ours, theirs)
+			const base = readDrawingNote(this.#onDisk).drawing
+			const merged = mergeDrawings(base, ours, theirs)
 			if (merged.conflicts.length) console.warn(`[Oxidian] ${this.file?.path}: kept this device's version of ${merged.conflicts.length} changed shape(s) also changed elsewhere`)
 			next = merged.drawing
+			replaced = replacedIn(base, theirs, next)
 			// (Otherwise what is written around the drawing is sent before anything else arrives.)
 			data = writeDrawingNote(this.#recovering ? this.#around(text) : text, next, text)
 		}
@@ -878,6 +886,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		const told = this.#lostWords.arrived(theirs, next)
 		forgetTold(this.#knownWords, () => theirs)
 		this.#tellOfWords(notToldYet(this.#knownWords, told))
+		this.#tellOfWords(replaced)
 		if (data !== text) this.#tellOfGone()
 		if (this.#pending) this.requestSave()
 		this.#textChanged()

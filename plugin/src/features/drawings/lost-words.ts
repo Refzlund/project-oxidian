@@ -30,6 +30,19 @@ export function hiddenIn(drawing: ParsedDrawing): HiddenWords[] {
 	})
 }
 
+/**
+ * Words that others wrote and that go as this device's own are written over them. No line of theirs is left then (`otherVersions`), as
+ * when two write at the same moment: these were written here before what the others wrote was here, just before the drawing was bound
+ * live say. So who wrote over them is told, as of any words a change here takes out.
+ * @param base - the drawing that both changed
+ * @param next - theirs with the changes made here, as it is written now
+ */
+export function replacedIn(base: ParsedDrawing, theirs: ParsedDrawing, next: ParsedDrawing): HiddenWords[] {
+	const textsOf = (drawing: ParsedDrawing) => new Map(drawing.elements.map(({ id, text }) => [id, text]))
+	const [was, now] = [textsOf(base), textsOf(next)]
+	return theirs.elements.flatMap(({ id, text }) => (hasWords(text) && text !== was.get(id) && now.has(id) && text !== now.get(id) ? [{ id, shown: now.get(id) ?? '', hidden: text }] : []))
+}
+
 /** One of them, told apart from the others of its drawing. */
 export const nameOf = ({ id, hidden }: HiddenWords) => `${id} ${hidden}`
 
