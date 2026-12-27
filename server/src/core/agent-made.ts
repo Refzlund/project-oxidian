@@ -520,7 +520,7 @@ export class AgentMade {
 		this.names ??= { byKey: new Map(), seq: 0 };
 		const { byKey } = this.names;
 		for (const line of this.sql.all<{ seq: number; file_id: string; was: string }>(
-			"SELECT seq, file_id, COALESCE(from_path, path) AS was FROM log WHERE seq > ? AND action IN ('rename', 'delete') ORDER BY seq",
+			"SELECT seq, file_id, CASE action WHEN 'rename' THEN COALESCE(from_path, path) ELSE path END AS was FROM log WHERE seq > ? AND action IN ('rename', 'delete') ORDER BY seq",
 			this.names.seq
 		)) {
 			const key = pathKey(line.was, 'vault', '');

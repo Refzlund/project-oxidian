@@ -42,8 +42,10 @@ interface LogRow {
 	file_id: string;
 	action: string;
 	path: string;
+	/** Where a renamed file was; of a delete, the accesses that had the file until then (`sawIt`). */
 	from_path: string | null;
 	person: string | null;
+	at: number;
 }
 
 export interface NoteSink {
@@ -283,6 +285,7 @@ export class Files {
 		this.hold = hold;
 		this.device = device;
 		this.ownerCloses = null;
+		this.sawFirst = ops.length > 1 ? new Map(ops.flatMap((op) => (op.op === 'delete' ? [[op.fileId, this.seenByAccesses(getFile(this.sql, op.fileId))] as const] : []))) : null;
 		return ops.map((op, i) => {
 			try {
 				return this.sql.tx(() => this.apply(reader, op, notes, facts[i] ?? null));
@@ -329,10 +332,11 @@ export class Files {
 	 * → KEY: only where a file is NOW is ever told, and only one it may see. An entry is read long after it was written, and
 	 *   its old path may be of a folder that was Private or hidden then and isn't any more: so a move is told as the file
 	 *   at its new place (its id says which one it was), and one that left without a path (`path` is '').
+	 * → KEY: of a file that is deleted only that is told, to an agent that had it then (`sawIt`), whatever its folders are now.
 	 */
 	private agentChanges(reader: Reader, agent: AgentScope, since: number): LogPage {
 		const rows = this.sql.all<LogRow>(
-			'SELECT seq, file_id, action, path, from_path, person FROM log WHERE seq > ? AND (person IS NULL OR person = ? OR person = ?) ORDER BY seq LIMIT ?',
+			'SELECT seq, file_id, action, path, from_path, person, at FROM log WHERE seq > ? AND (person IS NULL OR person = ? OR person = ?) ORDER BY seq LIMIT ?',
 			since,
 			reader.person,
 			editorOf(reader),
@@ -341,6 +345,9 @@ export class Files {
 		const page: LogPage = { entries: [], next: 0, more: rows.length === LIMITS.changesPage };
 		if (this.sharing.oneAudience(reader)) page.oneAudience = true;
 		const inFolders = (path: string) => this.sharing.lanes.sees(path, agent) !== 'hidden';
+		/** Whether a move took a file out of its folders: by where it went then, as it may have come back since and be kept from it. */
+		const hasLeft = (r: LogRow) => r.action === 'rename' && !!r.from_path && inFolders(r.from_path) && !inFolders(r.path);
+		const made = this.sql.all<{ created: number }>('SELECT created FROM agents WHERE agent_id = ?', agent.agentId)[0]?.created ?? 0;
 		for (const r of rows) {
 			if (r.action === RESCOPE) {
 				page.rescope = true;
@@ -353,20 +360,39 @@ export class Files {
 			}
 			const row = getFile(this.sql, r.file_id);
 			if (!row) continue;
+			if (row.deleted) {
+				// (Where it had left its folders before that, it compares, as below.)
+				if (hasLeft(r)) page.rescope = true;
+				if (r.action !== 'delete' || r.at < made) continue;
+				const saw = sawIt(r.from_path);
+				if (saw?.includes(agent.agentId)) page.entries.push({ seq: r.seq, action: 'delete', file: this.meta(reader, row, 'edit') });
+				// (One that doesn't say who had it.)
+				else if (!saw && inFolders(r.path)) page.rescope = true;
+				continue;
+			}
 			const level = this.sharing.level(reader, row);
 			if (level === 'hidden') {
 				// Moved out of its folders: the same.
-				if (r.action === 'rename' && r.from_path && inFolders(r.from_path) && !inFolders(row.path)) page.rescope = true;
+				if (hasLeft(r)) page.rescope = true;
 				continue;
 			}
-			const action = r.action === 'delete' ? 'delete' : row.kind === 'note' ? 'note' : 'put';
-			page.entries.push({ seq: r.seq, action, file: this.meta(reader, row, level) });
+			page.entries.push({ seq: r.seq, action: row.kind === 'note' ? 'note' : 'put', file: this.meta(reader, row, level) });
 		}
 		page.next = page.more ? rows[rows.length - 1].seq : Math.max(since, this.head());
 		// (Asked last: what is given to it with these counts.)
 		if (this.sharing.agentMade.waits(agent)) page.newWaits = true;
 		return page;
 	}
+
+	/** The accesses that see a file, as `delete` keeps them in the log. */
+	private seenByAccesses(row: FileRow | null): string[] {
+		const all = row && !row.deleted ? this.agents.notEnded() : [];
+		if (!all.length) return [];
+		return this.sharing.agentMade.asking(() => all.filter((reader) => this.sharing.level(reader, row!) !== 'hidden').map((reader) => reader.agent.agentId));
+	}
+
+	/** Those of the files that a commit of several ops deletes, before the first of them: what one op opens for a moment and the next takes away, nobody had. */
+	private sawFirst: ReadonlyMap<string, string[]> | null = null;
 
 	private readonly rescoped = new Set<string>();
 
@@ -816,12 +842,14 @@ export class Files {
 		const row = this.editable(reader, op.fileId, op.base);
 		this.beforeWrite(reader, this.device, row.path, 'delete', row.file_id);
 		const witnesses = this.clashWitnesses(row, row.path_key);
+		const first = this.sawFirst?.get(row.file_id);
+		const saw = this.seenByAccesses(row).filter((agentId) => !first || first.includes(agentId));
 		if (this.mayBeClosed(reader, row.path)) this.sharing.leftClosed.leaves(row, { person: reader.person, device: this.device });
 		this.sharing.lastShown.lettingGo(row, null, editorOf(reader));
 		this.sql.run('UPDATE files SET deleted = 1, version = version + 1 WHERE file_id = ?', row.file_id);
 		// Its last content is kept for a while too, like any replaced version.
 		this.sql.run('UPDATE blob_versions SET replaced = ? WHERE file_id = ? AND replaced IS NULL', this.now(), row.file_id);
-		this.log(row.file_id, 'delete', row.path);
+		this.log(row.file_id, 'delete', row.path, JSON.stringify(saw));
 		this.tellWitnesses(row.file_id, row.path_key, witnesses);
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
 		// What it embedded may now be orphaned, which never opens anything up.
@@ -903,6 +931,9 @@ export interface DeletedFile {
 
 /** The log action that is no file's: an agent's machines compare what they have with the snapshot (`Files.rescope`). */
 const RESCOPE = 'scope';
+
+/** The accesses that a `delete` in the log says had the file until then; null: it doesn't say. */
+const sawIt = (saw: string | null): string[] | null => (saw === null ? null : (JSON.parse(saw) as string[]));
 
 /** One page of the log. */
 export interface LogPage extends AgentAudience {
