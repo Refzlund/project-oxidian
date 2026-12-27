@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, promises, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { removeSetupBackup, setupBackupFolder, type SetupBackupPorts } from './setup-backup'
 
 // ./index only after the stub: Bun resolves every static import before running any, so a static import here
@@ -28,7 +28,8 @@ function appDataWithCopy(): { appData: string; copy: string; database: string } 
 	return { appData, copy, database }
 }
 
-const rm: SetupBackupPorts['rm'] = (path, options) => promises.rm(path, options)
+/** Node's own. (The path is a Windows one, whatever the tests run on.) */
+const rm: SetupBackupPorts['rm'] = (path, options) => promises.rm(path.replaceAll('\\', sep), options)
 
 test("setup's copy is under Obsidian's localStorage on Windows only", () => {
 	expect(setupBackupFolder('win32', 'C:\\Users\\a\\AppData\\Roaming')).toBe('C:\\Users\\a\\AppData\\Roaming\\obsidian\\Local Storage\\leveldb-before-oxidian-setup')
