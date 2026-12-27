@@ -9,17 +9,19 @@
 
 	→ KEY: this module runs when Oxidian starts, so it imports nothing that loads pdf-lib or the dialogs:
 	  they arrive through `import('./dialogs/open')` the first time a tool runs (`register.test.ts`).
-	→ NOTE: the integrator calls `registerPdfTools(plugin)` from `features/pdf/index.ts`.
+	→ NOTE: the integrator calls `registerPdfTools(plugin, variables)` from `features/pdf/index.ts`.
 */
 
 import { FileView, Notice, Platform, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
+import type { VariablesService } from '../../variables/service'
 import { ocrAvailable } from '../ocr/assets'
 import { registerOcrPlace } from '../ocr/place'
 import { toolList, tools, type ToolId } from './catalog'
 import { forgetPasswords } from './passwords'
 import { obsidianScans, scanPointer } from './phone-scan'
 import { pickPdf } from './pick'
+import { annotationPainter } from './painter'
 import { registerAnnotationPainter } from './pdfjs-pages'
 import { registerOrganiseInSidebar } from './sidebar-organise'
 import { openToolsPage, PdfToolsView, pdfToolsViewType } from './page'
@@ -98,8 +100,11 @@ export async function runTool(id: ToolId, app: App, files: TFile[] = [], options
 /** Opens *Organise pages* on a PDF (the view's sidebar and menu call this). */
 export const openOrganise = (app: App, file: TFile, options: RunOptions = {}) => runTool('organise', app, [file], options)
 
-/** Registers the tools: the page, its ribbon icon, and a command per tool. */
-export function registerPdfTools(plugin: OxidianPlugin): void {
+/**
+ * Registers the tools: the page, its ribbon icon, and a command per tool.
+ * @param variables - the Variables feature's service, for the values in the texts of pictures
+ */
+export function registerPdfTools(plugin: OxidianPlugin, variables: VariablesService): void {
 	const { app } = plugin
 	plugin.registerView(pdfToolsViewType, (leaf) => new PdfToolsView(leaf, (id, files, photos) => void runTool(id, app, files, { photos })))
 	plugin.addRibbonIcon('lucide-file-cog', 'PDF tools', () => void openToolsPage(app))
@@ -108,8 +113,8 @@ export function registerPdfTools(plugin: OxidianPlugin): void {
 		plugin.addCommand({ id: `pdf-tool-${tool.id}`, name: `PDF tools: ${tool.name}`, icon: tool.icon, callback: () => void runTool(tool.id, app) })
 	}
 	plugin.register(forgetPasswords)
-	// Oxidian's annotations in *PDF to images* and the tools' previews, drawn by a module loaded on first use.
-	plugin.register(registerAnnotationPainter((context, target) => import('./annotation-painter').then((painter) => painter.paintAnnotations(app, context, target))))
+	// Oxidian's annotations in *PDF to images* and the tools' previews, drawn by modules loaded on first use.
+	plugin.register(registerAnnotationPainter(annotationPainter(plugin, variables)))
 	// The view's sidebar organises pages: its *Organise pages* tab and the Pages tab's page menu.
 	registerOrganiseInSidebar(plugin)
 	// OCR keeps its downloaded files in the plugin's folder and reads the *Languages* setting when it runs.

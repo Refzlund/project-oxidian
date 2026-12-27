@@ -13,7 +13,7 @@ import { isLayered, paintInk } from '../../drawings/stroke-ink'
 import { textLook } from '../../drawings/text-color'
 import { isAutoSized } from '../../drawings/text-size'
 import type { DisplayBox } from '../core/coords'
-import type { TextElement } from '../text-values/embeds'
+import type { TextElement } from '../text-values/shown'
 import type { PageMarks } from './layers'
 
 /*

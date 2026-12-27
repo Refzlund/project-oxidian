@@ -2,7 +2,7 @@
 	──────────────────────────────
 	  Oxidian's annotations in pictures
 	──────────────────────────────
-	The `AnnotationPainter` (`pdfjs-pages.ts`) that draws a PDF's companion-note annotations over a page PDF.js
+	How the `AnnotationPainter` (`painter.ts`) draws a PDF's companion-note annotations over a page PDF.js
 	rendered: *PDF to images* with annotations, and the tools' previews. It reuses the embeds' overlay
 	(`embed/layers.ts` places the marks, `embed/overlay.ts` draws them as an SVG), turned into pixels.
 
@@ -30,7 +30,19 @@ import { factsOf } from '../embed/picture'
 import { loadPdfLib } from '../render/pdfjs'
 import type { PdfDocument } from '../render/pdfjs-types'
 import { drawPiecesOnto, PiecePicture } from '../render/piece-picture'
+import type { ShownText } from '../save/save-context'
+import { mayShowValue } from '../text-values/note'
+import type { TextElement } from '../text-values/shown'
 import { paintedLayers, paintPasses, shownBox, viewportGeometry, type ViewportShape } from './annotation-marks'
+import type { ReadMarks } from './pdfjs-pages'
+
+/** What a page's marks hold, by the element. */
+interface MarkContent {
+	/** The placed pictures among them (`imageData`). */
+	images: ReadonlyMap<string, string>
+	/** What a text box or shape label says; as typed when missing. */
+	text?: ReadMarks['text']
+}
 
 /** Computed styles copied onto each element of the overlay before it becomes a picture. */
 const copiedStyles = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'fill-opacity', 'stroke-opacity'] as const
@@ -39,13 +51,26 @@ const copiedStyles = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'strok
  * Paints the companion note's annotations of one page over it.
  *
  * @param context - the canvas the page was rendered into, at `viewport`
- * @param target - `doc` is the PDF, for the parts of its pages moved onto this one (without it they're left out)
+ * @param target - `doc` is the PDF, for the parts of its pages moved onto this one (without it they're left out);
+ *   `marks` its annotations, when they are read already
+ * @param textsOf - what the texts among annotations read here say; without it they are drawn as typed
  */
-export async function paintAnnotations(app: App, context: CanvasRenderingContext2D, target: { path: string; page: number; viewport: ViewportShape; doc?: PdfDocument }): Promise<void> {
-	const annotations = await storedAnnotations(app, target.path)
+export async function paintAnnotations(
+	app: App,
+	context: CanvasRenderingContext2D,
+	target: { path: string; page: number; viewport: ViewportShape; doc?: PdfDocument; marks?: ReadMarks },
+	textsOf?: (annotations: readonly Annotation[]) => Promise<(element: TextElement) => ShownText>
+): Promise<void> {
+	const annotations = target.marks?.annotations ?? (await storedAnnotations(app, target.path))
 	if (!annotations.length) return
 	const marks = pageMarks(annotations, target.page, viewportGeometry(target.viewport), paintedLayers)
-	await paintMarks(context, marks, annotations, target, await imageData(app, marks, target.path))
+	let text = target.marks?.text
+	if (!text && textsOf) {
+		// (A page without a value on it needs none worked out, whatever the other pages hold.)
+		const shown = await textsOf(marks.elements.some((el) => mayShowValue((el as { text?: unknown }).text)) ? annotations : [])
+		text = (element) => shown(element).text
+	}
+	await paintMarks(context, marks, annotations, target, { images: await imageData(app, marks, target.path), text })
 }
 
 /** The placed annotations of a PDF's companion note, as far as the note is on this device; none without one. */
@@ -79,9 +104,8 @@ function canvasMatrix(viewport: ViewportShape): Matrix {
 
 /**
  * Paints a page's marks onto the picture of it, in their passes.
- * @param images - the placed pictures among them (`imageData`)
  */
-async function paintMarks(context: CanvasRenderingContext2D, marks: PageMarks, annotations: readonly Annotation[], target: { page: number; viewport: ViewportShape; doc?: PdfDocument }, images: ReadonlyMap<string, string>): Promise<void> {
+async function paintMarks(context: CanvasRenderingContext2D, marks: PageMarks, annotations: readonly Annotation[], target: { page: number; viewport: ViewportShape; doc?: PdfDocument }, content: MarkContent): Promise<void> {
 	if (!hasMarks(marks)) return
 
 	const { under, pieces, blended, over } = paintPasses(marks)
@@ -94,7 +118,7 @@ async function paintMarks(context: CanvasRenderingContext2D, marks: PageMarks, a
 		// (Moved parts go on the page once its originals are covered, under what's drawn over it.)
 		if (pass === blended && pieces.length && target.doc) await paintPieces(context, annotations, { ...target, doc: target.doc })
 		if (!hasMarks(pass)) continue
-		const picture = await pictureOf(pass, target.viewport, context.canvas.ownerDocument, images)
+		const picture = await pictureOf(pass, target.viewport, context.canvas.ownerDocument, content)
 		context.save()
 		context.globalCompositeOperation = blend
 		context.drawImage(picture, 0, 0, context.canvas.width, context.canvas.height)
@@ -135,9 +159,9 @@ async function imageData(app: App, marks: PageMarks, pdfPath: string): Promise<M
 }
 
 /** Marks drawn by the embeds' overlay and turned into a picture the size of the rendered page. */
-async function pictureOf(marks: PageMarks, viewport: ViewportShape, doc: Document, images: ReadonlyMap<string, string>): Promise<HTMLImageElement> {
+async function pictureOf(marks: PageMarks, viewport: ViewportShape, doc: Document, { images, text }: MarkContent): Promise<HTMLImageElement> {
 	const view = shownBox(viewport)
-	const svg = drawMarks(doc, marks, { view, page: { w: view.w, h: view.h }, paperClass: 'oxidian-on-paper theme-light', filter: 'none', imageUrl: (src) => images.get(src) ?? null })
+	const svg = drawMarks(doc, marks, { view, page: { w: view.w, h: view.h }, paperClass: 'oxidian-on-paper theme-light', filter: 'none', imageUrl: (src) => images.get(src) ?? null, text })
 	if (!svg) throw new Error('The overlay drew nothing for marks it was given')
 	svg.setAttribute('width', String(viewport.width))
 	svg.setAttribute('height', String(viewport.height))

@@ -34,7 +34,7 @@ import { paintMovedParts, storedAnnotations } from './annotation-painter'
 import { extractPdf, maxPictures, savedOnce, type ExtractedPdf, type ReadScan, type SavePicture } from './markdown-extract'
 import { derivedBase, extractBase, outputLabels, pageImageBase, pathParts, splitPartBase } from './naming'
 import { formatSize } from './options'
-import { canvasBytes, openPreview, renderPage } from './pdfjs-pages'
+import { canvasBytes, keptTexts, openPreview, renderPage } from './pdfjs-pages'
 import { markdownComments } from './markdown-comments'
 import { pictureShown, withMovedParts } from './markdown-pieces'
 import { canvasReencoder } from './reencode'
@@ -47,6 +47,9 @@ import { pageHasText, pagePicture, settingLanguages, startOcr, type OcrSession }
 import { makeSearchable, type SearchableResult } from '../ocr/searchable'
 import { OcrUnavailable } from '../ocr/download'
 import type { PdfDocument } from '../render/pdfjs-types'
+import { textNotes } from '../save/copy-choices'
+import type { WrittenTexts } from '../save/copy-deps'
+import type { TextElement } from '../text-values/shown'
 
 /** The passwords a result of `input` is written with: kept, as the original had them. */
 const keep = (input: InputPdf) => engine.passwordChoice(input.encryption.encrypted, input.passwords, true)
@@ -379,25 +382,36 @@ export interface ImagesOptions {
  *   isn't on this device and can't be downloaded
  */
 export async function imagesAction(app: App, input: InputPdf, options: ImagesOptions, progress: (text: string) => void): Promise<TFile[]> {
-	// Every note whole here first: the painter that draws each page reads them as previews do, leaving out what
-	// isn't downloaded (`annotation-painter.ts`), and pictures written without some annotations say nothing.
-	if (options.annotations) await readCompanion(app, input.file.path)
+	// Every note whole here first, and every page drawn from them: a page drawn as a preview is reads what is
+	// downloaded (`annotation-painter.ts`), and pictures written without some annotations say nothing.
+	const companion = options.annotations ? (await readCompanion(app, input.file.path)).companion : null
+	const annotations = companion ? placedAnnotations(companion) : []
 	const { folder, base } = besideOf(input.file)
 	// The folder is made with the first picture (`writeNewFile`), so a run that fails first leaves nothing.
 	const target = freePath(app, folder, `${base} (pages)`, '')
 	const preview = await openPreview(input.bytes, input.password)
 	const files: TFile[] = []
+	const texts: WrittenTexts = { notReady: new Set(), fromOtherNotes: false }
 	try {
+		const shown = await keptTexts(preview.doc, input.file.path, annotations)
+		/** What a text says in the picture of a page, noted for what is said of the pictures. */
+		const written = (page: PageNumber) => (element: TextElement) => {
+			const { text, ready, fromOtherNotes } = shown!(element)
+			if (!ready) texts.notReady.add(page)
+			texts.fromOtherNotes ||= fromOtherNotes
+			return text
+		}
 		for (const [i, page] of options.pages.entries()) {
 			progress(`Page ${page} (${i + 1} of ${options.pages.length})`)
-			const { canvas } = await renderPage(preview.doc, page, { scale: options.dpi / 72, annotations: options.annotations, path: input.file.path })
+			const { canvas } = await renderPage(preview.doc, page, { scale: options.dpi / 72, annotations: options.annotations, path: input.file.path, ...(shown ? { marks: { annotations, text: written(page) } } : {}) })
 			const bytes = await canvasBytes(canvas, options.format === 'png' ? 'image/png' : 'image/jpeg', 0.92)
 			files.push(await writeNewFile(app, target, pageImageBase(base, page, input.pages), options.format === 'png' ? 'png' : 'jpg', bytes))
 		}
 	} finally {
 		preview.close()
 	}
-	new Notice(`Saved ${files.length} ${files.length === 1 ? 'picture' : 'pictures'} in ${pathParts(target).base}.`)
+	const notes = textNotes('annotated', texts)
+	new Notice([`Saved ${files.length} ${files.length === 1 ? 'picture' : 'pictures'} in ${pathParts(target).base}.`, ...notes].join('\n'), notes.length ? 15_000 : undefined)
 	// Results open, as every tool's do (design → PDF tools): the first picture, the rest a click away in its folder.
 	if (files[0]) openResult(app, files[0])
 	return files

@@ -1,0 +1,217 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import type OxidianPlugin from '../../../main'
+import { doc, installDomGlobals } from '../../../testing/obsidian-dom'
+import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
+import { sheetLoading, type Result } from '../../variables/expression'
+import { VariablesService } from '../../variables/service'
+import { companionPathFor, emptyCompanion, writeCompanionNote } from '../core/companion'
+import type { Annotation } from '../core/types'
+import { FakeFile, fakeApp } from './fake-app'
+
+/*
+	The pictures of a PDF's pages say what its text boxes and shape labels show, as a print and a copy do: *PDF to images*
+	with annotations, from the companion note in the vault to the files written, and a tool's preview. Obsidian's app, the
+	PDF's pages and the canvas are stood in for: a canvas keeps the words of what is drawn on it, and is encoded as them.
+*/
+
+/** The notices shown. */
+const notices: string[] = []
+/** The PDF the tools open. */
+let opened: unknown
+mock.module('obsidian', () => ({
+	...obsidianStandIns,
+	Platform: { isMobile: false },
+	TFile: FakeFile,
+	Notice: class {
+		constructor(message: unknown) {
+			notices.push(String(message))
+		}
+	},
+	loadPdfJs: async () => ({ version: '5.3.34', OPS: {}, getDocument: () => ({ promise: Promise.resolve(opened) }) })
+}))
+const { imagesAction } = await import('./actions')
+const { openPreview, registerAnnotationPainter, renderPage } = await import('./pdfjs-pages')
+const { annotationPainter } = await import('./painter')
+
+/** A canvas holding the words drawn on it. */
+function wordsCanvas() {
+	const words: string[] = []
+	const canvas = { width: 0, height: 0, ownerDocument: doc, words, toBlob: (done: (blob: Blob) => void) => done(new Blob([words.join('\n')])), getContext: () => context }
+	const context = { canvas, fillRect() {}, save() {}, restore() {}, drawImage: (picture: { words: string[] }) => void words.push(...picture.words) }
+	return canvas
+}
+/** The markup behind each address made for a picture. */
+const markup = new Map<string, Blob>()
+/** A picture, loaded as the lines of text in its SVG. */
+class Picture {
+	src = ''
+	words: string[] = []
+	async decode() {
+		const svg = await markup.get(this.src)!.text()
+		this.words = [...svg.matchAll(/<tspan[^>]*>([^<]*)<\/tspan>/g)].map((m) => m[1])
+	}
+}
+
+const globals = globalThis as Record<string, unknown>
+const before = { window: globals.window, Image: globals.Image, XMLSerializer: globals.XMLSerializer }
+const urls = [spyOn(URL, 'createObjectURL').mockImplementation((blob) => (markup.set(`blob:${markup.size}`, blob as Blob), `blob:${markup.size - 1}`)), spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})]
+beforeAll(() => {
+	installDomGlobals()
+	const { createEl } = globals as { createEl: (tag: string, options?: object) => unknown }
+	Object.assign(globals, {
+		window: { setTimeout, clearTimeout },
+		Image: Picture,
+		XMLSerializer: (doc.defaultView as unknown as { XMLSerializer: unknown }).XMLSerializer,
+		createEl: (tag: string, options?: object) => (tag === 'canvas' ? wordsCanvas() : createEl(tag, options))
+	})
+})
+afterAll(() => {
+	for (const [name, value] of Object.entries(before)) {
+		if (value === undefined) delete globals[name]
+		else globals[name] = value
+	}
+	installDomGlobals()
+	for (const url of urls) url.mockRestore()
+	mock.module('obsidian', () => obsidianStandIns)
+})
+beforeEach(() => void (notices.length = 0))
+/** Takes the last vault's painter away. */
+let unregister = () => {}
+afterEach(() => unregister())
+
+/** A text box; each further down its page than the last by its `y` (which counts up from the page's foot). */
+const box = (id: string, text: string, y = 500, page = 1) => ({ id, type: 'text', page, map: 0, x: 72, y, w: 200, h: 20, text }) as unknown as Annotation
+
+/** A vault with `Paper.pdf` of three pages holding these annotations, and the painter registered as the plugin does. */
+function vault(annotations: Annotation[]) {
+	const listeners = new Map<string, Set<() => void>>()
+	const refs = new Map<object, () => void>()
+	const workspaceEvents = {
+		on(name: string, listener: () => void) {
+			const heard = listeners.get(name) ?? new Set()
+			listeners.set(name, heard.add(listener))
+			const ref = {}
+			refs.set(ref, () => heard.delete(listener))
+			return ref
+		},
+		offref: (ref: object) => refs.get(ref)?.()
+	}
+	const companionPath = companionPathFor('Paper.pdf')
+	const v = fakeApp({ 'Paper.pdf': new Uint8Array(1), 'Budget.md': '', [companionPath]: writeCompanionNote('---\nauthor: Ada\n---\n', { ...emptyCompanion(), annotations }, 'Paper.pdf') })
+	const properties: Record<string, object> = { 'Budget.md': { variables: { total: 1250 } }, [companionPath]: { author: 'Ada' } }
+	Object.assign(v.app.workspace, workspaceEvents)
+	Object.assign(v.app.metadataCache, { on: () => ({}), offref() {}, getFileCache: (file: { path: string }) => ({ frontmatter: properties[file.path] }), getFirstLinkpathDest: (name: string) => v.app.vault.getFileByPath(`${name}.md`) })
+	const show = { enabled: true, readingView: true, livePreview: true, typesetAnswers: 'never' }
+	const plugin = { app: v.app, settings: { data: { variables: show, math: show }, onChange: () => () => {} } } as unknown as OxidianPlugin
+	const service = new VariablesService(v.app as never)
+	unregister = registerAnnotationPainter(annotationPainter(plugin, service))
+
+	const page = (pageNumber: number) => ({
+		pageNumber,
+		rotate: 0,
+		view: [0, 0, 612, 792],
+		getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale, scale, rotation: 0, convertToPdfPoint: (x: number, y: number) => [x / scale, 792 - y / scale] }),
+		render: () => ({ promise: Promise.resolve() }),
+		cleanup() {}
+	})
+	opened = { numPages: 3, getPage: async (n: number) => page(n), destroy: async () => {} }
+	const file = v.file('Paper.pdf')
+	return {
+		v,
+		service,
+		/** Values that weren't ready have arrived. */
+		arrive() {
+			service.invalidate()
+			for (const heard of listeners.get('oxidian:values-arrived') ?? []) heard()
+		},
+		/** How many listeners wait for values. */
+		listening: () => listeners.get('oxidian:values-arrived')?.size ?? 0,
+		/** *PDF to images* with annotations: the words in each picture written, by page. */
+		async pictures(...pages: number[]): Promise<string[][]> {
+			const files = await imagesAction(v.app as never, { file, bytes: new Uint8Array(1), pages: 3 } as never, { pages, format: 'png', dpi: 72, annotations: true }, () => {})
+			return files.map(({ path }) => new TextDecoder().decode(v.bytesOf(path)!).split('\n'))
+		},
+		/** The words in a tool's preview of a page. */
+		async preview(page = 1): Promise<string[]> {
+			const { doc } = await openPreview(new Uint8Array(1))
+			return ((await renderPage(doc, page, { scale: 1, annotations: true, path: 'Paper.pdf' })).canvas as unknown as { words: string[] }).words
+		}
+	}
+}
+
+const typed = [box('a', 'By **{{author}}**', 700), box('b', 'Price: {{$price}} kr', 600), box('c', '6 * 7 =', 500), box('d', 'Total {{Budget$total}}', 400), box('set', '**$price = 40**', 700, 1), box('far', 'Also {{$price}}', 500, 3)]
+const shown = ['By Ada', 'Price: 40 kr', '6 * 7 = 42', 'Total 1250', '$price = 40']
+
+describe('text boxes and shape labels in the pictures of pages', () => {
+	test('*PDF to images* writes their values, also one given on another page', async () => {
+		const { pictures } = vault(typed)
+		expect(await pictures(1, 3)).toEqual([shown, ['Also 40']])
+	})
+
+	test('a tool’s preview shows them too, and says nothing', async () => {
+		const { preview } = vault(typed)
+		expect(await preview(1)).toEqual(shown)
+		expect(await preview(3)).toEqual(['Also 40'])
+		expect(notices).toEqual([])
+	})
+
+	test('so does a text on the only page that has one', async () => {
+		expect(await vault([box('a', 'By {{author}}', 500, 3)]).pictures(3)).toEqual([['By Ada']])
+	})
+})
+
+describe('what *PDF to images* says of the values in its pictures', () => {
+	const missing = (page: number) => `Look at page ${page} of the copy: a value in a text there wasn’t ready yet, so it’s missing. Try again in a little while.`
+	const fromOthers = 'The copy holds values from other notes, for anyone who opens it to read.'
+
+	test('that they are from other notes, only when one it wrote is', async () => {
+		const { pictures } = vault([box('a', 'By {{author}}'), box('b', 'Total {{Budget$total}}', 500, 2)])
+		await pictures(1)
+		expect(notices).toEqual(['Saved 1 picture in Paper (pages).'])
+		await pictures(1, 2)
+		expect(notices.at(-1)).toBe(`Saved 2 pictures in Paper (pages) 1.\n${fromOthers}`)
+	})
+
+	/** A vault whose page 2 reads a cell of a spreadsheet, whose answer a test sets. */
+	const reading = (text: string, first: Result) => {
+		const cell = { answer: first }
+		const made = vault([box('a', 'By {{author}}'), box('b', text, 500, 2)])
+		made.service.cellReader = () => cell.answer
+		return { ...made, cell }
+	}
+
+	test('nothing of one that is there within a few seconds: it is waited for, and so is what is worked out from it', async () => {
+		const { pictures, arrive, cell, listening } = reading('{{Budget:A1}} kr, Budget:A1 * 2 =', { error: sheetLoading })
+		setTimeout(() => {
+			cell.answer = { value: 7 }
+			arrive()
+		}, 150)
+		expect(await pictures(1, 2)).toEqual([['By Ada'], ['7 kr, Budget:A1 * 2 = 14']])
+		expect(notices.join()).not.toContain('Look at')
+		expect(listening()).toBe(0)
+	})
+
+	test('the page of one that takes too long, which isn’t waited for longer, however many pages there are', async () => {
+		const { pictures, listening } = reading('{{Budget:A1}} kr', { error: sheetLoading })
+		// (A second passes each time the clock is looked at.)
+		let clock = 0
+		const passing = spyOn(performance, 'now').mockImplementation(() => (clock += 1000))
+		try {
+			await pictures(1, 2, 3)
+			expect(notices.at(-1)).toContain(`\n${missing(2)}`)
+			expect(notices.at(-1)).not.toContain('page 1 ')
+			expect(clock).toBeLessThan(8000)
+			expect(listening()).toBe(0)
+		} finally {
+			passing.mockRestore()
+		}
+	})
+
+	test('a preview doesn’t wait: it shows what is there', async () => {
+		const { preview, listening } = reading('{{Budget:A1}} kr, by {{author}}', { error: sheetLoading })
+		const start = performance.now()
+		expect(await preview(2)).toEqual(['{{Budget:A1}} kr, by Ada'])
+		expect(performance.now() - start).toBeLessThan(1000)
+		expect(listening()).toBe(0)
+	})
+})

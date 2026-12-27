@@ -1,20 +1,15 @@
 import type { ParsedDrawing } from '@oxidian/drawing/format'
-import type { BoxElement, DrawingElement } from '@oxidian/drawing/model'
+import type { BoxElement } from '@oxidian/drawing/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
-import { drawingTextResults, plainDrawingText } from '../../drawings/text'
-import type { DrawingValues } from '../../drawings/values'
-import { isArriving, pendingJob } from '../../variables/expression'
-import { readsOtherNote, targetReadsOtherNote } from '../../variables/other-notes'
-import { scan } from '../../variables/scan'
 import type { VariablesService } from '../../variables/service'
 import type { ShownText } from '../save/save-context'
 import { arrange } from '../view/canvas-elements'
 import type { PdfViewContext, PdfViewExtension } from '../view/extensions'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { watch } from '../view/watch.svelte'
-import { plainText } from '../write/drawing-items'
 import { followTexts } from './follow'
 import { textsOnCanvas } from './note'
+import { shownWith, valuesThere } from './shown'
 
 /**
  * `{{variables}}` and `... =` answers in a PDF's text boxes (`note.ts`): keeps the values as `follow.ts` works them out
@@ -37,54 +32,17 @@ export function shownTexts(ctx: PdfViewContext): ((element: BoxElement) => Shown
 	const { plugin, session } = ctx
 	const service = services.get(session)
 	if (!service) return undefined
-	const { values } = session
-	const path = ctx.pdf?.store.path ?? ''
-	const fromOthers = otherNotesIn(service, path, values)
-	return ({ id, text = '' }) => {
-		const results = drawingTextResults(plugin, text, id, values)
-		const shown = plainDrawingText(plugin, service, text, id, path, values, plainText)
-		return {
-			text: shown,
-			ready: !!results && !results.some((result) => isArriving(result) || pendingJob(result)),
-			fromOtherNotes: !!results?.some((result) => 'value' in result) && fromOthers(text)
-		}
-	}
+	return shownWith(plugin, service, ctx.pdf?.store.path ?? '', session.values)
 }
 
 /**
- * Tells whether what a text shows comes from another note: it reads one itself, or it reads a `$variable` where
- * something of this PDF (another text box, its companion note) was given its value by one.
- */
-function otherNotesIn(service: VariablesService, path: string, values: DrawingValues | null): (text: string) => boolean {
-	const { isThisNote } = service.contextFor(path)
-	const assigned = !!values?.evaluation.assignments.some(({ expression }) => readsOtherNote(expression, isThisNote))
-	return (text) => {
-		if (assigned && text.includes('$')) return true
-		const { references, queries } = scan(text)
-		return references.some(({ target }) => targetReadsOtherNote(target, isThisNote)) || queries.some(({ expression }) => readsOtherNote(expression, isThisNote))
-	}
-}
-
-/** How long a copy waits for values that aren't ready, and how often it looks. */
-const longestWait = 4000
-const lookEvery = 100
-
-/**
- * Waits until the values of all of a view's text boxes and shape labels are there, a few seconds at most: a text scrolled
- * out of sight was never drawn, so its `{{…}}` are first asked for here. Answers that gave up aren't waited for.
+ * Waits until the values of all of a view's text boxes and shape labels are there, a few seconds at most (`valuesThere`):
+ * a text scrolled out of sight was never drawn, so its `{{…}}` are first asked for here.
  */
 export async function textsReady(ctx: PdfViewContext): Promise<void> {
 	const { plugin, session } = ctx
 	if (!services.has(session)) return
-	const arriving = ({ id, text }: DrawingElement & { text?: string }) => {
-		const results = drawingTextResults(plugin, text ?? '', id, session.values)
-		return !results || results.some(isArriving)
-	}
-	for (const until = performance.now() + longestWait; performance.now() < until; ) {
-		// (Every one is asked, so that all that's missing is fetched at once.)
-		if (!ctx.pdf || !textBoxes(ctx.pdf).elements.filter(arriving).length) return
-		await new Promise((resolve) => window.setTimeout(resolve, lookEvery))
-	}
+	await valuesThere(plugin, () => ctx.pdf && { texts: textBoxes(ctx.pdf).elements, values: session.values })
 }
 
 /**

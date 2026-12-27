@@ -105,7 +105,7 @@ export function followTexts(plugin: OxidianPlugin, service: VariablesService, no
  * it's drawn, from numbers and a clock any note's change draws afresh, so a print asking later would say another value
  * than the box still shows. Errors are asked again: a value may have arrived since.
  */
-function workedOutOnce(values: DrawingValues): DrawingValues {
+export function workedOutOnce(values: DrawingValues): DrawingValues {
 	const { evaluation } = values
 	const known = new Map<string, Result>()
 	const resolve: typeof evaluation.resolve = (target, position) => {

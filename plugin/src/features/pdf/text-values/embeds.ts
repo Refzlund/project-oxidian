@@ -1,15 +1,15 @@
-import type { BoxElement } from '@oxidian/drawing/model'
 import type OxidianPlugin from '../../../main'
 import { plainDrawingText } from '../../drawings/text'
 import type { DrawingValues } from '../../drawings/values'
 import type { VariablesService } from '../../variables/service'
 import { companionPathFor } from '../core/companion'
 import type { Annotation, PageGeometry, PageNumber } from '../core/types'
-import { pageGeometry } from '../render/pdfjs'
 import type { PdfDocument } from '../render/pdfjs-types'
-import { arrange, type Arrangement } from '../view/canvas-elements'
+import type { Arrangement } from '../view/canvas-elements'
 import { followTexts, type FollowedPdf, type Following } from './follow'
 import { mayShowValue, textsOnCanvas } from './note'
+import { pagesInColumn, readPages, unreadPages } from './pages'
+import type { TextElement } from './shown'
 
 /*
 	──────────────────────────────
@@ -27,9 +27,6 @@ import { mayShowValue, textsOnCanvas } from './note'
 	  a `$variable` assigned beside the text that reads it can be read in another order.
 */
 
-/** What is read of a text box or shape label. */
-export type TextElement = Pick<BoxElement, 'id' | 'text'>
-
 /** The values of one embed's texts. */
 export interface EmbedTexts {
 	/** The PDF's annotations as the embed is about to draw them, given each time they were read. */
@@ -39,9 +36,6 @@ export interface EmbedTexts {
 	/** The embed is gone, or shows another document. */
 	stop(): void
 }
-
-/** Where a page stands in for one that can't be read: a letter page. */
-const letter: PageGeometry = { mediaBox: [0, 0, 612, 792], cropBox: [0, 0, 612, 792], rotate: 0 }
 
 /** The values of every embedded PDF's texts, each document's shared by its embeds. */
 export class EmbedValues {
@@ -156,30 +150,15 @@ class SharedTexts {
 	 * changed text next draws its value.
 	 */
 	async #place(annotations: readonly Annotation[]): Promise<void> {
-		const { numPages } = this.doc
-		const pages = new Set([1, ...annotations.filter((a) => typeof (a as { text?: unknown }).text === 'string').map((a) => a.page)])
-		const unread = [...pages].filter((page) => page <= numPages && !this.#geometries.has(page))
+		const unread = unreadPages(this.doc, annotations, this.#geometries)
 		if (unread.length) {
-			await Promise.all(unread.map((page) => this.#measure(page)))
+			await readPages(this.doc, unread, this.#geometries, () => this.#stopped)
 			if (this.#stopped || annotations !== this.#annotations) return
 		}
 		const first = !this.#placed
-		// (The other pages hold no text: page 1's size stands in for theirs.)
-		const geometries = Array.from({ length: numPages }, (_, i) => this.#geometries.get(i + 1) ?? this.#geometries.get(1)!)
-		this.#placed = { annotations, arrangement: arrange(geometries, 0, { mode: 'column' }, annotations) }
+		this.#placed = { annotations, arrangement: pagesInColumn(this.doc, annotations, this.#geometries) }
 		if (first) this.#following.pdfChanged()
 		else this.#following.textsChanged()
-	}
-
-	/** Reads a page's size and turn. */
-	async #measure(page: PageNumber): Promise<void> {
-		try {
-			this.#geometries.set(page, pageGeometry(await this.doc.getPage(page)))
-		} catch (error) {
-			// (Recovered: its texts are read in the order they have on an upright page.)
-			if (!this.#stopped) console.error(`[Oxidian] PDFs: page ${page}'s size could not be read for the values on it`, error)
-			this.#geometries.set(page, letter)
-		}
 	}
 
 	/** What `followTexts` follows; null until the pages are read. */

@@ -7,13 +7,16 @@
 	when it closes: the documents are throwaway copies of bytes the tool is about to change.
 
 	→ KEY: Oxidian's own annotations (the companion note's) are drawn by the `AnnotationPainter` registered
-	  here (`annotation-painter.ts`, from `registerPdfTools`); without one, *With annotations* draws the
+	  here (`painter.ts`, from `registerPdfTools`); without one, *With annotations* draws the
 	  PDF's own annotations only (Acrobat's comments and stamps), and the dialogs say so.
 	→ GOTCHA: PDF.js takes over the buffer it is given, so it always gets a copy of the bytes.
 */
 
+import type { Annotation } from '../core/types'
 import { loadPdfLib, openPdf } from '../render/pdfjs'
 import type { PdfDocument, PdfPage, PageViewport } from '../render/pdfjs-types'
+import type { ShownText } from '../save/save-context'
+import type { TextElement } from '../text-values/shown'
 
 /** A PDF opened for a dialog's previews. */
 export interface PreviewDocument {
@@ -38,14 +41,26 @@ export async function openPreview(bytes: Uint8Array, password?: string): Promise
 	}
 }
 
-/**
- * Draws Oxidian's annotations for a page onto a rendered picture of it.
- *
- * @param context - the canvas the page was rendered into
- * @param viewport - PDF.js's viewport the page was rendered with (user space to the canvas)
- * @param doc - the PDF it's a page of, for the parts of its pages moved onto this one
- */
-export type AnnotationPainter = (context: CanvasRenderingContext2D, page: { path: string; page: number; viewport: PageViewport; doc: PdfDocument }) => Promise<void>
+/** A PDF's annotations as read once for every picture made of it, with what their texts say. */
+export interface ReadMarks {
+	annotations: readonly Annotation[]
+	/** What a text box or shape label says. */
+	text(element: TextElement): string
+}
+
+/** Draws Oxidian's annotations. */
+export interface AnnotationPainter {
+	/**
+	 * Draws a page's onto a rendered picture of it.
+	 *
+	 * @param context - the canvas the page was rendered into
+	 * @param page - `viewport` is PDF.js's the page was rendered with (user space to the canvas), `doc` the PDF it's a
+	 *   page of, and `marks` its annotations (read now when missing, their texts with the values there are)
+	 */
+	paint(context: CanvasRenderingContext2D, page: { path: string; page: number; viewport: PageViewport; doc: PdfDocument; marks?: ReadMarks }): Promise<void>
+	/** What the texts among a PDF's annotations say in pictures that are kept: values that aren't ready are waited for, a few seconds at most. */
+	keptTexts(doc: PdfDocument, path: string, annotations: readonly Annotation[]): Promise<(element: TextElement) => ShownText>
+}
 
 let painter: AnnotationPainter | null = null
 
@@ -64,6 +79,9 @@ export function registerAnnotationPainter(paint: AnnotationPainter): () => void 
 /** Whether Oxidian's own annotations can be drawn into pictures yet. */
 export const canPaintAnnotations = () => painter !== null
 
+/** What the texts among a PDF's annotations say in pictures that are kept (`AnnotationPainter.keptTexts`); undefined without a painter. */
+export const keptTexts = (...pdf: Parameters<AnnotationPainter['keptTexts']>) => painter?.keptTexts(...pdf)
+
 /** PDF.js's `AnnotationMode`: annotations' appearances off, or drawn as a reader shows them. */
 const annotationMode = { off: 0, shown: 1 } as const
 
@@ -77,6 +95,8 @@ export interface RenderOptions {
 	annotations?: boolean
 	/** The PDF's vault path, for Oxidian's annotations. */
 	path?: string
+	/** Oxidian's annotations and what their texts say, for pictures that are kept; read for each page when missing. */
+	marks?: ReadMarks
 	/** The paper colour under transparent pages; white by default (what a printed page shows). */
 	background?: string
 }
@@ -106,7 +126,7 @@ export async function renderPage(doc: PdfDocument, pageNumber: number, options: 
 	const params = { canvasContext: context, viewport, annotationMode: options.annotations ? annotationMode.shown : annotationMode.off }
 	try {
 		await page.render(params as Parameters<PdfPage['render']>[0]).promise
-		if (options.annotations && options.path && painter) await painter(context, { path: options.path, page: pageNumber, viewport, doc })
+		if (options.annotations && options.path && painter) await painter.paint(context, { path: options.path, page: pageNumber, viewport, doc, marks: options.marks })
 	} catch (error) {
 		// (Its memory is given back now, not when it's collected: a page that can't be drawn may be a huge one.)
 		canvas.width = canvas.height = 0

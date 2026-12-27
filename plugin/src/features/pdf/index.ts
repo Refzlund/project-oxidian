@@ -82,7 +82,7 @@ export function registerPdf(plugin: OxidianPlugin, variables: VariablesService):
 	registerLayerToggles(plugin, [snippetsTool.id])
 	// The PDF tools: their page, ribbon icon and commands, the view's *PDF tools* button, and how the tools that
 	// work in the view (*Sign*, *Redact*, *Save a copy*, *Print*) run there.
-	registerPdfTools(plugin)
+	registerPdfTools(plugin, variables)
 	plugin.register(registerPdfViewExtension(toolsExtension))
 	plugin.register(registerToolViewActions(app))
 	// The view type must exist before the switch, which opens PDFs already on screen and, on unload, hands them
