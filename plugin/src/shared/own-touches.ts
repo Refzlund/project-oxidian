@@ -17,6 +17,8 @@
 	  needs nothing.
 	→ GOTCHA: not `data-ignore-swipe`: Obsidian reads it only on HTML elements, and the drawing canvas is an
 	  `<svg>`. Writing it there throws nothing and does nothing. The inline style works on both.
+	→ NOTE: a surface that scrolls by finger (`pan-y`) but turns its own pages with a sideways stroke isn't found
+	  here: it carries `data-ignore-swipe` in its markup (the calendar's hours, `WeekView.svelte`).
 	→ GOTCHA: `touch-action` is not inherited, so the walk asks every ancestor, not just the touched element
 	  (on a drawing the touch lands on a stroke's `<path>`; the `none` is on the `<svg>` around it).
 */

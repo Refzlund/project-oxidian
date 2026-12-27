@@ -207,7 +207,8 @@
 		wheelLock = performance.now() + 400
 	}
 
-	// A quick sideways swipe of a finger moves a page (vertical swipes scroll as usual).
+	// A quick sideways swipe of a finger moves a page (vertical swipes scroll as usual). The hours carry `data-ignore-swipe`,
+	// so on a phone the same stroke doesn't slide Obsidian's sidebar out too (see `shared/own-touches.ts`).
 	let swipe: { x: number; y: number; t: number; id: number } | null = null
 	function swipeStart(e: PointerEvent) {
 		swipe = e.pointerType === 'touch' ? { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId } : null
@@ -304,7 +305,7 @@
 		</div>
 	</div>
 
-	<div class="oxc-week-scroll" bind:this={scroller} {onwheel} onpointerdown={swipeStart} onpointerup={swipeEnd}>
+	<div class="oxc-week-scroll" data-ignore-swipe="true" bind:this={scroller} {onwheel} onpointerdown={swipeStart} onpointerup={swipeEnd}>
 		<div class="oxc-week-body" style:height="{24 * hourHeight}px">
 			<div class="oxc-week-gutter oxc-week-hours" aria-hidden="true">
 				{#each hours as hour (hour)}
