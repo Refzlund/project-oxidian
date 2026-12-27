@@ -40,7 +40,7 @@ describe('a range as a table', () => {
 
 describe('a value as plain text, for paper', () => {
 	const target = { kind: 'property' as const, note: 'Budget', name: 'A1:B2' }
-	const text = (result: Parameters<typeof referenceText>[1], options?: string, service = noRenderers) =>
+	const text = (result: Parameters<typeof referenceText>[1], options?: string[], service = noRenderers) =>
 		referenceText(service, result, 'Budget:A1:B2', options === undefined ? target : { ...target, options }, 'Here.md')
 
 	test('a range is a line a row, error cells by their code', () => {
@@ -65,7 +65,7 @@ describe('a value as plain text, for paper', () => {
 		} as unknown as VariablesService
 		expect(text({ value: '55.6, 12.5' }, undefined, service)).toBe('Main Street 1')
 		expect(text({ value: 'wordless' }, undefined, service)).toBe('wordless')
-		expect(text({ value: '[[Logo.png]]' }, '200', service)).toBe('[[Logo.png]]')
+		expect(text({ value: '[[Logo.png]]' }, ['200'], service)).toBe('[[Logo.png]]')
 		expect(drawn).toEqual(['55.6, 12.5', 'wordless'])
 	})
 
