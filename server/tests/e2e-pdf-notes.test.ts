@@ -206,11 +206,14 @@ test('two notes of any other kind at one path stay two', async () => {
 });
 
 describe('a PDF that moved or went', () => {
+	/** As `noteWith`, made for a PDF of this size: `pdf` has 5 bytes. */
+	const madeFor = (size: number, ...lines: string[]) => noteWith(...lines).replace('"remaps":[]', `"remaps":[],"size":${size}`);
+
 	test('a first note for its old place goes to the new one', async () => {
 		await arthur.fs.rename(pdf, 'Read/Paper.pdf');
 		arthur.engine.fileRenamed(pdf, 'Read/Paper.pdf');
 		await arthur.engine.syncNow();
-		expect(await sent(carl, note, noteWith(stroke('c1')))).toMatchObject({ ok: true });
+		expect(await sent(carl, note, madeFor(5, stroke('c1')))).toMatchObject({ ok: true });
 		await world.settle();
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['c1'] });
 	});
@@ -224,7 +227,7 @@ describe('a PDF that moved or went', () => {
 			arthur.engine.fileRenamed(path, to);
 		}
 		await world.settle();
-		expect(await sent(basia, note, noteWith(stroke('b1')))).toMatchObject({ ok: true });
+		expect(await sent(basia, note, madeFor(5, stroke('b1')))).toMatchObject({ ok: true });
 		await online(carl);
 		await world.settle();
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['a1', 'b1'] });
@@ -240,7 +243,7 @@ describe('a PDF that moved or went', () => {
 		arthur.fs.put(there, noteWith(stroke('a2')));
 		await world.settle();
 
-		expect(await sent(basia, note, noteWith(stroke('b1')))).toMatchObject({ ok: false, code: 'path-taken' });
+		expect(await sent(basia, note, madeFor(5, stroke('b1')))).toMatchObject({ ok: false, code: 'path-taken' });
 		// (What the server has in memory is what is stored.)
 		const core = world.server.core(world.vault);
 		const { fileId } = (await arthur.engine.api.snapshot()).files.find(({ path }) => path === there)!;
@@ -248,12 +251,28 @@ describe('a PDF that moved or went', () => {
 		expect(core['segments'].text(fileId)).not.toContain('"b1"');
 		expect(stored()).toEqual(['a2']);
 
-		await sent(basia, `${pdf}.annotations (conflict Basia's laptop 2026-12-24 0900).md`, noteWith(stroke('b1')));
+		await sent(basia, `${pdf}.annotations (conflict Basia's laptop 2026-12-24 0900).md`, madeFor(5, stroke('b1')));
 		await world.settle();
 		expect(stored()).toEqual(['a2', 'b1']);
 		await online(carl);
 		await world.settle();
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ [note]: ['a1'], [there]: ['a2', 'b1'] });
+	});
+
+	test('the first note of another PDF at its old place stays there, also when it comes before its PDF', async () => {
+		await withNote('a1');
+		for (const path of [pdf, note]) {
+			const to = path.replace('Papers/', 'Read/');
+			await arthur.fs.rename(path, to);
+			arthur.engine.fileRenamed(path, to);
+		}
+		await world.settle();
+		expect(await sent(basia, note, madeFor(7, stroke('b1')))).toMatchObject({ ok: true });
+		basia.fs.put(pdf, 'another');
+		await world.settle();
+		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['a1'], [note]: ['b1'] });
+		// (And one made for the first PDF still goes to that.)
+		expect(await sent(carl, note, madeFor(5, stroke('c1')))).toMatchObject({ ok: false });
 	});
 
 	test('one for a PDF that was deleted is kept', async () => {

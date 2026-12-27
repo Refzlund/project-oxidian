@@ -1,5 +1,5 @@
 import { changeBetween, textFromUpdate } from '@oxidian/notes';
-import { joinPdfNotes, pdfOfNote, type Deleted, type JoinedPdfNotes } from '@oxidian/notes/pdf-notes';
+import { joinPdfNotes, pdfOfNote, pdfSizeIn, type Deleted, type JoinedPdfNotes } from '@oxidian/notes/pdf-notes';
 import { parseConflictName } from '@oxidian/paths';
 import { SyncError, type CommitOp } from '@oxidian/protocol';
 import type { Reader } from './access';
@@ -55,10 +55,12 @@ export class PdfNotes {
 	/** A new note of a person's device, before it's made: `NoteSink.annotations`. */
 	arrives(reader: Reader, device: string | null, op: NoteOp, updates: Uint8Array[], isUnsure: () => boolean, live: Live): Annotations | null {
 		if (reader.agent) return null;
-		const place = this.placeOf(reader, op.path);
+		const plain = parseConflictName(op.path)?.original ?? op.path;
+		if (pdfOfNote(plain) === null) return null;
+		const text = textIn(updates);
+		const place = this.placeOf(reader, plain, pdfSizeIn(text));
 		if (!place) return null;
 		const atOnce = !this.sharing.newFileHeld(place.pdf);
-		const text = textIn(updates);
 		const sent = asMade(reader, op, op.path, text, this.now());
 		const there = asMade(reader, op, place.path, text, this.now());
 		const mayStandIn = (from: FileRow[], into: FileRow) => {
@@ -86,22 +88,23 @@ export class PdfNotes {
 	}
 
 	/**
-	 * Where a new annotations note belongs: beside its PDF, also when that moved while the note was on its way. A conflict copy of one,
-	 * which devices make that don't know `CommitResult.joined`, belongs where the note itself is.
+	 * Where a new annotations note belongs: beside its PDF, also when that moved while the note was on its way.
+	 * → GOTCHA: another PDF may have come to the old place, or be on its way there. Only the size it was made for tells which one is meant.
+	 * @param plain - where its device has it; of a conflict copy, which devices make that don't know `CommitResult.joined`, where the note itself is
+	 * @param size - of the PDF it was made for; null when it doesn't say
 	 * @returns null for any other note, and for one whose PDF its person doesn't see
 	 */
-	private placeOf(reader: Reader, path: string): { path: string; pdf: FileRow } | null {
-		const plain = parseConflictName(path)?.original ?? path;
+	private placeOf(reader: Reader, plain: string, size: number | null): { path: string; pdf: FileRow } | null {
 		const pdfPath = pdfOfNote(plain);
 		if (pdfPath === null) return null;
 		const here = this.files.seenAt(reader, pdfPath);
-		if (here) return { path: plain, pdf: here };
+		if (here && (size === null || here.size === size)) return { path: plain, pdf: here };
 
 		const [moved] = this.sql.all<FileRow>(
 			"SELECT f.* FROM log l JOIN files f ON f.file_id = l.file_id WHERE l.action = 'rename' AND l.from_path = ? AND f.deleted = 0 ORDER BY l.seq DESC LIMIT 1",
 			pdfPath
 		);
-		if (!moved || this.files.seenAt(reader, moved.path)?.file_id !== moved.file_id) return null;
+		if (!moved || size === null || moved.size !== size || this.files.seenAt(reader, moved.path)?.file_id !== moved.file_id) return here ? { path: plain, pdf: here } : null;
 		return { path: moved.path + plain.slice(pdfPath.length), pdf: moved };
 	}
 

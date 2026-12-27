@@ -132,6 +132,13 @@ export function idsIn(text: string): Set<string> {
 	return new Set([...(block?.closed ? readBlock(text, block).shown.keys() : []), ...readLines(text).map(({ id }) => id)]);
 }
 
+/** How large the PDF is that an annotations note was made for (bytes), as its header says; null when it doesn't. */
+export function pdfSizeIn(text: string): number | null {
+	const block = findFencedBlocks(text, pdfNoteLanguage)[0];
+	const size = block?.closed ? readBlock(text, block).header?.value?.size : undefined;
+	return typeof size === 'number' ? size : null;
+}
+
 /** Whether `from` has a mark or comment that `into` may have had once: they have others in common, and not all deletions are known. */
 function mayBringBack(into: string, from: string, deleted: Deleted): boolean {
 	if (deleted.complete) return false;
