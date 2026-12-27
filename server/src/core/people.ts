@@ -494,6 +494,12 @@ export class People {
 		});
 	}
 
+	/** Whether a code is one that can still be claimed. */
+	canClaim(code: string, recoveryHash?: string): boolean {
+		const invite = this.findInvite(code, recoveryHash)?.invite;
+		return !!invite && !invite.used && invite.expires >= this.now();
+	}
+
 	/**
 	 * @description The answer an invite already gave, when the same device claims it again: the setup program
 	 *   retrying a claim whose answer it never got back. Only for the device the invite made (`invites.used_by`),

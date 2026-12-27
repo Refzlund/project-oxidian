@@ -136,7 +136,18 @@ export class AgentPrivacy {
 		// (Notes that show it only perhaps close it where they're Private, and open nothing.)
 		const naming = all.filter((by) => !by.inDoubt || by.open < by.notes.length);
 		if (!naming.length) return this.wasPrivate(row.file_id) ? 'unread' : 'open';
-		return naming.every((by) => by.open === by.notes.length) || naming.some((by) => !by.inDoubt && by.open > 0 && this.surelyMeans(by.target, row)) ? 'open' : 'private';
+		if (naming.every((by) => by.open === by.notes.length) || naming.some((by) => !by.inDoubt && by.open > 0 && this.surelyMeans(by.target, row))) return 'open';
+		// (By notes alone that can't be read, it can't be told either: whoever made the picture and has those keeps it.)
+		return naming.some((by) => this.isPrivateBy(by, row.owner)) ? 'private' : 'unread';
+	}
+
+	/** Whether one of somebody's notes with an embed is surely Private. Kept, as `openOf`. */
+	private isPrivateBy({ target, inDoubt, notes, areNotes }: NamedBy, owner: string): boolean {
+		const isSure = (note: NoteRef) => {
+			const row = getFile(this.sql, note.file_id)!;
+			return this.sharing.keptClosed.of(row.file_id)?.says === 'private' || this.itself(row, '') === 'private';
+		};
+		return areNotes ? this.sharing.attachments.ofName(baseName(target), `private ${owner} ${inDoubt} ${target}`, () => notes.some(isSure)) : notes.some(isSure);
 	}
 
 	/** How many of somebody's notes with an embed aren't Private to an agent. Kept (attachments.ts), as many files may go by the same notes. */
@@ -228,6 +239,23 @@ export class AgentPrivacy {
 			this.byName.set(name, (this.byName.get(name) ?? []).filter((e) => e.noteId !== noteId));
 		}
 		for (const target of now) addTo(this.byName, noteId, target);
+	}
+
+	/** The names that end so of what is embedded. */
+	namesEnding(end: string): string[] {
+		return [...this.embedded()].flatMap(([name, embeds]) => (embeds.length && name.endsWith(end) ? [name] : []));
+	}
+
+	/** One embed is about to be kept of a note, in place of one (`was`) or beside all it has. (`embedsChanged` goes through every one of them.) */
+	embedIs(noteId: string, was: string | null, now: string): void {
+		const name = (target: string) => baseName(plain(withoutDoubt(target)));
+		this.sharing.embedAccess.embeddingAs((was === null ? [now] : [was, now]).map(name));
+		if (!this.byName) return;
+		const without = (target: string) => this.byName!.set(name(target), this.embeddedAs(name(target)).filter((e) => e.noteId !== noteId || e.written !== target));
+		if (was !== null) without(was);
+		// (It may be there already.)
+		without(now);
+		addTo(this.byName, noteId, now);
 	}
 
 	/**
@@ -327,6 +355,21 @@ export class AgentPrivacy {
 		if (saysOf(note) !== saysOf(after) || had.join('\n') !== next.join('\n')) return [note.file_id, ...this.picturesOf(note, editor, next)];
 		// As Private as before, and embedding the same: only a rule can go by what changed.
 		return byOthers(note, editor) || this.sharing.keptClosed.of(note.file_id) ? [note.file_id] : [];
+	}
+
+	/** Whether a note is kept from agents by what it says itself `after` a change, and wasn't `before` it. */
+	closesTo(before: FileRow, after: FileRow): boolean {
+		return saysOf(before) === 'open' && saysOf(after) !== 'open';
+	}
+
+	/** Whether no note was found that shows a picture, or did when it was Private. */
+	isUnshown(row: FileRow): boolean {
+		return !this.notesNaming(row).length && !this.wasPrivate(row.file_id);
+	}
+
+	/** Whether an agent without Private files sees a file. */
+	isSeen(row: FileRow): boolean {
+		return this.toTell().some((reader) => this.seenBy(reader, row) === 'seen');
 	}
 
 	/** The agents working now that don't see Private files: the ones there is something to tell. */
@@ -505,8 +548,10 @@ export class AgentPrivacy {
 		const row = getFile(this.sql, id);
 		const seen = agents.map((reader) => this.seenBy(reader, row));
 		if (!row) return { by: 'system', stood: null, seen, embedded: false };
-		// A note nobody ever read before says nothing of what its person wants: it goes by its first reading.
-		const by = editor === null || (editor === REREAD && !row.facts) ? 'system' : byOthers(row, editor) ? 'other' : 'owner';
+		// A note nobody ever read before says nothing of what its person wants, nor does a picture that no note was found to show: it goes by its
+		// first reading.
+		const isFirst = editor === REREAD && (this.isNote(row) ? !row.facts : this.isUnshown(row));
+		const by = editor === null || isFirst ? 'system' : byOthers(row, editor) ? 'other' : 'owner';
 		// What someone invited would get matters only when it isn't its owner's change.
 		const stood: Standing = by === 'other' ? this.standing(row, by) : { says: this.itself(row, ''), level: 'edit' };
 		return { by, stood, seen, embedded: !this.isNote(row) && this.notesNaming(row).length > 0 && this.saysPrivate(row, '') };
@@ -560,7 +605,7 @@ export class AgentPrivacy {
 	 */
 	private standing(row: FileRow, by: Change['by']): Standing {
 		const says = this.itself(row, '');
-		return { says: says === 'unread' && by !== 'owner' && !this.isNote(row) ? 'private' : says, level: this.sharing.newcomerStands(row), itself: this.sharing.newcomerSays(row) };
+		return { says: says === 'unread' && by !== 'owner' && this.wasPrivate(row.file_id) ? 'private' : says, level: this.sharing.newcomerStands(row), itself: this.sharing.newcomerSays(row) };
 	}
 
 	/**

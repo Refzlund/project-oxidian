@@ -45,6 +45,7 @@ import {
 	type ServerMessage,
 	type SubscriptionSpec,
 	type UnreadNote,
+	type UpdateLeft,
 	type WidgetCommand,
 	type Agent,
 	type AgentChanges,
@@ -97,7 +98,7 @@ import { Files } from './files';
 import { FIRST_READ_PAGE, FirstReads } from './first-read';
 import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
-import { FactsReread, UNREAD_NOTES, type NoteReread } from './facts-reread';
+import { FactsReread, type NoteReread } from './facts-reread';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { namesInEdit, namesInFacts, PUT_ASIDE } from './last-shown';
@@ -261,8 +262,6 @@ export class VaultCore {
 	private readonly agentFiles: AgentFiles;
 	/** Stored notes' facts read again once after the reader changed (facts-reread.ts). */
 	private readonly factsReread: FactsReread;
-	/** The same over the notes that couldn't be read alone. */
-	private readonly unreadReread: FactsReread;
 	readonly configDir: string;
 	private readonly now: () => number;
 
@@ -371,8 +370,8 @@ export class VaultCore {
 			this.people.agents.changed(reader.agent, row.file_id, action, row.path, from);
 			this.nudge('agents', reader.person);
 		};
-		this.factsReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId));
-		this.unreadReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId), UNREAD_NOTES);
+		this.factsReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId), [this.sharing.shownLater]);
+		this.sharing.shownLater.isReading = () => this.factsReread.pending();
 	}
 
 	/**
@@ -388,7 +387,7 @@ export class VaultCore {
 			this.enforceOpen();
 			this.announceHead();
 		}
-		if (this.factsReread.step() + this.unreadReread.step() > 0) {
+		if (this.factsReread.step(this.meter) > 0) {
 			this.enforceOpen();
 			this.announceHead();
 		}
@@ -403,6 +402,21 @@ export class VaultCore {
 		this.deliverSubs();
 		this.sendDueWakes();
 		this.forgetOldCommands();
+	}
+
+	/**
+	 * Somebody comes in, or an access: notes that are being read again are read first, about two thousand at most, so that they get no file
+	 * that leaves them when all are (shown-later.ts).
+	 */
+	private readFirst(): void {
+		for (let ticks = 0; ticks < 100 && this.factsReread.pending(); ticks++) this.tick();
+	}
+
+	/** A note is about to be edited, perhaps before it was read again. */
+	private readBefore(fileId: string): void {
+		if (!this.factsReread.first(fileId)) return;
+		this.enforceOpen();
+		this.announceHead();
 	}
 
 	/** What only the alarm does, after its `tick`: nobody's request waits for it. */
@@ -421,7 +435,7 @@ export class VaultCore {
 	nextDue(): number | null {
 		const wake = this.sql.all<{ t: number | null }>('SELECT MIN(wake_due) AS t FROM devices WHERE wake_due IS NOT NULL')[0]?.t ?? null;
 		const logDue = this.sql.all<{ t: number | null }>('SELECT MIN(log_due) AS t FROM files WHERE log_due IS NOT NULL')[0]?.t ?? null;
-		const reread = this.factsReread.pending() || this.unreadReread.pending() ? this.now() : null;
+		const reread = this.factsReread.pending() ? this.now() : null;
 		const due = [this.sharing.nextDue(), this.subs.nextDue(), wake, this.gcAt(), logDue, reread, this.nudgeDue(), this.agentPrivacy.nextDue(), this.people.agents.nextExpiry(), this.files.repeats.nextDue()].filter((t): t is number => t !== null);
 		return due.length ? Math.min(...due) : null;
 	}
@@ -487,6 +501,7 @@ export class VaultCore {
 
 	/** Replaces a note's whole text with new segments, as the server's own layout change. */
 	private rewriteNote(reader: Reader, fileId: string, text: string): void {
+		this.readBefore(fileId);
 		const row = getFile(this.sql, fileId)!;
 		const layout = this.sql.tx(() => {
 			const r = this.segments.rewrite(fileId, text, row.path, !!row.private);
@@ -722,6 +737,7 @@ export class VaultCore {
 		// The same device claiming again (its first answer was lost): the same ids, and nobody is told twice.
 		const again = this.people.claimedBefore(code, publicKey, recoveryHash, phone === true);
 		if (again) return again;
+		if (this.people.canClaim(code, recoveryHash)) this.readFirst();
 		const joined = this.sql.tx(() => {
 			const j = this.people.claim(code, personName, deviceName, publicKey, recoveryHash, phone === true);
 			this.sharing.addPerson(j.personId);
@@ -948,6 +964,12 @@ export class VaultCore {
 		return reader.agent ? [] : this.sharing.unreadNotes.of(reader.person);
 	}
 
+	/** How many of the caller's files others don't get any more since every note was read again (shown-later.ts); null: there's nothing to say. */
+	leftOthers(p: Principal): UpdateLeft | null {
+		const reader = this.people.authorize(p);
+		return reader.agent ? null : this.sharing.shownLater.leftOf(reader.person);
+	}
+
 	/** What becomes of a file that is there and holds now what another one held, by its device (`OverAnswer`). */
 	over(p: Principal, { fileId, mayBe, alike, ...is }: OverRequest): OverAnswer {
 		const reader = this.people.authorize(p);
@@ -1109,6 +1131,8 @@ export class VaultCore {
 	}
 
 	agentCreate(p: Principal, req: AgentCreateRequest, secretHash: string): Agent {
+		this.people.authorize(p);
+		this.readFirst();
 		const agent = this.people.agents.create(this.people.authorize(p), req, secretHash, p.device);
 		this.sharing.agentMade.forget();
 		if (agent.hiddenExact) this.folderState.markChosen(p.person);
@@ -1146,7 +1170,7 @@ export class VaultCore {
 	 */
 	tellRescoped(): void {
 		// (Never whoever else is here, nor the access: only its person can do something about it.)
-		for (const person of new Set([...this.sharing.agentMade.takeNews(), ...this.sharing.lastShown.takeNews(), ...this.sharing.unreadNotes.takeNews()])) this.nudge('held', person);
+		for (const person of new Set([...this.sharing.agentMade.takeNews(), ...this.sharing.lastShown.takeNews(), ...this.sharing.unreadNotes.takeNews(), ...this.sharing.shownLater.takeNews()])) this.nudge('held', person);
 		const told = this.agentPrivacy.tellTurned();
 		if (this.files.writeRescopes()) this.enforceOpen();
 		else if (!told) return;
@@ -2201,6 +2225,7 @@ export class VaultCore {
 	proposeLayout(p: Principal, fileId: string, base: number, replace: string[], svs: string[], updates: string[]): { layout: number; keys: string[] } {
 		const reader = this.people.authorize(p);
 		if (this.readable(reader, fileId) !== 'edit') throw new SyncError('forbidden');
+		this.readBefore(fileId);
 		const row = getFile(this.sql, fileId)!;
 		this.folderState.beforeWrite(reader, p.device, row.path, 'edit');
 		const result = this.sql.tx(() => {
@@ -2234,9 +2259,11 @@ export class VaultCore {
 		this.sharing.lastShown.lettingGo(row, facts.facts, editor);
 		// Private or not now, for agents too: the note, and the pictures it embedded and embeds.
 		this.agentPrivacy.telling(this.agentPrivacy.touchedBy(row, facts.facts, editor), editor, () => {
+			const added = editor === REREAD ? [] : this.sharing.shownLater.added(row, facts.facts);
 			this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, row.file_id);
-			this.sharing.changed(row.file_id, editor);
-			if (embeds.join('\n') !== embedsBefore.join('\n')) this.sharing.setEmbeds(row.file_id, embeds, editor);
+			// (Which files it shows beside its embeds says nothing of the note itself.)
+			if (editor !== REREAD || !sameBut(SHOWN, row.facts, facts.facts)) this.sharing.changed(row.file_id, editor);
+			if (embeds.join('\n') !== embedsBefore.join('\n') || added.length) this.sharing.setEmbeds(row.file_id, embeds, editor, added);
 		});
 	}
 
@@ -2255,15 +2282,23 @@ export class VaultCore {
 			if (!row || row.deleted || row.kind !== 'note') return { changed: false, chars: 0 };
 			const read = this.segments.reread(fileId, row.path);
 			if (read.facts.facts === row.facts) return { changed: false, chars: read.chars };
-			if (sameButReader(row.facts, read.facts.facts)) {
+			if (sameBut(['reader'], row.facts, read.facts.facts)) {
 				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', read.facts.facts, fileId);
 				// A view reads facts from an older reader as unread (filter-vault.ts): these now read as current.
 				this.subs.touched(fileId);
 				return { changed: false, chars: read.chars };
 			}
-			this.noteFactsChanged(REREAD, row, read.facts);
-			this.subs.touched(fileId);
-			return { changed: true, chars: read.chars };
+			const { shownLater } = this.sharing;
+			if (shownLater.closesLast(row, read.facts.facts)) return { changed: false, chars: read.chars };
+			if (sameBut(SHOWN, row.facts, read.facts.facts) && this.sharing.keepsLater(row, read.facts.facts, embedsOf(read.facts.facts))) {
+				this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', read.facts.facts, fileId);
+				return { changed: false, chars: read.chars };
+			}
+			shownLater.reading(() => this.agentPrivacy.picturesOf(row, REREAD, embedsOf(read.facts.facts)), () => this.noteFactsChanged(REREAD, row, read.facts));
+			// (Which files it shows beside its embeds is nothing that a view reads, and takes nothing from anybody yet.)
+			const changed = !sameBut(SHOWN, row.facts, read.facts.facts);
+			if (changed) this.subs.touched(fileId);
+			return { changed, chars: read.chars };
 		});
 	}
 
@@ -2366,8 +2401,8 @@ export class VaultCore {
 			// Connected while an agent works: told when it stops, as the devices that saw it start are.
 			if (!reader.agent) this.watchWork(reader.person);
 			// Something came into their list while none of their devices was there to hear of it. (Each tells of the same once.)
-			const { leftClosed, agentMade, lastShown, unreadNotes } = this.sharing;
-			if (!reader.agent && (leftClosed.hasList(reader.person) || agentMade.hasWaiting(reader.person) || lastShown.hasWaiting(reader.person) || unreadNotes.mayHave(reader.person)))
+			const { leftClosed, agentMade, lastShown, unreadNotes, shownLater } = this.sharing;
+			if (!reader.agent && (leftClosed.hasList(reader.person) || agentMade.hasWaiting(reader.person) || lastShown.hasWaiting(reader.person) || unreadNotes.mayHave(reader.person) || shownLater.leftOf(reader.person)))
 				conn.send(JSON.stringify({ t: 'changed', what: 'held' } satisfies ServerMessage));
 			return;
 		}
@@ -2519,6 +2554,7 @@ export class VaultCore {
 	 */
 	/** `source`: the device (or widget key) the change came from, for history; null keeps no version (a restore). */
 	private applyNoteUpdates(reader: Reader, fileId: string, parts: [string, Uint8Array][], from: Conn | null, source: string | null): void {
+		this.readBefore(fileId);
 		const row = getFile(this.sql, fileId);
 		if (!row || row.kind !== 'note' || row.deleted) throw new SyncError('not-found');
 		const level = this.sharing.level(reader, row);
@@ -2771,19 +2807,21 @@ function safeJson(text: string): unknown {
 	}
 }
 
+/** What facts say besides what the note itself is: the files it shows beside its embeds, and which reader read it. */
+const SHOWN = ['reader', 'shows'];
+
 /**
- * @description Whether two facts texts say the same but for the reader version they carry (`reader`, @oxidian/
+ * @description Whether two facts texts say the same but for some of their fields: the reader version they carry (`reader`, @oxidian/
  *   metadata `stamp`), as facts kept before the stamp and the same facts read again do. Anything else, an
  *   unreadable text included, reads as a real change (`rereadFacts` then works sharing out again).
  * @param kept - a note's stored facts (null: none)
  * @param read - its facts read again
  */
-function sameButReader(kept: string | null, read: string): boolean {
+function sameBut(fields: readonly string[], kept: string | null, read: string): boolean {
 	const unstamped = (text: string): string | null => {
 		const facts = safeJson(text);
 		if (!facts || typeof facts !== 'object' || Array.isArray(facts)) return null;
-		const { reader: _reader, ...rest } = facts as Record<string, unknown>;
-		return JSON.stringify(rest);
+		return JSON.stringify(Object.fromEntries(Object.entries(facts).filter(([field]) => !fields.includes(field))));
 	};
 	if (kept === null) return false;
 	const a = unstamped(kept);

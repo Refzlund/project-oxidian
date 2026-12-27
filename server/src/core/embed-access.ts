@@ -48,12 +48,17 @@ interface Limit {
 	/** What it is lifted to at `loosen_at`, or, without that, once the notes it waits for are open to them; null: nothing waits. */
 	pending: Level | null;
 	loosen_at: number | null;
-	/** It stays until the owner shares the file. */
+	/** It stays until the owner shares the file (`HELD`), or it is none (`KEEPS`). */
 	held: number;
 }
 
 /** Somebody other than the owner would have lifted a limit. */
 const HELD = 1;
+/**
+ * They keep what they had of a file though no note of its owner's gives it to them, as there is work of theirs in it (shown-later.ts): the
+ * row stands until one does. By then they have it as anybody may, and closed after that it's closed to them too.
+ */
+const KEEPS = 2;
 /** The one list of no notes, as what is found by a list is kept by it (`notesOf`). */
 const NONE: readonly string[] = [];
 
@@ -100,6 +105,12 @@ interface Embed {
 interface Ending {
 	files: Embeddable[];
 	byPath: Embeddable[];
+}
+
+/** How somebody's notes find the files of a name: by an end of their path, and whether they have one. */
+interface Finding {
+	withEnd: (end: string) => Ending;
+	has: (file: Embeddable) => boolean;
 }
 
 /** What the embeds in one person's notes that end in a file name mean, by the ids of those notes. */
@@ -160,6 +171,8 @@ export class EmbedAccess {
 	private readonly embeds = new Map<string, Embed[]>();
 	/** What those mean, by whose notes they're in, until they or the files of that name change. */
 	private readonly meanings = new Map<string, Map<string, Meanings>>();
+	/** Whether anybody keeps a file (`KEEPS`); null until that's looked up. */
+	private anyKept: boolean | null = null;
 	/** Notes, while many files are worked out at once (`together`). */
 	private read: { notes: Map<string, FileRow | null> } | null = null;
 	/** Somebody sees a file from now on, or no more, and the embeds of its name haven't been looked at since (`seen`). */
@@ -216,9 +229,15 @@ export class EmbedAccess {
 	 * @param editor - whose change it is; null: nobody's
 	 */
 	settle(row: FileRow, person: string, gives: NowAndSoon, editor: string | symbol | null, { joins, via, maker, was, naming = this.naming(row) }: Settling = {}): void {
-		const had = this.of(row.file_id, person);
+		let had = this.of(row.file_id, person);
 		if (!had && !naming.all.length && !joins && this.host.keptToCome(row.file_id) === 'edit') return;
 		const by = this.byNotes(naming, person);
+		if (had?.held === KEEPS) {
+			// (Until its owner's notes name it again, as after it was moved, nothing of theirs says anything of it.)
+			if (by.now === 'hidden' || !naming.all.length) return;
+			this.forget(person, row.file_id);
+			had = null;
+		}
 		const to = (level: Level, more: Partial<Pick<Limit, 'pending' | 'loosen_at' | 'held'>> = {}) => this.set(row, person, { level, pending: null, loosen_at: null, held: 0, ...more }, was);
 		if (!had) {
 			// What they have already stays theirs. More of a file that is kept from whoever is invited next waits for its owner's share.
@@ -347,8 +366,12 @@ export class EmbedAccess {
 
 	/** A note's embeds are about to change, or to be looked for from elsewhere as the note is moved. */
 	embedding(noteId: string, targets: readonly string[] = []): void {
-		for (const target of [...this.host.agentPrivacy.embedsIn(noteId), ...targets]) {
-			const name = baseName(plain(withoutDoubt(target)));
+		this.embeddingAs([...this.host.agentPrivacy.embedsIn(noteId), ...targets].map((target) => baseName(plain(withoutDoubt(target)))));
+	}
+
+	/** Embeds that end in these names are about to change. */
+	embeddingAs(names: readonly string[]): void {
+		for (const name of names) {
 			this.embeds.delete(name);
 			this.drop(name);
 		}
@@ -378,14 +401,37 @@ export class EmbedAccess {
 
 	/** Whether a file's owner is offered to share it with somebody only its limit holds it from: once a note that person can read surely names it. */
 	offers(row: FileRow, person: string): boolean {
-		return !!this.of(row.file_id, person)?.held && this.host.gives(person, row.file_id).now !== 'hidden' && this.naming(row).sure.some((note) => this.ofNote(person, note).now !== 'hidden');
+		return this.of(row.file_id, person)?.held === HELD && this.host.gives(person, row.file_id).now !== 'hidden' && this.naming(row).sure.some((note) => this.ofNote(person, note).now !== 'hidden');
 	}
 
 	/** Its owner shares a file as it is now: nothing is held of before, and it goes by the notes that name it now. */
 	release(row: FileRow): void {
 		const naming = this.naming(row);
-		for (const { person_id } of this.sql.all<Limit>('SELECT * FROM embed_access WHERE file_id = ?', row.file_id))
+		for (const { person_id } of this.sql.all<Limit>('SELECT * FROM embed_access WHERE file_id = ? AND held != ?', row.file_id, KEEPS))
 			this.set(row, person_id, { level: this.byNotes(naming, person_id).soon, pending: null, loosen_at: null, held: 0 });
+	}
+
+	/** Somebody has a file, and goes on having it as it is (`KEEPS`), unless a limit on it waits for something. */
+	keep(row: FileRow, person: string): void {
+		const had = this.of(row.file_id, person);
+		if (had && (had.held || had.pending !== null)) return;
+		this.anyKept = true;
+		this.sql.run(
+			'INSERT OR REPLACE INTO embed_access (file_id, person_id, level, pending, loosen_at, held) VALUES (?, ?, ?, NULL, NULL, ?)',
+			row.file_id, person, had?.level ?? 'edit', KEEPS
+		);
+	}
+
+	/** Whether they do. */
+	keeps(fileId: string, person: string): boolean {
+		return this.of(fileId, person)?.held === KEEPS;
+	}
+
+	/** All that somebody keeps. */
+	keptBy(person: string): string[] {
+		// (Hardly any vault has some: whether this one does is looked up once.)
+		this.anyKept ??= this.sql.all('SELECT 1 FROM embed_access WHERE held = ? LIMIT 1', KEEPS).length > 0;
+		return this.anyKept ? this.sql.all<{ file_id: string }>('SELECT file_id FROM embed_access WHERE person_id = ? AND held = ?', person, KEEPS).map((row) => row.file_id) : [];
 	}
 
 	/** Somebody is no longer in the vault, or took a file over. */
@@ -622,6 +668,36 @@ export class EmbedAccess {
 		const known = this.meanings.get(name)?.get(owner);
 		if (known) return known;
 		const meanings: Meanings = { sure: new Map(), may: new Map() };
+		const { withEnd, has } = this.filesOf(name, owner);
+		for (const embed of this.embedsOf(name)) {
+			if (embed.owner !== owner) continue;
+			const means = this.meaning(embed, withEnd, has);
+			if (means) addTo('sure' in means ? meanings.sure : meanings.may, 'sure' in means ? means.sure : means.may, embed.noteId);
+		}
+		const byOwner = this.meanings.get(name) ?? new Map<string, Meanings>();
+		this.meanings.set(name, byOwner.set(owner, meanings));
+		return meanings;
+	}
+
+	/** The files that somebody's notes surely show by embeds that end in a name, whoever's they are. Of several that are as near, their own. */
+	shownBy(person: string, name: string): Set<string> {
+		const { withEnd, has } = this.filesOf(name, person);
+		const shown = new Set<string>();
+		for (const { owner, from, link } of this.embedsOf(name)) {
+			if (owner !== person || link === null) continue;
+			const files = this.pointsAt(from, link, withEnd, has)?.files ?? [];
+			const own = files.filter((file) => file.owner === person);
+			for (const file of own.length ? own : files) shown.add(file.id);
+		}
+		return shown;
+	}
+
+	/** Whose notes have embeds that end in a name. */
+	embeddersOf(name: string): Set<string> {
+		return new Set(this.embedsOf(name).map((embed) => embed.owner));
+	}
+
+	private filesOf(name: string, owner: string): Finding {
 		const ending = new Map<string, Ending>();
 		const withEnd = (end: string) => {
 			const known = ending.get(end);
@@ -639,14 +715,7 @@ export class EmbedAccess {
 			seen.set(file.id, sees);
 			return sees;
 		};
-		for (const embed of this.embedsOf(name)) {
-			if (embed.owner !== owner) continue;
-			const means = this.meaning(embed, withEnd, has);
-			if (means) addTo('sure' in means ? meanings.sure : meanings.may, 'sure' in means ? means.sure : means.may, embed.noteId);
-		}
-		const byOwner = this.meanings.get(name) ?? new Map<string, Meanings>();
-		this.meanings.set(name, byOwner.set(owner, meanings));
-		return meanings;
+		return { withEnd, has };
 	}
 
 	/**
@@ -656,8 +725,15 @@ export class EmbedAccess {
 	 * @returns the file it surely is; or, where there are two alike, or it is somebody else's, the end of a path that says which it may
 	 *   be; null when it's none
 	 */
-	private meaning({ owner, from, link, target }: Embed, withEnd: (end: string) => Ending, has: (file: Embeddable) => boolean): { sure: string } | { may: string } | null {
+	private meaning({ owner, from, link, target }: Embed, withEnd: Finding['withEnd'], has: Finding['has']): { sure: string } | { may: string } | null {
 		if (link === null) return { may: target.replace(/^(\.\.\/)+/, '') };
+		const found = this.pointsAt(from, link, withEnd, has);
+		if (!found) return null;
+		return found.files.length === 1 && found.files[0].owner === owner ? { sure: found.files[0].id } : { may: found.path };
+	}
+
+	/** The file that a link in a note points at, and its path as the link has it; more than one where several lie at one path. */
+	private pointsAt(from: string, link: string, withEnd: Finding['withEnd'], has: Finding['has']): { files: Embeddable[]; path: string } | null {
 		const folders = from.split('/').slice(0, -1);
 		let [under, path] = [folders.join('/'), link.replace(/^\//, '')];
 		if (/^\.\.?\//.test(link)) {
@@ -675,8 +751,7 @@ export class EmbedAccess {
 		if (!there.length && link.startsWith('/')) return null;
 		// Two at one path are somebody's each: they see the later one with its owner's name added.
 		const first = there.length ? there : (nearest(startingWith(byPath, under).sort(shorter), has) ?? nearest(files, has));
-		if (!first) return null;
-		return first.length === 1 && first[0].owner === owner ? { sure: first[0].id } : { may: path };
+		return first ? { files: first, path } : null;
 	}
 
 	/** Whether somebody has a file of somebody else's, by what is stored. */

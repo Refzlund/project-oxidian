@@ -30,7 +30,7 @@ const accessOf = (d: TestDevice, path: string) =>
 		fileId(path),
 		d.info.personId
 	)[0];
-const progress = () => JSON.parse(inside().sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'facts_read'")[0]!.value);
+const progress = () => JSON.parse(inside().sql.all<{ value: string }>("SELECT value FROM meta WHERE key = 'notes_read'")[0]!.value);
 
 /** The server upgraded to this reader: a pass over every stored note is due, as on a vault an older server kept. */
 function upgrade(): void {
@@ -113,7 +113,7 @@ test('a calendar note the older reader refused reaches the phone once the vault 
 	const a = await phone.engine.api.subscription('cal');
 	expect(a.items.map((i) => [i.path, i.props])).toEqual([['Calendar/meet.md', { Start: '2026-12-20', meta: { source: 'x' } }]]);
 	expect(texts()).toEqual(before);
-	expect(progress()).toEqual({ reader: FACTS_READER, after: null, retry: [], failed: [], failedTwice: [] });
+	expect(progress()).toMatchObject({ reader: FACTS_READER, after: null, retry: [], failed: [], failedTwice: [], done: true });
 	expect(inside().factsReread.pending()).toBe(false);
 });
 

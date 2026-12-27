@@ -38,6 +38,7 @@ import {
 	type SubscriptionItem,
 	type SubscriptionSpec,
 	type UnreadNote,
+	type UpdateLeft,
 	type WidgetCommand
 } from '@oxidian/protocol';
 import type { DeviceInfo, Fetch, Keys, SessionSource } from './ports';
@@ -358,9 +359,10 @@ export class Api {
 
 	/**
 	 * `heldFiles`; the caller's folders that are Private since they were found under another name; and their notes that others don't get
-	 * as their properties can't be read (none of either from an older server).
+	 * as they can't be read as a whole (none of either from an older server). `left`: see `UpdateLeft`, when there is something to say.
 	 */
-	held = () => this.authed<{ files: HeldFile[]; folders?: MarkedFolder[]; unread?: UnreadNote[] }>('held').then(({ files, folders = [], unread = [] }) => ({ files, folders, unread }));
+	held = () =>
+		this.authed<{ files: HeldFile[]; folders?: MarkedFolder[]; unread?: UnreadNote[]; left?: UpdateLeft | null }>('held').then(({ folders = [], unread = [], ...held }) => ({ ...held, folders, unread }));
 
 	/** What becomes of a file that is there and holds now what another held (`OverAnswer`). */
 	over = (fileId: FileId, is: Omit<OverRequest, 'fileId'>) => this.authed<OverAnswer>('files/over', { method: 'POST', body: JSON.stringify({ fileId, ...is }) }).then((r) => r.over);

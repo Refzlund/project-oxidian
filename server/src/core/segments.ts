@@ -9,7 +9,15 @@ interface SegFacts {
 	start: ParserState;
 	end: ParserState;
 	facts: StoredFacts;
+	/** What read it (`READ_BY`); none: a server from before that was kept. */
+	by?: number;
 }
+
+/**
+ * Kept with a segment's facts (`by`), and raised when a reader finds more in one than the one before (`shows`, metadata's shows.ts), or
+ * goes on from more (its end state). A note with a segment that another read is read whole.
+ */
+const READ_BY = 1;
 
 /**
  * A note's segments: the layout (which segment documents, in order), and its facts read segment by segment with
@@ -270,8 +278,8 @@ export class NoteSegments {
 
 	/**
 	 * Reads segment facts from segment \`from\` on, each starting from the end state of the one before, and stops
-	 * once a segment's start state is what it was (the rest can't have changed), unless \`whole\` is given: then
-	 * every segment is read, as after the reader itself changed, and \`whole.chars\` counts the characters read.
+	 * once a segment's start state is what it was (the rest can't have changed), unless \`whole\` is given, or another
+	 * reader read one of them (`READ_BY`): then every segment is read, and \`whole.chars\` counts the characters read.
 	 * Returns the note's facts.
 	 */
 	private readFrom(fileId: string, path: string, from: number, wasPrivate: boolean, whole?: { chars: number }): NoteFacts {
@@ -279,8 +287,12 @@ export class NoteSegments {
 		const stored = new Map(
 			this.sql
 				.all<{ seg_key: string; start_state: string; end_state: string; facts: string }>('SELECT * FROM seg_facts WHERE file_id = ?', fileId)
-				.map((r) => [r.seg_key, { key: r.seg_key, start: JSON.parse(r.start_state), end: JSON.parse(r.end_state), facts: JSON.parse(r.facts) } as SegFacts])
+				.map((r) => {
+					const { by, ...facts } = JSON.parse(r.facts) as StoredFacts & Pick<SegFacts, 'by'>;
+					return [r.seg_key, { key: r.seg_key, start: JSON.parse(r.start_state), end: JSON.parse(r.end_state), facts, by } as SegFacts];
+				})
 		);
+		if (!whole && [...stored.values()].some(({ by }) => by !== READ_BY)) return this.readFrom(fileId, path, 0, wasPrivate, { chars: 0 });
 		let start: ParserState = from === 0 ? START : (stored.get(keys[from - 1])?.end ?? START);
 		for (let i = from; i < keys.length; i++) {
 			const before = stored.get(keys[i]);
@@ -290,7 +302,7 @@ export class NoteSegments {
 			if (whole) whole.chars += text.length;
 			reader.push(text);
 			const { facts, endState } = reader.end(i === keys.length - 1);
-			const seg: SegFacts = { key: keys[i], start, end: endState, facts: storedFacts(facts) };
+			const seg: SegFacts = { key: keys[i], start, end: endState, facts: storedFacts(facts), by: READ_BY };
 			stored.set(keys[i], seg);
 			this.sql.run(
 				`INSERT INTO seg_facts (seg_key, file_id, start_state, end_state, facts) VALUES (?, ?, ?, ?, ?)
@@ -299,7 +311,7 @@ export class NoteSegments {
 				fileId,
 				JSON.stringify(start),
 				JSON.stringify(endState),
-				JSON.stringify(seg.facts)
+				JSON.stringify({ ...seg.facts, by: seg.by })
 			);
 			start = endState;
 		}

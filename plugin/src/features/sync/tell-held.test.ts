@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test'
 import type { HeldFile } from '@oxidian/sync-client'
-import type { MarkedFolder, UnreadNote } from '@oxidian/protocol'
+import type { MarkedFolder, UnreadNote, UpdateLeft } from '@oxidian/protocol'
 import { TellHeld, type ToldMade } from './tell-held'
 
 const file = (path: string, reason: HeldFile['reason'] = 'was-closed'): HeldFile => ({ fileId: path, path, reason, device: null, embedded: true })
 
 /** A device, what the server lists, and what is said. `quiet` lets the wait pass. */
 function device() {
-	const list = { files: [] as HeldFile[], folders: [] as MarkedFolder[], unread: [] as UnreadNote[] }
+	const list = { files: [] as HeldFile[], folders: [] as MarkedFolder[], unread: [] as UnreadNote[], left: undefined as UpdateLeft | null | undefined }
 	const said: string[] = []
 	let told: readonly string[] = []
 	let toldMade: ToldMade = {}
@@ -18,7 +18,7 @@ function device() {
 		new TellHeld({
 			held: async () => {
 				if (isOffline) throw new Error('No connection.')
-				return { files: [...list.files], folders: [...list.folders], unread: [...list.unread] }
+				return { files: [...list.files], folders: [...list.folders], unread: [...list.unread], left: list.left }
 			},
 			pathOf: (fileId) => (fileId.startsWith('gone') ? null : `In/${fileId}`),
 			told: () => told,
@@ -200,4 +200,26 @@ test('notes that others don’t get as their properties can’t be read are told
 		`Sync: x.md says Private, but the properties aren’t at the top of the note. So others don’t see it. Open the note and look at its first lines: nothing may stand above the properties, and the line above them is three dashes, ---, and nothing else. ${SEE}`,
 		`Sync: a link in y.md is too long to read. So others don’t get it yet, or only those who had it before. Look in the note for a link or a tag that goes on for thousands of letters, and shorten it. ${SEE}`
 	])
+})
+
+test('files that others don’t get any more since an update are told of once, by their number, and again after another', async () => {
+	const d = device()
+	const hear = async (left?: UpdateLeft | null) => {
+		d.list.left = left
+		await d.tell()
+	}
+	// (A server from before says nothing of it, and one with nothing to say, null.)
+	await hear()
+	await hear(null)
+	expect(d.said).toEqual([])
+	await hear({ files: 1234, at: 7 })
+	await hear({ files: 1234, at: 7 })
+	const all = 'Sync: since the update, drawings, tables and pictures in the properties count too for who gets a file.'
+	const see = 'The Sharing view says who gets a file.'
+	expect(d.said).toEqual([`${all} Others don’t get 1,234 files of yours any more, as only notes that they don’t get show them. ${see}`])
+	await hear({ files: 1, stay: 2, at: 9 })
+	expect(d.said[1]).toBe(`${all} Others don’t get a file of yours any more, as only notes that they don’t get show it. Somebody who changed 2 files of yours, or shows them in a note of their own, still has them. ${see}`)
+	await hear({ files: 0, stay: 1, at: 10 })
+	expect(d.said[2]).toBe(`${all} Somebody who changed a file of yours, or shows it in a note of their own, still has it. ${see}`)
+	expect(d.said).toHaveLength(3)
 })

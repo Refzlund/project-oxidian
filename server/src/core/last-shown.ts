@@ -69,7 +69,7 @@ export class LastShown {
 		const stays = new Set(facts === null ? [] : embedsOf(facts));
 		const named = [...new Set([note.facts, facts].flatMap((some) => (some ? namedIn(some) : [])))];
 		// (One that was in doubt and surely is shown now hasn't gone.)
-		const went = named.filter((target) => !stays.has(target) && !stays.has(withoutDoubt(target)));
+		const went = named.filter((target) => !stays.has(target) && !stays.has(withoutDoubt(target)) && !stays.has(withoutPipe(target)));
 		const gone = namesOf(went).filter(isFile);
 		if (!gone.length) return;
 		const staying = new Set(namesOf([...stays].filter((target) => !isInDoubt(target))));
@@ -234,6 +234,9 @@ export class LastShown {
 		return row.scope === 'vault' && row.kind === 'blob' && classifyPath(row.path, { configDir: this.configDir }) !== 'note';
 	}
 }
+
+/** In a table a pipe is written `\|`: that `\` is none of the name's. */
+const withoutPipe = (target: string) => target.replace(/\\$/, '');
 
 /** Whether a name can be an attachment's: one without an ending is a note's. */
 const isFile = (name: string) => /\.(?!md$)[^.]+$/.test(name);

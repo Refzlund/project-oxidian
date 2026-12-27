@@ -109,6 +109,21 @@ export function unreadText(notes: readonly UnreadNote[], why: Unreadable): strin
 }
 
 /**
+ * @description What the person reads once after an update, when it changed who gets files of theirs.
+ * @param files - how many others don't get any more
+ * @param stay - how many somebody still has, who changed them or shows them in a note
+ */
+export function leftText(files: number, stay = 0): string {
+	const some = (n: number) => (n === 1 ? 'a file' : `${n.toLocaleString('en-US')} files`)
+	const them = (n: number) => (n === 1 ? 'it' : 'them')
+	const parts = ['Sync: since the update, drawings, tables and pictures in the properties count too for who gets a file.']
+	if (files) parts.push(`Others don’t get ${some(files)} of yours any more, as only notes that they don’t get show ${them(files)}.`)
+	// (One may have left some people and stay with another: it's in both numbers.)
+	if (stay) parts.push(`Somebody who changed ${some(stay)} of yours, or shows ${them(stay)} in a note of their own, still has ${them(stay)}.`)
+	return [...parts, 'The Sharing view says who gets a file.'].join(' ')
+}
+
+/**
  * @description What the person reads when files that AI accesses of theirs made begin to wait for them (tell-held.ts).
  * @param made - by access: its name (null: it isn't known any more), and how many of its files wait
  * @returns null when there is nothing to say

@@ -1,5 +1,5 @@
 import { accessFor, agentSees, attachmentAccess, compileRule, loosest, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
-import { fileOf, IN_DOUBT, isInDoubt, SHOWS_ANY } from '@oxidian/metadata';
+import { fileOf, IN_DOUBT, isInDoubt, SHOWS_ANY, withoutDoubt } from '@oxidian/metadata';
 import { adminOnly, classifyPath } from '@oxidian/paths';
 import { matchesOrError, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type Level, type PathSetting } from '@oxidian/protocol';
@@ -16,6 +16,7 @@ import { NEXT, type LeftClosed } from './left-closed';
 import type { People } from './people';
 import { inFolder } from './folder-state';
 import { getFile, handedFrom, pathKey, type FileRow, type NoteRef } from './rows';
+import { counted, isLater, ShownLater } from './shown-later';
 import type { Sql } from './sql';
 import { UnreadNotes } from './unread-notes';
 
@@ -94,6 +95,8 @@ export class Sharing implements EmbedAccessHost {
 	readonly lastShown: LastShown;
 	/** Notes that are closed as their properties can't be read. */
 	readonly unreadNotes: UnreadNotes;
+	/** What is found of files while every note is read again, until that counts. */
+	readonly shownLater: ShownLater;
 	/** While the files of somebody who is removed go over to an admin: whose they were, and which. */
 	private goingOver: { from: string; files: ReadonlySet<string> } | null = null;
 
@@ -110,6 +113,7 @@ export class Sharing implements EmbedAccessHost {
 		this.embedAccess = new EmbedAccess(sql, this, configDir, now);
 		this.lastShown = new LastShown(sql, this, configDir, now);
 		this.unreadNotes = new UnreadNotes(sql, this);
+		this.shownLater = new ShownLater(sql, this, now);
 	}
 
 	/** Rules and marks may have been put back as they were (a transaction undone): read again when asked for. */
@@ -664,6 +668,7 @@ export class Sharing implements EmbedAccessHost {
 		const agentId = agentOf(editor);
 		if (created) {
 			this.sql.run('UPDATE files SET created = ? WHERE file_id = ?', this.now(), fileId);
+			this.shownLater.came(row);
 			if (this.lastShown.made(row)) row.embedded_ever = 1;
 			this.agentPrivacy.made(row, editor);
 			// (Before anybody has a row for it below: each starts held.)
@@ -1085,27 +1090,59 @@ export class Sharing implements EmbedAccessHost {
 	/** Records what a note embeds (from its facts), and works out access to attachments that gained or lost it. */
 	/**
 	 * `editor`: who changed the note. An attachment only opens up through the owner's own change, so someone else
-	 * embedding the owner's private picture in a shared note is held, as for any loosening by someone else.
+	 * embedding the owner's private picture in a shared note is held, as for any loosening by someone else. `added`: see `ShownLater.rowsOf`.
 	 */
-	setEmbeds(noteId: string, embeds: string[], editor: Editor): void {
+	setEmbeds(noteId: string, embeds: string[], editor: Editor, added: readonly string[] = []): void {
 		const note = getFile(this.sql, noteId);
-		this.agentPrivacy.telling(note ? this.agentPrivacy.picturesOf(note, editor, embeds) : [], editor, () => this.storeEmbeds(noteId, embeds, editor));
+		this.agentPrivacy.telling(note ? this.agentPrivacy.picturesOf(note, editor, embeds) : [], editor, () => this.storeEmbeds(noteId, embeds, editor, added));
 	}
 
-	private storeEmbeds(noteId: string, embeds: string[], editor: Editor): void {
+	/**
+	 * A note was read again, and nothing was found of it but what counts later (`ShownLater`): that is kept, and there is nothing to work out.
+	 * (Many notes may show files of one name, and each would have all of those worked out.)
+	 * @returns false: there is more to it, and nothing was done
+	 */
+	keepsLater(note: FileRow, facts: string, embeds: string[]): boolean {
+		const before = this.agentPrivacy.embedsIn(note.file_id);
+		const targets = this.shownLater.rowsOf(note, targetsOf(facts, embeds, before), before, true);
+		const added = targets.filter((target) => !before.includes(target));
+		if (!added.length || !added.every(isLater) || !before.every((target) => targets.includes(target))) return false;
+		for (const target of added) {
+			this.agentPrivacy.embedIs(note.file_id, null, target);
+			this.sql.run('INSERT OR IGNORE INTO embeds (note_id, target) VALUES (?, ?)', note.file_id, target);
+		}
+		return true;
+	}
+
+	private storeEmbeds(noteId: string, embeds: string[], editor: Editor, added: readonly string[]): void {
 		const note = getFile(this.sql, noteId);
 		const before = this.agentPrivacy.embedsIn(noteId);
-		embeds = goesOnShowing(note?.facts ?? null, embeds, before);
-		const targets = [...new Set(embeds.map((embed) => normaliseTarget(embed) + (isInDoubt(embed) ? IN_DOUBT : '')))];
+		const all = targetsOf(note?.facts ?? null, embeds, before);
+		const targets = note ? this.shownLater.rowsOf(note, all, before, editor === REREAD, added) : all;
 		this.agentPrivacy.embedsChanged(noteId, targets);
 		this.sql.run('DELETE FROM embeds WHERE note_id = ?', noteId);
 		for (const target of targets) this.sql.run('INSERT INTO embeds (note_id, target) VALUES (?, ?)', noteId, target);
 		if (!note || !(before.length || targets.length)) return;
-		// (What a note shows only perhaps, or can't be told, says nothing of the others.)
-		if ([...before, ...targets].some((target) => !isInDoubt(target) && target !== SHOWS_ANY))
+		if (before.some((target) => !targets.includes(target))) this.shownLater.letGo(note.owner);
+		if (editor === REREAD) this.recomputeNamed(note, [...before, ...targets]);
+		else this.recomputeAll(note, editor, before, targets);
+		this.lastShown.workedOut(noteId);
+	}
+
+	/** Works out the attachments of a note's owner, as the note names others than `before`. */
+	private recomputeAll(note: FileRow, editor: Editor, before: readonly string[], targets: readonly string[]): void {
+		// (What a note shows only perhaps, or can't be told, says nothing of the others, nor does what doesn't count yet.)
+		if ([...before, ...targets].some((target) => !isInDoubt(target) && target !== SHOWS_ANY && !isLater(target)))
 			for (const { id } of this.attachments.of(note.owner).filter((file) => !file.embedded)) this.shown(id);
 		this.recomputeAttachments(note, editor, true);
-		this.lastShown.workedOut(noteId);
+	}
+
+	/**
+	 * Works out those that a note may name, once it was read again: with every note read one after the other, all of its owner's would be too
+	 * much. Nothing changes for one that it doesn't name.
+	 */
+	private recomputeNamed(note: FileRow, targets = this.agentPrivacy.embedsIn(note.file_id)): void {
+		for (const { id } of this.attachments.named(targets.map((target) => nameOf(withoutDoubt(target))), note.owner)) this.recompute(id, REREAD, false, undefined, false, note.file_id);
 	}
 
 	/**
@@ -1114,6 +1151,7 @@ export class Sharing implements EmbedAccessHost {
 	 */
 	private recomputeAttachments(note: FileRow, editor: Editor, embedded = this.embedsAny(note.file_id)): void {
 		if (!embedded) return;
+		if (editor === REREAD) return this.recomputeNamed(note);
 		this.attachments.again(note.owner, {
 			by: (id) => this.changerOf(id, editor),
 			editors: this.goingOver ? [editor, this.goingOver.from] : [editor],
@@ -1161,9 +1199,23 @@ export class Sharing implements EmbedAccessHost {
 		if (!row.embedded_ever && !this.isNote(row) && this.embedders(row).length) this.shown(row.file_id);
 	}
 
-	/** An attachment's level for a person: the loosest of the notes (of its owner) that embed it. */
+	/** An attachment's level for a person: the loosest of the notes (of its owner) that embed it. (Where they keep it, only its own words count.) */
 	private target(person: string, row: FileRow, previous: Level | null): Level {
-		return this.levelBy(person, row, previous, (note) => this.hasOf(person, note).now);
+		const level = this.levelBy(person, row, previous, (note) => this.hasOf(person, note).now);
+		const isLeaving = level === 'hidden' && previous !== null && previous !== 'hidden' && !this.isNote(row);
+		return isLeaving && this.embedAccess.keeps(row.file_id, person) ? this.levelBy(person, row, previous, () => 'edit') : level;
+	}
+
+	/** Whether somebody, or an agent without Private files, would lose a note with these facts. */
+	wouldClose(note: FileRow, facts: string): boolean {
+		const after = { ...note, facts };
+		return (
+			this.agentPrivacy.closesTo(note, after) ||
+			this.others(note.owner).some((person) => {
+				const has = this.row(note.file_id, person)?.level ?? 'hidden';
+				return has !== 'hidden' && this.levelBy(person, after, has, () => 'hidden') === 'hidden';
+			})
+		);
 	}
 
 	private readerOf(person: string): Reader | null {
@@ -1428,6 +1480,11 @@ export function factsOf(row: FileRow): AccessFile['facts'] {
 	} catch {
 		return { error: 'unreadable' };
 	}
+}
+
+/** What `embeds` keeps of what a note with these facts names, when it had `before`. */
+function targetsOf(facts: string | null, names: string[], before: readonly string[]): string[] {
+	return [...new Set(goesOnShowing(facts, names, before.map(counted)).map((name) => normaliseTarget(name) + (isInDoubt(name) ? IN_DOUBT : '')))];
 }
 
 /** `![[Pics/cat.png|200]]` and `![](Pics/cat%20one.png)` → `pics/cat.png`, `pics/cat one.png`. (SHOWS_ANY stays what it is.) */

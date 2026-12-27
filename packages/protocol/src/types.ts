@@ -321,6 +321,14 @@ export interface UnreadNote {
 	why: Unreadable;
 }
 
+/** After an update the server read every note again: how many of the asker's files others don't get any more, and when that was over (`GET held`). */
+export interface UpdateLeft {
+	files: number;
+	/** How many stay with somebody, who changed them or shows them in a note of theirs. One may have left others, too. */
+	stay?: number;
+	at: number;
+}
+
 export interface Person {
 	personId: PersonId;
 	name: string;

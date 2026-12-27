@@ -68,4 +68,5 @@ describe('the address a note is asked for at', () => {
 
 test('an older server lists no folders and no notes whose properties can\'t be read', async () => {
 	expect(await asking({ files: [] }).api.held()).toEqual({ files: [], folders: [], unread: [] });
+	expect(await asking({ files: [], left: { files: 3, at: 7 } }).api.held()).toMatchObject({ left: { files: 3, at: 7 } });
 });

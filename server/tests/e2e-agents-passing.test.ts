@@ -89,17 +89,20 @@ test('a Private line cut to be moved, or a character above the frontmatter, open
 
 test('a Private note whose frontmatter its owner broke is kept from every agent for as long as that lasts', async () => {
 	await vaultOf({ 'Site/plan.md': 'plan\n', 'Site/open.md': 'open\n' });
-	await write('Site/plan.md', PRIVATE);
-	await write('Site/plan.md', '---\nPrivate: true\ntags: [a\n---\nsecretwords\n');
-	pass(100 * QUIET);
-	expect(await both()).toEqual([['Site/open.md'], ['Site/open.md']]);
-	// Nor does the vault wake itself up for it: only an edit can end that.
-	expect(sql().all<{ n: number }>('SELECT COUNT(*) AS n FROM kept_closed')[0].n).toBe(1);
-	expect(core()['agentPrivacy'].nextDue()).toBeNull();
-	await write('Site/plan.md', '---\ntags: [a]\n---\nsecretwords\n');
-	expect(await both()).toEqual([['Site/open.md'], ['Site/open.md']]);
-	pass(QUIET);
-	expect(await both()).toEqual([['Site/open.md', 'Site/plan.md'], ['Site/open.md', 'Site/plan.md']]);
+	// (Where a line of it says so still, it's Private by that, and nothing has to be kept of it.)
+	for (const [broken, kept] of [['---\nPrivate: true\ntags: [a\n---\nsecretwords\n', 0], ['---\ntags: [a\n---\nsecretwords\n', 1]] as const) {
+		await write('Site/plan.md', PRIVATE);
+		await write('Site/plan.md', broken);
+		pass(100 * QUIET);
+		expect([broken, await both()]).toEqual([broken, [['Site/open.md'], ['Site/open.md']]]);
+		// Nor does the vault wake itself up for it: only an edit can end that.
+		expect(sql().all<{ n: number }>('SELECT COUNT(*) AS n FROM kept_closed')[0].n).toBe(kept);
+		expect(core()['agentPrivacy'].nextDue()).toBeNull();
+		await write('Site/plan.md', '---\ntags: [a]\n---\nsecretwords\n');
+		expect(await both()).toEqual([['Site/open.md'], ['Site/open.md']]);
+		pass(QUIET);
+		expect(await both()).toEqual([['Site/open.md', 'Site/plan.md'], ['Site/open.md', 'Site/plan.md']]);
+	}
 
 	// One that wasn't Private is only gone from an agent that never worked on it, and back as soon as it's whole.
 	await write('Site/open.md', '---\nstatus\n---\nopen\n');
