@@ -1621,15 +1621,23 @@ export class NoteDocs {
 	 * every open note has had its catch-up after (re)connecting, so the edits travelled on this socket, ahead of it.
 	 */
 	private scheduleMark(): void {
-		if (this.stopped || this.cancelMark) return;
+		if (this.stopped) return;
 		// Each mark is a write on the server: while typing, one every `markEveryMs`, unless a new file waits for it.
 		const wait = this.markWanted ? 200 : Math.max(200, this.markAt + this.markEveryMs - this.clock.now());
+		const due = this.clock.now() + wait;
+		// → GOTCHA: one planned while nothing waited for it can be half a minute off. A file made right after typing in a note and
+		//   closing it wants it as soon as the note is caught up, and stayed hidden from everyone else until that one's time.
+		if (this.cancelMark && this.markDue <= due) return;
+		this.cancelMark?.();
+		this.markDue = due;
 		this.cancelMark = this.clock.after(wait, () => {
 			this.cancelMark = null;
 			this.sendMark();
 		});
 	}
 
+	/** When the planned mark goes out (`cancelMark`). */
+	private markDue = 0;
 	/** When the last mark went out, and whether a new file's commit waits for the next one. */
 	private markAt = -Infinity;
 	private markWanted = false;

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { LIMITS, SyncError } from '@oxidian/protocol';
 import { online, randomBytes, sentText, until, World, type TestDevice } from './harness';
 
@@ -305,4 +305,47 @@ test('the hold of my new empty notes is my choice: 30 s, 5 s or none', async () 
 	world.server.advance(6_000);
 	await syncStill();
 	expect(basia.fs.files.has('Choice/thirty.md')).toBe(true);
+});
+
+describe('right after typing in a note and closing it, in the half minute in which its count went out already', () => {
+	// → GOTCHA: with typing gathered as it is for a person. Sent at once, as in the other tests, the count goes out each time too.
+	let own: World;
+	let [his, hers] = [] as unknown as [TestDevice, TestDevice];
+	beforeAll(async () => {
+		own = new World();
+		own.liveBatchMs = LIMITS.liveBatchMs;
+		his = await own.setup('Arthur');
+		await online(his);
+		his.fs.put('Day.md', 'Morning.\n');
+		await own.settle();
+		hers = await own.join(await his.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
+		await online(hers);
+		await until(() => his.engine.connected && hers.engine.connected);
+	});
+	afterAll(() => own.stop());
+
+	for (const [what, path, content] of [
+		['a note', 'Fast/after.md', 'Made right after\n'],
+		['a picture', 'Fast/after.png', randomBytes(2000, 7)]
+	] as const)
+		test(`${what} he makes reaches her in a second or two`, async () => {
+			const type = async (words: string) => {
+				const live = (await his.engine.openNote('Day.md'))!;
+				live.text.insert(live.text.length, words);
+				return live;
+			};
+			// The count of these goes out at once, and the next one half a minute later, unless something waits for it.
+			const before = await type('Before. ');
+			await Bun.sleep(LIMITS.liveBatchMs + 500);
+			before.close();
+			await Bun.sleep(1000);
+
+			(await type('And then. ')).close();
+			his.fs.put(path, content);
+			his.engine.fileChanged(path);
+			const since = Date.now();
+			await until(() => hers.fs.files.has(path), NOT_THE_LONG_HOLD);
+			console.log(`${what} made right after typing reached Basia in ${Date.now() - since} ms`);
+			await until(() => hers.fs.text('Day.md')!.includes('And then. '));
+		});
 });
