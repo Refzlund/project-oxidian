@@ -1479,7 +1479,12 @@ export class VaultCore {
 		try {
 			const texts = docs.map((d) => textOf(d));
 			const updates = new Map<string, Uint8Array>();
-			docs.forEach((d, i) => d.on('update', (u: Uint8Array) => updates.set(used[i], u)));
+			docs.forEach((d, i) =>
+				d.on('update', (u: Uint8Array) => {
+					const before = updates.get(used[i]);
+					updates.set(used[i], before ? Y.mergeUpdates([before, u]) : u);
+				})
+			);
 			change(texts, joinTexts(texts));
 			if (updates.size) this.applyNoteUpdates(reader, fileId, [...updates], null, source);
 		} finally {
