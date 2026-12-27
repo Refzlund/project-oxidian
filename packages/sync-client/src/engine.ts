@@ -32,6 +32,7 @@ import { KeyedPool } from './pool';
 import { inRepo } from './git-repos';
 import { batchable, uploadNewFiles } from './new-files';
 import { Progress, PullCount, type SyncProgress } from './progress';
+import { forgetSettled } from './sent-before';
 import { Transfers } from './transfers';
 import { importSetupSeed } from './setup-seed';
 import { putEmpty, replaceNote, settleSwap, standInOf, swapped, type StandsFor, type Swap } from './swap';
@@ -8139,6 +8140,7 @@ export class SyncEngine {
 		// rather than made into conflict copies; only files that were here at the switch are ever moved aside.
 		const configWaiting = [...this.progressOf.failed.keys()].some((p) => this.ctx.adoptPaths.has(p));
 		const throughAll = this.progressOf.pullFailed === null && this.progressOf.notTried === 0 && !this.progressOf.paused && !configWaiting;
+		if (this.started && this.scanFinished && throughAll && !this.retryRemote.size) await forgetSettled(this.ctx);
 		if (this.ctx.adoptConfig && this.started && this.scanFinished && throughAll) {
 			this.ctx.adoptConfig = false;
 			await this.ports.store.set('config-settled', true);

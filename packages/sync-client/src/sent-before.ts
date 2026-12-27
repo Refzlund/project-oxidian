@@ -135,10 +135,20 @@ export async function sentText(ctx: Ctx, path: string, hash: string): Promise<st
 /**
  * The note is here, and has a record: what was sent of it isn't needed any more.
  * → KEY: not before. An answer alone isn't enough: the connection may go before the note itself comes, and the next try starts from here again.
- *   Nor is a refusal, which says nothing of what was sent earlier, nor that its file is gone: a new one is what is left of it.
+ *   Nor is a refusal, which says nothing of what was sent earlier, nor that its file is gone: a new one is what is left of it (`forgetSettled`).
  */
 export async function isHere(ctx: Ctx, path: string): Promise<void> {
 	if (await firstOf(ctx, path)) await forget(ctx, path);
+}
+
+/**
+ * Everything the vault has was read, and every file here was looked at: what is kept of a note that has a record, or no file any more, is
+ * never asked for again. One that got there would have come by now, so its first save never did, or the note moved on or was deleted.
+ * → KEY: not as soon as the file is gone: with no answer yet, a new one begun in its place is what is left of it (`isHere`).
+ */
+export async function forgetSettled(ctx: Ctx): Promise<void> {
+	const paths = new Set((await ctx.store.keys(SENT)).map((key) => key.slice(SENT.length).replace(/:\d+$/, '')));
+	for (const path of paths) if (ctx.tree.get(path) || !(await ctx.fs.stat(path))) await forget(ctx, path);
 }
 
 async function forget(ctx: Ctx, path: string): Promise<void> {

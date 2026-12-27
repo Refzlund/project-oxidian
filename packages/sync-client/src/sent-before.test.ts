@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from 'bun:test';
 import { textHash, type Ctx } from './context';
-import { isHere, sending, sentText, unanswered } from './sent-before';
+import { forgetSettled, isHere, sending, sentText, unanswered } from './sent-before';
 
 const note = 'Papers/Paper.pdf.annotations.md';
 
@@ -74,6 +74,41 @@ test('begun again after Oxidian was closed, it goes on from what is kept', async
 	expect(kept.size).toBe(1);
 });
 
+test('ended at any write, what is found then is a text that was sent, or none, and it goes on from there', async () => {
+	/** The lines go and come far apart, so that each text is made of several changes. */
+	const lines = Array.from({ length: 12 }, (_, n) => `mark ${n} ${String.fromCharCode(97 + n).repeat(400_000)}`);
+	const texts = Array.from({ length: 9 }, (_, n) => ((lines[n] = `changed ${n} ${String.fromCharCode(110 + n).repeat(600_000)}`), lines.splice(-2, 1), [...lines, `new ${n}`].join('\n')));
+	const hashes = await Promise.all(texts.map(textHash));
+	for (let last = 0, ended = true; ended; last++) {
+		kept = new Map();
+		ended = false;
+		const ctx = deviceOf();
+		let writes = 0;
+		let sent = 0;
+		for (const how of ['set', 'delete'] as const) {
+			const write = ctx.store[how].bind(ctx.store) as (key: string, value?: unknown) => Promise<void>;
+			ctx.store[how] = async (key: string, value?: unknown) => {
+				if (writes++ >= last) throw new Error('ended');
+				await write(key, value);
+			};
+		}
+		try {
+			for (const text of texts) await sending(ctx, note, text).then(() => sent++);
+			await isHere(ctx, note);
+		} catch {
+			ended = true;
+		}
+		// (The one sent last is the least that is found, until the note is here.)
+		if (sent && sent < texts.length) expect(await known(texts[sent - 1]!)).toBe(true);
+		for (const [n, text] of texts.entries()) expect([null, text].includes(await sentText(deviceOf(), note, hashes[n]!))).toBe(true);
+		if (!ended) break;
+		await sending(deviceOf(), note, 'after it');
+		expect(await known('after it')).toBe(true);
+		await isHere(deviceOf(), note);
+		expect(kept.size).toBe(0);
+	}
+}, 60_000);
+
 test('of texts that are too much to keep, the oldest go', async () => {
 	const ctx = deviceOf();
 	const large = ['a', 'b', 'c', 'd'].map((letter) => letter.repeat(2_500_000));
@@ -82,6 +117,16 @@ test('of texts that are too much to keep, the oldest go', async () => {
 	expect(JSON.stringify([...kept.values()]).length).toBeLessThan(8_100_000);
 	await sending(ctx, note, 'little');
 	expect(await known('little')).toBe(true);
+});
+
+test('once all is settled, only what is kept of a file with no record stays', async () => {
+	const at = (name: string) => `Papers/${name}.pdf.annotations.md`;
+	for (const name of ['Waits', 'Known', 'Gone']) for (const text of ['one', 'two']) await sending(deviceOf(), at(name), text);
+	// (Left where Oxidian ended just as it was being forgotten.)
+	kept.set(`sent:${at('Half')}:0`, { changes: [], hash: '' });
+	const ctx = { ...deviceOf(), tree: { get: (path: string) => (path === at('Known') ? {} : undefined) }, fs: { stat: async (path: string) => ([at('Waits'), at('Known')].includes(path) ? {} : null) } } as unknown as Ctx;
+	await forgetSettled(ctx);
+	expect([...kept.keys()]).toEqual([`sent:${at('Waits')}`, `sent:${at('Waits')}:0`]);
 });
 
 test('nothing is kept of any other note, nor on an agent’s machine', async () => {

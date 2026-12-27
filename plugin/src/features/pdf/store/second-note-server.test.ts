@@ -221,6 +221,38 @@ test('more than one part of a note holds, drawn with no connection while the PDF
 	expect(marksOfBoth()).toEqual([{ [note]: 1502 }, { [note]: 1502 }])
 }, 40_000)
 
+test.each(['deleted', 'moved'])('a first note that never got there, and was %s by then: nothing is kept of it', async (what) => {
+	let tried = 0
+	let down = false
+	await start({
+		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+			if (!down || (!tried && !String(input).endsWith('/commit'))) return fetch(input as string, init)
+			tried++
+			throw new TypeError('network')
+		}) as typeof fetch
+	})
+	down = true
+	basia.fs.put(note, noteWith(stroke('b1')))
+	basia.engine.fileChanged(note)
+	await until(() => tried > 0)
+	expect(await basia.store.keys('sent:')).toEqual([`sent:${note}`])
+	const away = 'Elsewhere.pdf.annotations.md'
+	if (what === 'moved') {
+		await basia.fs.rename(note, away)
+		basia.engine.fileRenamed(note, away)
+	} else {
+		await basia.fs.remove(note, true)
+		basia.engine.fileDeleted(note)
+	}
+	await basia.engine.syncNow().catch(() => undefined)
+	expect(await basia.store.keys('sent:')).toContain(`sent:${note}`)
+	down = false
+	await online(basia)
+	await world.settle(6)
+	expect(await basia.store.keys('sent:')).toEqual([])
+	expect(oneAndQuiet()).toEqual(what === 'moved' ? { [away]: ['b1'] } : {})
+})
+
 describe('the answer to her first save got lost', () => {
 	const typed = (id: string, text: string) => JSON.stringify({ id, type: 'text', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, text })
 
