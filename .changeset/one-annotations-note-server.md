@@ -1,0 +1,9 @@
+---
+"@oxidian/server": patch
+"@oxidian/notes": patch
+"@oxidian/protocol": patch
+---
+
+When two people mark the same PDF for the first time, at the same moment or while one of them is offline, everybody's marks now end up in one annotations note. Until now each of them got a note of their own and didn't see the other's marks. The first annotations note of a PDF also reaches the others at once, without the second that a new note waits, and a mark that somebody deleted meanwhile stays deleted.
+
+Two notes that aren't shared with the same people stay two, and so do two that belong to different versions of the PDF. An older Oxidian may still say that it made a conflict copy: that copy goes away by itself, and its marks are in the note.

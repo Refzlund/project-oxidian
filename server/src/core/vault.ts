@@ -103,6 +103,8 @@ import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
 import { FactsReread, type NoteReread } from './facts-reread';
 import { NoteHistory, type NoteVersion } from './note-history';
+import { PdfNotes } from './pdf-note-joins';
+import { pdfOfNote, type JoinedPdfNotes } from '@oxidian/notes/pdf-notes';
 import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
 import { namesInEdit, namesInFacts, PUT_ASIDE } from './last-shown';
 import { isPhoneNotice, People, type Joined } from './people';
@@ -256,6 +258,7 @@ export class VaultCore {
 	readonly notes: NoteHost;
 	readonly segments: NoteSegments;
 	readonly history: NoteHistory;
+	private readonly pdfNotes: PdfNotes;
 	readonly sharing: Sharing;
 	private readonly agentPrivacy: AgentPrivacy;
 	readonly subs: Subscriptions;
@@ -313,6 +316,7 @@ export class VaultCore {
 		this.segments = new NoteSegments(sql, this.notes, now, (fileId) => this.readersNow(fileId));
 		this.history = new NoteHistory(sql, now);
 		this.sharing = new Sharing(sql, this.files, this.people, attachments, this.configDir, now);
+		this.pdfNotes = new PdfNotes(sql, this.files, this.sharing, now);
 		this.files.sharing = this.sharing;
 		this.agentPrivacy = new AgentPrivacy(sql, this.sharing, this.files, this.people.agents, this.history, this.configDir, now);
 		this.sharing.agentPrivacy = this.agentPrivacy;
@@ -509,6 +513,7 @@ export class VaultCore {
 		this.readBefore(fileId);
 		const row = getFile(this.sql, fileId)!;
 		const layout = this.sql.tx(() => {
+			this.pdfNotes.changed(fileId, row.path, [{ before: this.segments.text(fileId), after: text }]);
 			const r = this.segments.rewrite(fileId, text, row.path, !!row.private);
 			this.noteFactsChanged(editorOf(reader), row, r.facts);
 			this.files.log(fileId, 'note', row.path);
@@ -528,6 +533,19 @@ export class VaultCore {
 		if (text) this.history.keepDeleted(fileId, text, by);
 		// Not left in memory: one commit may delete two hundred notes.
 		this.segments.forget(fileId);
+	}
+
+	/** Makes a PDF's second annotations note part of its first (pdf-note-joins.ts), as a live edit that only adds. Its own text is kept in the first one's history. */
+	private joinPdfNote(device: string | null, reader: Reader, { file_id, path }: FileRow, { text, edits }: JoinedPdfNotes, second: string): void {
+		if (!edits.length) return;
+		this.history.keep(file_id, second, editorOf(reader));
+		const longest = Math.max(...this.segments.layout(file_id).keys.map((key) => this.notes.text(key).length));
+		const added = edits.reduce((sum, { insert }) => sum + insert.length, 0);
+		// (Found out before anything is written: a refused edit couldn't be taken back in the commit it is part of.)
+		if (longest + added > LIMITS.segmentHardCap) {
+			this.folderState.beforeWrite(reader, device, path, 'edit');
+			this.rewriteNote(reader, file_id, text);
+		} else this.editSegments(`${device}:join`, reader, file_id, (texts) => edits.forEach(({ from, to, insert }) => applyChange(texts, from, to, insert, 'join')));
 	}
 
 	/** `deleted`: a deleted note too (its kept texts can still be read, to bring it back). */
@@ -1327,7 +1345,7 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		if (this.readable(reader, fileId) !== 'edit') throw new SyncError('forbidden');
 		try {
-			this.editSegments(p, reader, fileId, (texts) => setSegmentsText(texts, text, 'widget'));
+			this.editSegments(`widget:${p.device}`, reader, fileId, (texts) => setSegmentsText(texts, text, 'widget'));
 		} catch (e) {
 			if (!(e instanceof SyncError && e.code === 'too-large')) throw e;
 			this.folderState.beforeWrite(reader, p.device, getFile(this.sql, fileId)!.path, 'edit');
@@ -1436,7 +1454,7 @@ export class VaultCore {
 			return { fileId: cmd.fileId };
 		}
 		// Each segment as a document of its own; the edit lands in the segments it covers (usually one).
-		this.editSegments(p, reader, cmd.fileId, (texts, whole) => {
+		this.editSegments(`widget:${p.device}`, reader, cmd.fileId, (texts, whole) => {
 			const edit = cmd.t === 'toggle-task' ? toggleTask(whole, cmd.n, cmd.done, cmd.expect) : addTask(whole, cmd.text);
 			if (edit === 'not-found' || edit === 'conflict') throw new SyncError(edit);
 			if (edit) applyChange(texts, edit.at, edit.at + edit.remove, edit.insert, 'widget');
@@ -1446,10 +1464,11 @@ export class VaultCore {
 
 	/**
 	 * Loads a note's segments as documents, lets `change` edit their texts, and applies what changed as one live
-	 * edit from this widget.
+	 * edit.
+	 * @param source - what made it, for the note's history (`applyNoteUpdates`)
 	 * @param change - edits `texts` (the segments' texts, in order); `whole` is the note's text before
 	 */
-	private editSegments(p: Principal, reader: Reader, fileId: string, change: (texts: Y.Text[], whole: string) => void, only?: number): void {
+	private editSegments(source: string | null, reader: Reader, fileId: string, change: (texts: Y.Text[], whole: string) => void, only?: number): void {
 		const keys = this.segments.layout(fileId).keys;
 		const used = only === undefined ? keys : keys.slice(only, only + 1);
 		const docs = used.map((k) => {
@@ -1462,7 +1481,7 @@ export class VaultCore {
 			const updates = new Map<string, Uint8Array>();
 			docs.forEach((d, i) => d.on('update', (u: Uint8Array) => updates.set(used[i], u)));
 			change(texts, joinTexts(texts));
-			if (updates.size) this.applyNoteUpdates(reader, fileId, [...updates], null, `widget:${p.device}`);
+			if (updates.size) this.applyNoteUpdates(reader, fileId, [...updates], null, source);
 		} finally {
 			docs.forEach((d) => d.destroy());
 		}
@@ -1476,7 +1495,7 @@ export class VaultCore {
 	private setProperties(p: Principal, reader: Reader, cmd: Extract<WidgetCommand, { t: 'set-properties' }>): void {
 		const row = getFile(this.sql, cmd.fileId)!;
 		this.editSegments(
-			p,
+			`widget:${p.device}`,
 			reader,
 			cmd.fileId,
 			([first]) => {
@@ -1586,7 +1605,7 @@ export class VaultCore {
 		}
 		const after = writeInkDay(before, ink);
 		if (!fitsInkLimit(after)) throw new SyncError('too-large');
-		if (after !== before) this.editSegments(p, reader, row.file_id, (texts) => setSegmentsText(texts, after, 'widget'));
+		if (after !== before) this.editSegments(`widget:${p.device}`, reader, row.file_id, (texts) => setSegmentsText(texts, after, 'widget'));
 		return { fileId: row.file_id, path, deleted: false };
 	}
 
@@ -2072,7 +2091,17 @@ export class VaultCore {
 		const results = this.files.commit(
 			reader,
 			ops,
-			{ create: (fileId, updates, path) => this.segments.create(fileId, updates, path) },
+			{
+				create: (fileId, updates, path) => {
+					this.pdfNotes.made(fileId, path);
+					return this.segments.create(fileId, updates, path);
+				},
+				annotations: (reader, op, updates, isUnsure) =>
+					this.pdfNotes.arrives(reader, p.device, op, updates, isUnsure, {
+						textOf: (fileId) => this.segments.text(fileId),
+						join: (first, joined, second) => this.joinPdfNote(p.device, reader, first, joined, second)
+					})
+			},
 			facts,
 			hold,
 			p.device
@@ -2082,6 +2111,8 @@ export class VaultCore {
 			if (!r.ok && PUT_ASIDE.has(r.code) && read && 'facts' in read) this.noteUntaken(reader.person, () => namesInFacts(read.facts));
 		}
 		if (hold && !reader.agent) this.sql.tx(() => this.sharing.leftClosed.settle({ person: reader.person, device: p.device }));
+		// (A PDF's first annotations note goes to the others now: pdf-note-joins.ts.)
+		if (ops.some((op) => op.op === 'note' && pdfOfNote(op.path) !== null) && this.sharing.tick() > 0) this.enforceOpen();
 		// Only who can do something about it is told: the caller by the answer, somebody else whose files they are by themselves.
 		for (const person of this.sharing.leftClosed.takeNews()) {
 			const answer = results.find((r) => r.ok);
@@ -2094,7 +2125,7 @@ export class VaultCore {
 		if (ops.some((op) => op.op === 'folder' || op.op === 'rename')) this.enforceOpen();
 		for (const [i, op] of ops.entries()) if (op.op === 'folder' && results[i].ok) this.folderState.folderMoved(op.from, op.to, reader.person);
 		for (const person of this.people.agents.logBrakes()) this.nudge('agents', person);
-		if (results.some((r) => r.ok)) this.announceHead();
+		if (results.some((r) => r.ok || r.joined)) this.announceHead();
 		return results;
 	}
 
@@ -2631,6 +2662,7 @@ export class VaultCore {
 					if (theirs && !keeps) this.history.addedTo(fileId, source);
 					else this.history.changedBy(fileId, source, by);
 				}
+				this.pdfNotes.changed(fileId, row.path, [...pre].map(([key, before]) => ({ before, after: post.get(key)! })));
 				// First of all noted as the agent's (`afterWrite` says it again): a frontmatter it is halfway through writing
 				// would otherwise hide its own note from it (`AgentPrivacy`).
 				if (reader.agent) this.people.agents.changed(reader.agent, fileId, 'changed', row.path);

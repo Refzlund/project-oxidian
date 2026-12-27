@@ -52,6 +52,21 @@ interface LogRow {
 export interface NoteSink {
 	/** Stores a new note's first state (one update, or one per segment) and returns its facts, and whether it's empty. */
 	create(fileId: string, updates: Uint8Array[], path: string): { private: boolean; facts: string; empty?: boolean };
+	/**
+	 * Of a new note, whether it's a PDF's annotations note, and what becomes of it by that (pdf-note-joins.ts). Null for any other.
+	 * `isUnsure`: it may be a closed file of its person's, as far as its device says.
+	 */
+	annotations(reader: Reader, op: Extract<CommitOp, { op: 'note' }>, updates: Uint8Array[], isUnsure: () => boolean): Annotations | null;
+}
+
+/** What becomes of a new annotations note. */
+export interface Annotations {
+	/** The PDF's first one, which holds all of it now. */
+	joined?: FileRow;
+	/** Where it goes instead, beside the PDF that moved. */
+	path?: string;
+	/** Its PDF is with the others, so it goes to them with no hold. */
+	atOnce: boolean;
 }
 
 /** Where `chunks.sent` says when this reader last sent a chunk: all devices of a person are one, and so are an agent's machines. */
@@ -517,7 +532,7 @@ export class Files {
 	 * then `LIMITS.newFileHoldMs`. From a device before `markAfter`, after its marker's edits if ahead, it is held
 	 * `LIMITS.holdMs`, as every new file was, since an embed typed during its commit could still be on its way.
 	 */
-	private holdNew(fileId: string, scope: string, kind: 'empty-note' | 'note' | 'blob', owner: string, { looked, copyOf = [] }: { looked: boolean; copyOf?: readonly string[] }): void {
+	private holdNew(fileId: string, scope: string, kind: 'empty-note' | 'note' | 'blob', owner: string, { looked, copyOf = [], atOnce = false }: { looked: boolean; copyOf?: readonly string[]; atOnce?: boolean }): void {
 		if (scope !== 'vault') return;
 		const from = this.hold;
 		const waits = kind === 'blob' && !!from && (from.ahead || from.markAfter);
@@ -525,12 +540,17 @@ export class Files {
 		// A device from before it marked after commits (`markAfter`) also sends no `madeEmpty`: its notes are held as before. So are the
 		// files of one that doesn't say what is missing there (`looked`), where that matters; and one that holds what a closed one does, as
 		// a program that moves a file may copy it first and delete the old one a little later (left-closed.ts).
-		const isUnsure = () => (looked ? copyOf.length > 0 && this.sharing.leftClosed.closedOf(copyOf, owner).length > 0 : (this.ownerCloses ??= this.sharing.leftClosed.hasClosed(owner)));
-		const older = !!from && (!from.markAfter || isUnsure());
-		const holdMs = kind === 'empty-note' ? (chosen ?? LIMITS.holdMs) : !older && (kind === 'note' || waits) ? LIMITS.newFileHoldMs : LIMITS.holdMs;
+		const older = !!from && (!from.markAfter || this.isUnsure(owner, looked, copyOf));
+		const holdMs = kind === 'empty-note' ? (chosen ?? LIMITS.holdMs) : !older && (kind === 'note' || waits) ? (atOnce ? 0 : LIMITS.newFileHoldMs) : LIMITS.holdMs;
 		this.sql.run('UPDATE files SET hold_ms = ? WHERE file_id = ?', holdMs, fileId);
 		// A note waits for the edits ahead of it too: they may be its own (typed as it was made).
 		if (from && (from.ahead || waits)) this.sql.run('UPDATE files SET wait_device = ?, wait_mark = ? WHERE file_id = ?', from.device, from.mark, fileId);
+	}
+
+	/** Whether a new file may be a closed one of its owner's, for all its device says (`holdNew`). */
+	private isUnsure(owner: string, looked: boolean, copyOf: readonly string[] = []): boolean {
+		const { leftClosed } = this.sharing;
+		return looked ? copyOf.length > 0 && leftClosed.closedOf(copyOf, owner).length > 0 : (this.ownerCloses ??= leftClosed.hasClosed(owner));
 	}
 
 	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
@@ -813,8 +833,21 @@ export class Files {
 	}
 
 	private createNote(reader: Reader, op: Extract<CommitOp, { op: 'note' }>, notes: NoteSink): CommitResult {
+		if (this.classify(reader, op.path) !== 'note') throw new SyncError('bad-request');
+		const updates = op.segments?.length ? op.segments.map(fromBase64) : [fromBase64(op.update)];
+		const pdfs = notes.annotations(reader, op, updates, () => this.isUnsure(reader.person, !!op.mayBe, op.copyOf));
+		const first = pdfs?.joined;
+		if (first && first.path_key === pathKey(op.path, first.scope, first.owner))
+			return { ok: false, code: 'path-taken', current: this.meta(reader, getFile(this.sql, first.file_id)!, 'edit'), joined: true };
+		const made = this.makeNote(reader, pdfs?.path ? { ...op, path: pdfs.path } : op, updates, notes, !!pdfs?.atOnce);
+		// → KEY: joined, but not at the path its device has it at: made there and deleted at once. That is what every device understands: it
+		//   takes its file away, or sends it again if more was drawn in it meanwhile.
+		return first ? this.remove(reader, { op: 'delete', fileId: made.fileId, base: made.version }) : made;
+	}
+
+	/** `atOnce`: `Annotations.atOnce`. */
+	private makeNote(reader: Reader, op: Extract<CommitOp, { op: 'note' }>, updates: Uint8Array[], notes: NoteSink, atOnce: boolean): Extract<CommitResult, { ok: true }> {
 		const cls = this.classify(reader, op.path);
-		if (cls !== 'note') throw new SyncError('bad-request');
 		this.beforeWrite(reader, this.device, op.path, 'note');
 		const scope = scopeOf(cls);
 		const key = pathKey(op.path, scope, reader.person);
@@ -830,13 +863,13 @@ export class Files {
 			op.mtime,
 			key
 		);
-		const facts = notes.create(fileId, op.segments?.length ? op.segments.map(fromBase64) : [fromBase64(op.update)], op.path);
+		const facts = notes.create(fileId, updates, op.path);
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 		this.sharing.lastShown.lettingGo(getFile(this.sql, fileId)!, facts.facts, editorOf(reader));
 		this.log(fileId, 'note', op.path);
 		this.tellWitnesses(fileId, op.path, this.clashWitnesses(getFile(this.sql, fileId)!, key));
 		// Made empty, as its device says, or empty as it arrived: typed after, so held while it's typed.
-		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person, { looked: !!op.mayBe || !!reader.agent, copyOf: op.copyOf });
+		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person, { looked: !!op.mayBe || !!reader.agent, copyOf: op.copyOf, atOnce });
 		this.arrives(reader, fileId, facts.empty || !!op.madeEmpty, op, !!op.madeEmpty);
 		this.sharing.changed(fileId, editorOf(reader), true);
 		this.sharing.setEmbeds(fileId, embedsOf(facts.facts), editorOf(reader));
