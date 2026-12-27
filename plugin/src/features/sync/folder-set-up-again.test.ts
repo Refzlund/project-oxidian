@@ -1168,8 +1168,10 @@ describe('a device that the server took out of the vault', () => {
 		for (let start = 0; start < 2; start++) {
 			const obsidian = open(phone)
 			await until(() => told.some((words) => words.includes('is for Basia')), 20_000)
+			// (The page says so a moment after.)
+			await until(() => obsidian.sync.stand.kind === 'off', 20_000)
 			expect(told).toContain(`Oxidian: ${elsewhereText({ person: 'Basia', vault: null })}`)
-			expect([obsidian.sync.stand.kind, claims(obsidian.requests), pairingOf(phone)!.device.deviceId, phone.disk.has(JOIN_FILE)]).toEqual(['off', 0, deviceId, true])
+			expect([claims(obsidian.requests), pairingOf(phone)!.device.deviceId, phone.disk.has(JOIN_FILE)]).toEqual([0, deviceId, true])
 			await closeAll()
 			told.length = 0
 		}
