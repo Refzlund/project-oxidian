@@ -229,6 +229,22 @@ for (const eol of ['\n', '\r\n'])
 		expect(a.toString()).toBe(lines('```', 'ONE', 'TWO', 'three', '```'));
 	});
 
+test('a line whose line ending alone changes, with an empty line taken out after it, is still a line of its own', () => {
+	const { a, b, exchange } = pair('```\none\r\n\n```\n');
+	for (const text of [a, b]) setSegmentsText([text], '```\none\n```\n', 'view', true);
+	exchange();
+	expect(a.toString()).toBe('```\none\none\n```\n');
+	expect(b.toString()).toBe(a.toString());
+});
+
+test('empty lines with other line endings than the lines around them: what is changed above is no change of the line before them', () => {
+	// (The end of the closing fence's line, `\n`, is that of an empty line further down, too.)
+	expect(changesBetween('one\n```\r\n<!-- a -->\n\n\n<!-- a -->\n', 'one\ntwo\n```\r\n<!-- a -->\n', true)).toEqual([
+		{ at: 4, remove: 0, insert: 'two\n' },
+		{ at: 9, remove: 13, insert: '' }
+	]);
+});
+
 test('lines too different to diff cheaply still apply, as one replacement', () => {
 	const from = Array.from({ length: 1500 }, (_, i) => `old ${i}\n`).join('');
 	const to = Array.from({ length: 1500 }, (_, i) => `new ${i}\n`).join('');
@@ -318,6 +334,13 @@ describe('a record with several lines, after people changed it at the same momen
 		// A block put in with it, too.
 		const two = '```\nx=1\nx=2\n```\n';
 		expect(changesBetween(two, '```\nx=1\n```\n```\nx=1\n```\n', true, recordOf)).toEqual([{ at: 4, remove: 8, insert: 'x=1\n```\n```\nx=1\n' }]);
+	});
+
+	test('two whole drawings that were left one in the other are one block', () => {
+		// (Told apart by the second opening line, each took out the line that the other left.)
+		const both = '```oxidian-drawing\nx=1\n```oxidian-drawing\nx=2\ny=1\n```\n';
+		const one = (...lines: string[]) => ['```oxidian-drawing', ...lines, '```', ''].join('\n');
+		expect(together(both, [one('x=1', 'y=1'), one('x=2', 'y=1')])).toMatch(/^```oxidian-drawing\n(x=1\nx=2|x=2\nx=1)\ny=1\n```\n$/);
 	});
 
 	test('lines that everybody leaves side by side don’t become more', () => {

@@ -145,21 +145,14 @@ describe('drawing notes', () => {
 		expect(writeDrawingNote(next, drawing)).toBe(next)
 	})
 
-	test('a note with \\r\\n line breaks and no text section keeps them: only what changed is another line', () => {
+	test('in a note with \\r\\n line breaks the drawing and its text section get plain ones, as an older version writes them, and all else keeps its own', () => {
 		const windows = (text: string) => text.replaceAll('\n', '\r\n')
-		for (const after of ['', '\nBelow\n'])
-			for (const elements of [[], [box('a', 0, 0, 'One'), box('b', 0, 50)]]) {
-				const note = `---\noxidian-drawing: true\n---\n${drawingBlock({ version: 1, elements: [] })}\n${after}`
-				const written = writeDrawingNote(windows(note), { version: 1, elements })
-				expect(written).toBe(windows(writeDrawingNote(note, { version: 1, elements })))
-				expect(readDrawingNote(written).drawing).toEqual({ version: 1, elements })
-			}
-	})
-
-	test('one with a text section gets plain ones in the drawing and that section, as an older version writes them', () => {
-		const written = writeDrawingNote(`${newDrawingNote()}\nBelow\n`.replaceAll('\n', '\r\n'), { version: 1, elements: [box('a', 0, 0, 'One')] })
-		expect(written).toContain(`---\r\n${drawingBlock({ version: 1, elements: [box('a', 0, 0, 'One')] })}\r\n`)
-		expect(written).toEndWith('-->\r\n\r\nBelow\r\n')
+		const drawing: Drawing = { version: 1, elements: [box('a', 0, 0, 'One')] }
+		const [before, below] = ['---\noxidian-drawing: true\n---\n', '\nBelow\n'].map(windows)
+		const empty = drawingBlock({ version: 1, elements: [] })
+		expect(writeDrawingNote(windows(`${newDrawingNote()}\nBelow\n`), drawing)).toBe(`${before}${drawingBlock(drawing)}\r\n\r\n${textSection(drawing)}\r\n${below}`)
+		// Without a section yet: it goes below the closing fence's line, which stays as it is.
+		for (const block of [windows(empty), empty]) expect(writeDrawingNote(`${before}${block}\r\n${below}`, drawing)).toBe(`${before}${drawingBlock(drawing)}\r\n\n${textSection(drawing)}\n${below}`)
 	})
 
 	test('a note without a block or section gets both after its frontmatter', () => {

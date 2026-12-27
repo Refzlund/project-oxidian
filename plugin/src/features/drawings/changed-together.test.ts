@@ -105,12 +105,20 @@ interface Day {
 	doubled: number
 }
 
+type Endings = 'plain' | 'windows' | 'mixed'
+
+/** A note with other line endings, by chance from `seed` on where they are mixed. */
+function withEndings(note: string, endings: Endings, seed: number): string {
+	const rnd = chanceFrom(seed * 7919)
+	return endings === 'plain' ? note : note.replaceAll('\n', () => (endings === 'windows' || rnd(2) ? '\r\n' : '\n'))
+}
+
 /**
  * @param people - how many
  * @param older - how many of them have an older Oxidian
- * @param isWindows - another program wrote the note, with Windows line endings
+ * @param endings - the note's line endings: Windows ones, as another program wrote it, or now these, now those
  */
-async function day(seed: number, people: number, older = 0, isWindows = false): Promise<Day> {
+async function day(seed: number, people: number, older = 0, endings: Endings = 'plain'): Promise<Day> {
 	const rnd = chanceFrom(seed)
 	const start = new Y.Doc()
 	start.clientID = 1
@@ -125,7 +133,7 @@ async function day(seed: number, people: number, older = 0, isWindows = false): 
 	const isInk = seed % 4 === 0
 	const own = isInk ? drawn.slice(0, drawn.lastIndexOf('```') + 4) : drawn
 	const note = copy ? `${own}\nBefore:\n\n${copy}\n` : own
-	start.getText('content').insert(0, isWindows ? note.replaceAll('\n', '\r\n') : note)
+	start.getText('content').insert(0, withEndings(note, endings, seed))
 	const first = Y.encodeStateAsUpdate(start)
 	const all = Array.from({ length: people }, (_, i) => new Person(first, 10 + ((i * 7 + seed) % 5) * 10 + i, i < older))
 	const sends = (from: Person) => {
@@ -202,11 +210,11 @@ async function day(seed: number, people: number, older = 0, isWindows = false): 
 }
 
 /** What is wrong with `count` days from `seed` on, by day. */
-async function days(count: number, people: number, older = 0, isWindows = false): Promise<{ wrong: string[]; doubled: number }> {
+async function days(count: number, people: number, older = 0, endings: Endings = 'plain'): Promise<{ wrong: string[]; doubled: number }> {
 	const wrong: string[] = []
 	let doubled = 0
 	for (let seed = 1; seed <= count; seed++) {
-		const one = await day(seed, people, older, isWindows)
+		const one = await day(seed, people, older, endings)
 		if (one.wrong.length) wrong.push(`day ${seed}: ${one.wrong.join(', ')}`)
 		doubled += one.doubled
 	}
@@ -218,18 +226,20 @@ describe('a shape is there for everybody until somebody deletes it, however they
 	test.each([2, 3])('%d people', async (people) => {
 		expect(await days(count, people)).toEqual({ wrong: [], doubled: 0 })
 	})
-	// → NOTE: the first change makes these line endings plain ones, all of them. When two people make theirs at the same moment, the note can
-	//   keep the drawing of one of them below the other's, and one of the changes isn't shown. Now and then a shape is gone by that too,
-	//   as before: on 2 of the first 1,000 of these days.
-	test('2 people, in a note with Windows line endings', async () => {
-		const { wrong } = await days(Math.min(count, 800), 2, 0, true)
-		expect(wrong.filter((day) => day.includes('lacks'))).toEqual([])
-	})
+	// → NOTE: the first change makes these line endings plain ones, all of them in the drawing (`writeDrawingNote`). When two people make
+	//   theirs at the same moment, the note keeps the drawing of one below the other's, and what the second changed isn't shown. So of
+	//   these days this alone isn't asked: that what one does to a shape with two lines stands (on 4 in 1,000 days for two people it doesn't).
+	for (const endings of ['windows', 'mixed'] as const)
+		test.each([2, 3])(`%d people, in a note with ${endings} line endings`, async (people) => {
+			const { wrong, doubled } = await days(count, people, 0, endings)
+			expect(wrong.filter((day) => /lacks|nobody|another/.test(day))).toEqual([])
+			expect(doubled).toBe(0)
+		})
 })
 
 if (process.env.OLDER)
 	for (const [people, older] of [[2, 2], [2, 1], [2, 0], [3, 3], [3, 2], [3, 1], [3, 0]])
-		test(`${people} people, ${older} older`, async () => {
-			const { wrong, doubled } = await days(Number(process.env.OLDER), people, older)
-			console.log(people, older, 'days with something gone or wrong', wrong.length, 'doubled', doubled, wrong[0])
+		test.each(['plain', 'windows', 'mixed'] as const)(`${people} people, ${older} older, %s line endings`, async (endings) => {
+			const { wrong, doubled } = await days(Number(process.env.OLDER), people, older, endings)
+			console.log(people, older, endings, 'days with something gone or wrong', wrong.length, 'doubled', doubled, wrong[0])
 		})

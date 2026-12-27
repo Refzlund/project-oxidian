@@ -276,12 +276,11 @@ export function writeDrawingNote(text: string, drawing: ParsedDrawing, over = te
 	textSectionPattern.lastIndex = 0;
 	const hasSection = textSectionPattern.test(text);
 	textSectionPattern.lastIndex = 0;
-	// → GOTCHA: a note without a text section keeps its Windows line endings at the write that gives it one: with every line changed, two
-	//   people's first changes at once left two whole blocks, and shapes were gone. With a section the block gets plain ones, as an older
-	//   plugin writes it: beside one of those, a line written with the others put itself outside the block. (Two people's second writes
-	//   at once are left with that, so there a shape can still go: about 3 in 700 random days, 1 in 2 before.)
-	const inItsLines = (written: string) => (!hasSection && block && text.slice(block.from, block.to).includes('\r\n') ? written.replace(/\r?\n/g, '\r\n') : written);
-	const blockText = inItsLines(drawingBlock(drawing, (over === text ? block : findDrawingBlocks(over)[0])?.source));
+	// → GOTCHA: in a note with Windows line endings the block gets plain ones, all of it, as every version writes it. Beside an older plugin,
+	//   which does so with its first change, a line written with the others would be left above the opening fence it writes anew, outside
+	//   the block. So two people's first changes at once leave both drawings between the fences, one after the other: every shape is
+	//   there, and those of the first are shown.
+	const blockText = drawingBlock(drawing, (over === text ? block : findDrawingBlocks(over)[0])?.source);
 	const section = textSection(drawing);
 
 	let out: string;
@@ -299,9 +298,12 @@ export function writeDrawingNote(text: string, drawing: ParsedDrawing, over = te
 	// its first words at the same moment left one each.
 	if (hasSection) return out.replace(new RegExp(`${textSectionPattern.source}(?:\\s*${textSectionPattern.source})*`), () => section);
 	// No section yet: put it right after the block.
+	// → GOTCHA: below the closing fence's own line ending, whichever it is. Put before a Windows one, it made that fence another line, and
+	//   two people's first changes at once left a fence of each: a line written below the first of them was outside the block.
 	const at = findDrawingBlocks(out)[0];
 	const after = out.slice(at.to);
-	return out.slice(0, at.to) + inItsLines(`\n\n${section}`) + (/^\r?\n/.test(after) ? after : inItsLines('\n') + after);
+	const ending = /^\r?\n/.exec(after)?.[0] ?? '';
+	return `${out.slice(0, at.to)}${ending || '\n'}\n${section}\n${after.slice(ending.length)}`;
 }
 
 /**

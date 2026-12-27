@@ -238,7 +238,7 @@ function writtenAnew(from: string, changes: TextChange[], recordAt: (line: strin
 	let at = 0;
 	for (const c of [...changes, { at: from.length, remove: 0, insert: '' }]) {
 		eachLine(from, at, c.at, (line, start) => {
-			if (isFence(line)) fences++;
+			if (isFence(line, fences)) fences++;
 			const record = recordAt(line, start, line.length);
 			if (record === null || !losing.has(record)) return;
 			const known = of(`${fences}`, record);
@@ -248,12 +248,12 @@ function writtenAnew(from: string, changes: TextChange[], recordAt: (line: strin
 		// (Put in with a fence before it, it's in a block of its own.)
 		let own = 0;
 		eachLine(c.insert, 0, c.insert.length, (line) => {
-			if (isFence(line)) own++;
+			if (isFence(line, fences + own)) own++;
 			const record = recordAt(line, c.at, 0);
 			if (record !== null) of(own ? `${fences}+${c.at}+${own}` : `${fences}`, record).left++;
 		});
 		eachLine(from, c.at, c.at + c.remove, (line, start) => {
-			if (isFence(line)) fences++;
+			if (isFence(line, fences)) fences++;
 			const record = recordAt(line, start, line.length);
 			if (record !== null) of(`${fences}`, record).goes = true;
 		});
@@ -271,8 +271,12 @@ function writtenAnew(from: string, changes: TextChange[], recordAt: (line: strin
 	return all;
 }
 
-/** Whether a line opens or closes a fenced block. */
-const isFence = (line: string): boolean => line[0] !== '{' && /^\s{0,3}(?:`{3}|~{3})/.test(line);
+/**
+ * Whether a line opens or closes a fenced block, with `before` such lines above it.
+ * → GOTCHA: within a block that is open, a line that opens one is none. Two people who each write a whole drawing anew at the same moment
+ *   leave one in the other, and a shape has a line in both parts: told apart as two blocks, all its lines went.
+ */
+const isFence = (line: string, before: number): boolean => line[0] !== '{' && (before % 2 ? /^\s{0,3}(?:`{3,}|~{3,})\s*$/ : /^\s{0,3}(?:`{3}|~{3})/).test(line);
 
 /** Calls `each` with every line between two places in `text` (its line ending included) and where it starts. */
 function eachLine(text: string, from: number, to: number, each: (line: string, at: number) => void): void {
@@ -301,13 +305,15 @@ function toWholeLines(from: string, c: TextChange): TextChange {
 	if (c.insert === '' && c.remove && start !== c.at && from[end - 1] === '\n' && from.startsWith(eol, c.at) && from.startsWith(eol, end)) return { at: c.at + eol.length, remove: c.remove, insert: '' };
 	// Whole lines already (an insert or removal of complete lines at a line start): nothing to widen.
 	// (What is put in without its line ending goes on in the line after it, an empty one mostly. That line goes along: taken out by
-	// somebody else at that moment, it would leave the one after it on this very line.)
-	const goesOn = c.insert !== '' && !c.insert.endsWith('\n');
+	// somebody else at that moment, it would leave the one after it on this very line. So does a line that merely gets the plain line
+	// ending of an empty one below it for its Windows one: with only its letters written anew, two people's stood on one line.)
+	const put = from.slice(start, c.at) + c.insert;
+	const goesOn = put !== '' && !put.endsWith('\n');
 	const endsLine = end === from.length || (end > start && from[end - 1] === '\n' && !goesOn) || (c.remove === 0 && c.insert.endsWith('\n'));
 	if (start === c.at && endsLine) return c;
 	const next = from.indexOf('\n', end);
 	const stop = end > c.at && from[end - 1] === '\n' && !goesOn ? end : next === -1 ? from.length : next + 1;
-	return { at: start, remove: stop - start, insert: from.slice(start, c.at) + c.insert + from.slice(end, stop) };
+	return { at: start, remove: stop - start, insert: put + from.slice(end, stop) };
 }
 
 /**
@@ -324,7 +330,10 @@ function lineChanges(from: string, to: string, records: boolean): TextChange[] {
 	// → GOTCHA: lastIndexOf treats a negative position as 0, so it would find a newline at 0 for a change at 0.
 	const start = whole.at === 0 ? 0 : from.lastIndexOf('\n', whole.at - 1) + 1;
 	const removedEnd = whole.at + whole.remove;
-	const atLineStart = removedEnd === 0 || removedEnd === from.length || from[removedEnd - 1] === '\n';
+	// (Not between the \r and \n of a line of `to`: the common text begins there where `from` has an empty line with a plain line ending. That
+	// line of `to`, a closing fence say, then differed from its own in `from`, and two people each wrote it anew.)
+	const cutsEnding = whole.insert.endsWith('\r') && from[removedEnd] === '\n';
+	const atLineStart = removedEnd === 0 || removedEnd === from.length || (from[removedEnd - 1] === '\n' && !cutsEnding);
 	const nextNewline = from.indexOf('\n', removedEnd);
 	const endFrom = atLineStart ? removedEnd : nextNewline === -1 ? from.length : nextNewline + 1;
 	const endTo = to.length - (from.length - endFrom);
