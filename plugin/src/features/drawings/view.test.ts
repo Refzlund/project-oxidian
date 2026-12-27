@@ -55,11 +55,15 @@ class TextFileViewStandIn {
 		if (!file) return
 		const text = this.getViewData()
 		if (this.lastSavedData !== text && this.lastSavedData !== null) {
+			const before = this.lastSavedData
 			this.data = text
 			this.lastSavedData = text
 			this.savePromise = this.app.vault.modify(file, text)
 			try {
 				await this.savePromise
+			} catch (error) {
+				this.lastSavedData = before
+				throw error
 			} finally {
 				this.savePromise = null
 			}
@@ -84,6 +88,9 @@ class TextFileViewStandIn {
 	async onUnloadFile(_file: TFile) {
 		await this.save(true)
 	}
+	async onClose() {
+		await this.loadFile(null)
+	}
 	async onLoadFile(file: TFile) {
 		const text = await this.app.vault.read(file)
 		this.lastSavedData = text
@@ -106,6 +113,8 @@ class SessionStandIn {
 	valuesVersion = 0
 	options: unknown = null
 	syncNotice: unknown = null
+	/** Ends text being typed; the editor's own, gone with it (`Drawing.svelte`). */
+	finishTyping: (() => void) | null = null
 	/** The session the last view made (its own field is private). */
 	static last: SessionStandIn | null = null
 	constructor(
@@ -154,7 +163,7 @@ mock.module('obsidian', () => ({
 	// Runs at once: the waits don't matter here.
 	debounce: (fn: () => void) => Object.assign(() => fn(), { cancel() {}, run() {} })
 }))
-mock.module('./mount', () => ({ mountDrawing: () => () => {} }))
+mock.module('./mount', () => ({ mountDrawing: (_el: unknown, session: SessionStandIn) => () => void (session.finishTyping = null) }))
 // (Every other export as it is: other test files read `drawingOptions` from it.)
 const realSession = await import('./session.svelte')
 mock.module('./session.svelte', () => ({ ...realSession, DrawingSession: SessionStandIn }))
@@ -222,7 +231,7 @@ function fakeApp(notes: Record<string, string>) {
 }
 
 /** What `TextFileView` has at run time beyond Obsidian's typings (`loadFile` opens a note in the view). */
-type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean> }
+type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean>; dirty: boolean }
 
 /** A drawing view in the stand-in vault, with the note `name` open. */
 async function openView(notes: Record<string, string>, name: string, extra: Record<string, unknown> = {}) {
@@ -240,15 +249,11 @@ async function openView(notes: Record<string, string>, name: string, extra: Reco
 /** Lets queued saves and outside changes run. */
 const settle = () => Bun.sleep(5)
 
-/**
- * A view on `Sketch` whose drawing can't take in `pin` until `throws.now` is false, after another device put it in the
- * file (`theirs`). `Other` is a second drawing.
- */
-async function withPinThatThrows() {
-	const opened = await openView({ Sketch: noteText([rect]), Other: noteText([]) }, 'Sketch')
-	let shown = opened.session.drawing
+/** `session` can't show a drawing with `pin` in it while `now`. */
+function pinThrows(session: SessionStandIn): { now: boolean } {
+	let shown = session.drawing
 	const throws = { now: true }
-	Object.defineProperty(opened.session, 'drawing', {
+	Object.defineProperty(session, 'drawing', {
 		configurable: true,
 		get: () => shown,
 		set: (next: ParsedDrawing) => {
@@ -256,6 +261,16 @@ async function withPinThatThrows() {
 			shown = next
 		}
 	})
+	return throws
+}
+
+/**
+ * A view on `Sketch` whose drawing can't take in `pin` until `throws.now` is false, after another device put it in the
+ * file (`theirs`). `Other` is a second drawing.
+ */
+async function withPinThatThrows() {
+	const opened = await openView({ Sketch: noteText([rect]), Other: noteText([]) }, 'Sketch')
+	const throws = pinThrows(opened.session)
 	const theirs = noteText([rect, pin])
 	opened.vault.outside('Sketch', theirs)
 	await settle()
@@ -338,18 +353,52 @@ describe('saving while a change arrives from elsewhere', () => {
 		}
 	})
 
-	test('closed with such a change: told her changes aren’t in the note, and that the text to copy may lack what others changed', async () => {
+	test('closed with such a change: tried once more, then told her changes aren’t in the note, and that the text to copy may lack what others changed', async () => {
 		const said = spyOn(console, 'error').mockImplementation(() => {})
 		const from = notices.length
 		try {
 			const { vault, view, session, theirs } = await withPinThatThrows()
 			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
-			await view.onClose()
+			await expect(view.onClose()).rejects.toThrow('put in by a test')
+			expect(notices.slice(from)).toEqual([])
+			expect(view.dirty).toBe(true)
+			await expect(view.save()).rejects.toThrow('put in by a test')
+			await view.save()
 			expect(notices.slice(from)).toEqual(['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'])
 			expect(vault.disk('Sketch')).toBe(theirs)
 		} finally {
 			said.mockRestore()
 		}
+	})
+
+	// Mutants killed: the notice left on the screen; started again by the save after the close.
+	test('told that it can’t be saved, then closed: that notice goes, and doesn’t come back for a view that is gone', async () => {
+		const said = spyOn(console, 'error').mockImplementation(() => {})
+		const timers = heldTimers(toldAfter)
+		try {
+			const { view, session } = await withPinThatThrows()
+			session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+			const [from, gone] = [notices.length, hidden.length]
+			timers.run()
+			await settle()
+			const cantBeSaved = "Oxidian: Sketch can't be saved right now. Copy what you've drawn since, then close it and open it again."
+			expect(notices.slice(from)).toEqual([cantBeSaved])
+			await expect(view.onClose()).rejects.toThrow('put in by a test')
+			expect(hidden.slice(gone)).toEqual([cantBeSaved])
+			await expect(view.save()).rejects.toThrow('put in by a test')
+			expect(timers.run()).toBe(0)
+		} finally {
+			timers.stop()
+			said.mockRestore()
+		}
+	})
+
+	// Mutant killed: the typing ended after the editor, which holds it, is gone.
+	test('closed while a text is being typed: it is in the note', async () => {
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		session.finishTyping = () => session.edit((elements) => [...elements, { ...rect, id: 't1', type: 'text', text: 'typed' }])
+		await view.onClose()
+		expect(elementsIn(vault.disk('Sketch')).map((el) => el.text)).toEqual([undefined, 'typed'])
 	})
 
 	test('closed once what couldn’t be written is gone again: it is saved, and nobody is told', async () => {
@@ -366,6 +415,39 @@ describe('saving while a change arrives from elsewhere', () => {
 		} finally {
 			said.mockRestore()
 		}
+	})
+
+	// Mutant killed: the save after the close writes what the view had as it closed.
+	test('closed while another program holds the file for a moment: the save after it writes hers beside what came since', async () => {
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+		const { modify } = vault.app.vault
+		vault.app.vault.modify = () => Promise.reject(new Error('EBUSY'))
+		await expect(view.onClose()).rejects.toThrow('EBUSY')
+		vault.app.vault.modify = modify
+		// (Closed, it hears of no change any more.)
+		vault.watch({ onModify() {} })
+		vault.outside('Sketch', noteText([rect, pin]))
+		expect(view.dirty).toBe(true)
+		await view.save()
+		expect(elementsIn(vault.disk('Sketch'))).toEqual([{ ...rect, x: 40 }, pin])
+		// (Later still, what the file holds is somebody else's.)
+		vault.outside('Sketch', noteText([pin]))
+		await view.save()
+		expect(elementsIn(vault.disk('Sketch'))).toEqual([pin])
+	})
+
+	// Mutant killed: nothing said where the file can't be written at all.
+	test('closed while another program holds the file for longer: told, with the note’s text to copy, once', async () => {
+		const from = notices.length
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+		vault.app.vault.modify = () => Promise.reject(new Error('EBUSY'))
+		await expect(view.onClose()).rejects.toThrow('EBUSY')
+		expect(notices.slice(from)).toEqual([])
+		await expect(view.save()).rejects.toThrow('EBUSY')
+		await view.save()
+		expect(notices.slice(from)).toEqual(['Oxidian: “Sketch” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'])
 	})
 
 	test('a change from elsewhere with no unsaved change here is shown as it is', async () => {
@@ -808,6 +890,45 @@ describe('two people in one drawing, live', () => {
 			}
 			expect(notices.slice(from)).toEqual([cantBeSaved])
 			expect(hidden.slice(gone)).toEqual([cantBeSaved])
+		})
+
+		// Mutant killed: told that changes aren't in the note which everybody has.
+		test('closed while only the file can’t be taken in: what she drew has been sent, so she is told nothing', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				add(a, 'hers1')
+				await reached([b], ['hers1'])
+				pinThrows(a.session)
+				a.vault.outside('Sketch', noteText([rect, pin]))
+				await settle()
+				const from = notices.length
+				await expect(a.view.onClose()).rejects.toThrow('put in by a test')
+				// (Sync lets the note go once the pane is gone, before that save or after it.)
+				await a.view.save()
+				a.view.liveAttach(null)
+				await a.view.save()
+				expect(notices.slice(from)).toEqual([])
+				expect(sent(b)).toEqual(['hers1', 'r1'])
+			})
+		})
+
+		// Mutant killed: what the live note had taken for the file's: the save after the close then takes his shape for one deleted in the file.
+		test('closed while neither the note nor the file takes what she drew: the save after it keeps his shape, never in the file yet, and hers', async () => {
+			await quietly(async () => {
+				const { a, b } = await pair(noteText([rect]))
+				add(b, 'his1')
+				await until(() => 'his1' in shapes(a))
+				a.throws.add('as its text is read')
+				add(a, 'hers1')
+				await settle()
+				const { modify } = a.vault.app.vault
+				a.vault.app.vault.modify = () => Promise.reject(new Error('EBUSY'))
+				await expect(a.view.onClose()).rejects.toThrow('EBUSY')
+				a.view.liveAttach(null)
+				a.vault.app.vault.modify = modify
+				await a.view.save()
+				expect(elementsIn(a.vault.disk('Sketch')).map((el) => el.id).sort()).toEqual(['hers1', 'his1', 'r1'])
+			})
 		})
 
 		test('closed while what she drew reaches nobody: told at once; with nothing drawn, not', async () => {

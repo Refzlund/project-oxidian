@@ -73,6 +73,10 @@ export class DrawingView extends TextFileView implements LiveHost {
 	})
 	/** The file changed elsewhere and that isn't taken in yet (it failed): no save writes over it (`#fileChanged`). */
 	#unread = false
+	/** The view is closing (`onClose`): already gone from its pane, so a failed last save can't keep the note here. */
+	#leaving = false
+	/** It closed and its last save failed: the next is the only other try (`#writeLate`). */
+	#late = false
 	/** Its live binding threw, and nothing of it is sent until that works again (`liveFailing`). */
 	#recovering = false
 	/** The note's text as last read from or written to disk (the base for a real outside edit while bound live). */
@@ -178,17 +182,26 @@ export class DrawingView extends TextFileView implements LiveHost {
 	}
 
 	async onClose() {
+		// (Obsidian has detached the view already, `View.close`: whatever its last save does, this drawing won't stay here.)
+		this.#leaving = true
+		// (Text still being typed, while the editor that holds it is there.)
+		this.#session.finishTyping?.()
 		this.#unmount?.()
 		this.#unmount = null
-		if (this.#notSaved.failing) {
-			// (One more try; then the changes since are said to be lost, as nothing of this view is read after it. The file's
-			// too: untried, a save that would have worked two seconds later came after she was told it was lost.)
-			this.#live?.changed()
-			await Promise.resolve()
-			if (this.#notSaved.failing) await this.save().catch((error: unknown) => console.error(`[Oxidian] Drawing: could not be saved as it closed. ${kindAndPlace(error)}`))
-			if (this.#notSaved.failing && this.#pending) this.#tellLost()
+		// Obsidian's own close makes the last save now and calls off the one waiting (`loadFile(null)` → `onUnloadFile`): left to that
+		// one, two seconds later, Obsidian quitting before it lost the changes.
+		try {
+			await super.onClose()
+		} catch (error) {
+			// (Failed, as when another program holds the file for a while. Counted from now: the save Obsidian has waiting counts from
+			// her first change not saved, so it could come at once.)
+			;(this as unknown as { _pendingSave?: { cancel(): unknown } })._pendingSave?.cancel()
+			this.#late = true
+			this.requestSave()
+			throw error
+		} finally {
+			this.#notSaved.end()
 		}
-		this.#notSaved.end()
 	}
 
 	getViewData(): string {
@@ -243,7 +256,24 @@ export class DrawingView extends TextFileView implements LiveHost {
 	}
 
 	async save(clear?: boolean) {
-		await this.#serial(() => this.#write(clear))
+		await this.#serial(() => (this.#late ? this.#writeLate() : this.#write(clear)))
+	}
+
+	/**
+	 * The last save of a view that closed without it, two seconds after. The view hears of no change of the file any more, so
+	 * that is read first. Failing too, it is said, once; with nothing here that isn't in the note or sent, nothing is written.
+	 */
+	async #writeLate() {
+		if (!this.file || !this.#pending) return
+		this.#unread = true
+		try {
+			await this.#write()
+		} catch (error) {
+			this.#tellLost()
+			throw error
+		} finally {
+			this.#pending = false
+		}
 	}
 
 	/** Writes the text as it is now (inside `#serial`). */
@@ -254,6 +284,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 			if (this.#unread && this.file && !(clear && this.#allInFile)) await this.#fileChanged(this.file)
 			this.#writeData()
 		} catch (error) {
+			// (Closing, there is one more try, `#writeLate`, and nothing left to do in the view until then.)
+			if (this.#leaving) throw error
 			this.#notSaved.tell('file', true)
 			// (Obsidian cancels going to another note then: this one stays.)
 			if (clear) new Notice('Oxidian: this drawing couldn’t be saved, so it stays open here with your changes.')
@@ -451,6 +483,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 		if (!link) this.liveFailing(false)
 		this.#session.live = link
 		if (link) return
+		// (Closing, all of it sent: the note has it, and sync writes that to the file.)
+		if (this.#leaving && !this.#pending) return
 		// Back to the disk as the base: whatever differs from it is saved.
 		this.#onDisk = this.#diskText
 		this.#pending = this.data !== this.#diskText

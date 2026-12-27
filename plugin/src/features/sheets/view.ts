@@ -247,6 +247,8 @@ export class SheetView extends TextFileView implements LiveHost {
 	#inFile: string | null = null
 	/** The view is closing (`onClose`): already gone from its pane, so a failed last save can't keep the note here. */
 	#leaving = false
+	/** It closed and its last save failed: the next is the only other try (`#saveLate`). */
+	#late = false
 	/** Bound to the note's live document by sync, or null. */
 	#live: LiveLink | null = null
 	/** The spreadsheet changed since `data` was last written from it. */
@@ -458,6 +460,13 @@ export class SheetView extends TextFileView implements LiveHost {
 		// being typed, → `save(true)`): without it, finished edits waited for the 2 s timer and quitting lost them.
 		try {
 			await super.onClose()
+		} catch (error) {
+			// (Failed, as when another program holds the file for a while. Counted from now: the save Obsidian has waiting counts from
+			// her first change not saved, so it could come at once.)
+			;(this as unknown as { _pendingSave?: { cancel(): unknown } })._pendingSave?.cancel()
+			this.#late = true
+			this.requestSave()
+			throw error
 		} finally {
 			this.#notSaved.end()
 		}
@@ -512,7 +521,25 @@ export class SheetView extends TextFileView implements LiveHost {
 	}
 
 	async save(clear?: boolean) {
-		await this.#serial(() => this.#saveNow(clear))
+		await this.#serial(() => (this.#late ? this.#saveLate() : this.#saveNow(clear)))
+	}
+
+	/**
+	 * The last save of a view that closed without it, two seconds after. The view hears of no change of the file any more, so
+	 * that is read first. Failing too, it is said, once; with nothing here that isn't in the note or sent, nothing is written.
+	 */
+	async #saveLate() {
+		if (!this.file || !this.#pending) return
+		this.#unread = true
+		try {
+			await this.#saveNow()
+		} catch (error) {
+			this.#tellNotSaved(true)
+			throw error
+		} finally {
+			this.#pending = false
+			this.#notSaved.end()
+		}
 	}
 
 	/** Saves now; only from inside `#serial`. */
@@ -564,8 +591,8 @@ export class SheetView extends TextFileView implements LiveHost {
 			if (!made) this.#notSaved.tell('file', true)
 			if (clear) {
 				this.#session.noteResumed()
-				// (Closed with everything of hers sent: none of it is missing from the note.)
-				if (!made && !(this.#leaving && this.#allSent)) this.#tellNotSaved(this.#leaving)
+				// (Closing, there is one more try, `#saveLate`.)
+				if (!made && !this.#leaving) this.#tellNotSaved(false)
 			}
 			throw error
 		}
@@ -591,9 +618,10 @@ export class SheetView extends TextFileView implements LiveHost {
 	 * @description The last save, as the note was let go, couldn't make the note's text (`#writeData` threw), so
 	 * Obsidian's write never ran and told nothing. Switching to another spreadsheet, Obsidian cancels the switch and the
 	 * note stays here with the changes. Closing, or opening another kind of note in the pane, the view is gone already
-	 * (`View.close` detaches it before `onClose`; `WorkspaceLeaf.open` replaces it even when its close fails), so the
-	 * changes are lost from it: the note as it would have read is offered to copy, or, when even that can't be made, the
-	 * notice says only that they aren't in the note, and stays until dismissed all the same.
+	 * (`View.close` detaches it before `onClose`; `WorkspaceLeaf.open` replaces it even when its close fails), so once the
+	 * try after it (`#saveLate`) failed too, the changes are lost from it: the note as it would have read is offered to copy,
+	 * or, when even that can't be made, the notice says only that they aren't in the note, and stays until dismissed all the
+	 * same.
 	 * → GOTCHA: told "stays open here with your changes" on every path, the sentence was false on these two, as the
 	 *   changes were lost (0.6.1 review, 3-delta 🟡A). And with nothing to copy, its Copy clause was false, and it went
 	 *   after 4 s (3-delta 🟡C).
@@ -1221,6 +1249,7 @@ export class SheetView extends TextFileView implements LiveHost {
 		}
 		// (Let go of before anything was sent or taken in, it would be none, or an earlier note's.)
 		if (this.#live && !link) this.#agreed = this.#onDisk
+		const sent = this.#allSent
 		this.#opsSinceWrite = []
 		this.#lost = []
 		this.#lostIn = []
@@ -1236,6 +1265,8 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.#own.reset(this.#session.spreadsheet)
 		if (link) return
 		this.#notSaved.tell('live', false)
+		// (Closing, all of it sent: the note has it, and sync writes that to the file.)
+		if (this.#leaving && sent) return void (this.#pending = false)
 		// Back to the disk as the base: whatever differs from it is saved.
 		this.#onDisk = this.#diskText
 		this.#pending = this.#dirty || this.data !== this.#diskText

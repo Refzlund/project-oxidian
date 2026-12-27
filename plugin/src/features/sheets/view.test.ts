@@ -69,11 +69,15 @@ class TextFileViewStandIn {
 		if (!file) return
 		const text = this.getViewData()
 		if (this.lastSavedData !== text && this.lastSavedData !== null) {
+			const before = this.lastSavedData
 			this.data = text
 			this.lastSavedData = text
 			this.savePromise = this.app.vault.modify(file, text)
 			try {
 				await this.savePromise
+			} catch (error) {
+				this.lastSavedData = before
+				throw error
 			} finally {
 				this.savePromise = null
 			}
@@ -404,7 +408,9 @@ function fakeApp(notes: Record<string, string>) {
 			await Bun.sleep(0)
 		},
 		/** Another view of this vault told of every modify, as Obsidian tells every open view of the file. */
-		watch: (view: { onModify(file: TFile): void }) => void views.push(view)
+		watch: (view: { onModify(file: TFile): void }) => void views.push(view),
+		/** A view that closed, whose events ended with it. */
+		unwatch: (view: { onModify(file: TFile): void }) => void views.splice(views.indexOf(view), 1)
 	}
 }
 
@@ -419,7 +425,7 @@ async function withoutConsole(act: () => Promise<void>): Promise<void> {
 }
 
 /** What `TextFileView` has at run time beyond Obsidian's typings (`loadFile` opens a note in the view). */
-type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean> }
+type LoadsFiles = { loadFile(file: TFile | null): Promise<boolean>; saveRequests: number }
 
 /**
  * A spreadsheet view in the stand-in vault, with the note `name` open.
@@ -537,23 +543,28 @@ describe('a save that throws', () => {
 		Obsidian's own failed write told them.
 	*/
 	const keptHere = 'Oxidian: this spreadsheet couldn\u2019t be saved, so it stays open here with your changes.'
-	const lostOnClose = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note\u2019s text with them in.'
+	const lostOnClose = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note. Copy gives the note\u2019s text with them in, but it may lack what others changed since.'
 
 	/*
 		Closing, or another kind of note opened in the pane, the view is gone before its last save runs (`View.close`
-		detaches it first; `WorkspaceLeaf.open` replaces it even when its close fails): the note can't stay open here, so
-		the notice says the changes aren't in it and offers the note with them to copy (0.6.1 review, 3-delta 🟡A).
+		detaches it first; `WorkspaceLeaf.open` replaces it even when its close fails): the note can't stay open here. It
+		is saved once more two seconds later (`#saveLate`), and where that fails too, the notice says the changes aren't in it
+		and offers the note with them to copy (0.6.1 review, 3-delta 🟡A).
 	*/
 	for (const [how, leave] of [
 		['the tab closed (onClose)', (view: { onClose(): Promise<void> }) => view.onClose()],
 		['a Markdown note opened in the pane (View.close)', (view: { close(): Promise<void> }) => view.close()]
 	] as const) {
-		test(`${how}, the values section failing: told the changes aren't in the note, offered the note with them to copy`, async () => {
+		test(`${how}, the values section failing, and again after it: told once that the changes aren't in the note, offered the note with them to copy`, async () => {
 			const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
 			session.type('A2', '2')
 			session.failNextSave = true
 			const from = noticesBy.length
 			await expect(leave(view as never)).rejects.toThrow('Maximum call stack size exceeded')
+			expect([noticesBy.length, view.saveRequests]).toEqual([from, 2])
+			session.failNextSave = true
+			await expect(view.save()).rejects.toThrow('Maximum call stack size exceeded')
+			await view.save()
 			const told = await offered(from)
 			expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => one.message), told.map((one) => inputIn(one.copy ?? '', 'A2'))]).toEqual([undefined, [lostOnClose], ['2']])
 		})
@@ -570,12 +581,46 @@ describe('a save that throws', () => {
 		const from = noticesBy.length
 		try {
 			await expect(view.onClose()).rejects.toThrow()
+			await expect(view.save()).rejects.toThrow()
 		} finally {
 			console.error = error
 		}
 		const told = await offered(from)
 		const lostOnly = 'Oxidian: \u201cBudget\u201d couldn\u2019t be saved as it closed, so your latest changes aren\u2019t in the note.'
 		expect([inputIn(vault.disk('Budget'), 'A2'), told.map((one) => [one.message, one.copy]), noticesShown.at(-1)?.duration, logged.length]).toEqual([undefined, [[lostOnly, undefined]], 0, 1])
+	})
+
+	// Mutants killed: the save after the close writes what the view had as it closed; written again later still.
+	test('the tab closed while another program holds the file for a moment: the save after it writes hers beside what came since', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		const { modify } = vault.app.vault
+		vault.app.vault.modify = () => Promise.reject(new Error('EBUSY'))
+		const from = noticesBy.length
+		await expect(view.onClose()).rejects.toThrow('EBUSY')
+		vault.app.vault.modify = modify
+		// (Closed, it hears of no change any more.)
+		vault.unwatch(view)
+		vault.outside('Budget', noteText({ A1: '1', B1: 'his' }))
+		await view.save()
+		expect([inputIn(vault.disk('Budget'), 'A2'), inputIn(vault.disk('Budget'), 'B1')]).toEqual(['2', 'his'])
+		vault.outside('Budget', noteText({ A1: 'his too' }))
+		await view.save()
+		expect([inputIn(vault.disk('Budget'), 'A1'), inputIn(vault.disk('Budget'), 'A2')]).toEqual(['his too', undefined])
+		expect(noticesBy.length).toBe(from)
+	})
+
+	test('the tab closed while another program holds the file for longer: told once, with the note’s text to copy', async () => {
+		const { vault, view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		session.type('A2', '2')
+		vault.app.vault.modify = () => Promise.reject(new Error('EBUSY'))
+		const from = noticesBy.length
+		await expect(view.onClose()).rejects.toThrow('EBUSY')
+		expect(noticesBy.length).toBe(from)
+		await expect(view.save()).rejects.toThrow('EBUSY')
+		await view.save()
+		const told = await offered(from)
+		expect(told.map((one) => [one.message, inputIn(one.copy ?? '', 'A2')])).toEqual([['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in.', '2']])
 	})
 
 	test('switching to another spreadsheet, the values section failing: told it stays open, nothing to copy', async () => {
@@ -794,17 +839,21 @@ describe('a change from elsewhere that can\'t be taken in', () => {
 		})
 	})
 
-	test('nor as the sheet is closed, and what was typed is offered to copy', async () => {
+	// Mutant killed: the notice of a sheet that can't be saved, which advises closing it, comes for one that is closed.
+	test('nor as the sheet is closed, and what was typed is offered to copy; nothing more is said after', async () => {
+		const timers = heldTimers(toldAfter)
 		await withoutConsole(async () => {
 			const { vault, view, session, theirs } = await opened()
 			session.type('A2', 'ours')
 			const from = noticesBy.length
 			await expect(view.onClose()).rejects.toThrow('put in by a test')
+			await expect(view.save()).rejects.toThrow('put in by a test')
 			expect(vault.disk('Budget')).toBe(theirs)
 			const told = await offered(from)
 			expect(told.map(({ message }) => message)).toEqual(['Oxidian: “Budget” couldn’t be saved as it closed, so your latest changes aren’t in the note. Copy gives the note’s text with them in, but it may lack what others changed since.'])
 			expect(told[0].copy).toContain('"input":"ours"')
-		})
+			expect(timers.run()).toBe(0)
+		}).finally(timers.stop)
 	})
 
 	test('nor does it keep her on the note, with everything of hers saved: she goes to another, or closes it, told nothing', async () => {
@@ -1731,6 +1780,9 @@ describe('two people in one spreadsheet, live', () => {
 					if (sent) await reached([b], 'hers')
 					const from = noticesBy.length
 					await expect(a.view.onClose()).rejects.toThrow('put in by a test')
+					// (Sync lets the note go once the pane is gone; then the save after the close.)
+					a.view.liveAttach(null)
+					await a.view.save().catch(() => {})
 					expect(noticesBy.slice(from).map(({ message }) => message.includes('aren’t in the note'))).toEqual(sent ? [] : [true])
 					unload(a)
 				})
