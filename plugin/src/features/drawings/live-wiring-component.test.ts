@@ -366,6 +366,41 @@ describe('a PDF’s pages under the editor', () => {
 		done()
 	})
 
+	test('a text being typed stays open as somebody else’s ink moves the page, and is saved where it was put on it', async () => {
+		const { target, session, press, page, ids, noted, arrives, undo, done } = await drawnOnPage2()
+		const top = page().y
+		const mine = ids()[1]
+		const field = () => target.querySelector<HTMLTextAreaElement>('textarea.oxidian-drawing-textarea')
+		/** Puts a text on page 2, the same place on it each time, and types; `meanwhile` happens before it is done. */
+		const typed = async (meanwhile = async () => {}) => {
+			session.setTool!('text')
+			press('pointerdown', page().x + 200, page().y + 400)
+			press('pointerup', page().x + 200, page().y + 400)
+			await settle()
+			field()!.value = 'Hello there'
+			field()!.dispatchEvent(new (window as unknown as { Event: typeof Event }).Event('input', { bubbles: true }))
+			await meanwhile()
+			expect(field()?.value).toBe('Hello there')
+			field()!.dispatchEvent(new (window as unknown as { KeyboardEvent: typeof KeyboardEvent }).KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+			await settle()
+			return ids().find((id) => !['there', mine, 'theirs'].includes(id))!
+		}
+		const place = (id: string) => (({ page, x, y, text }) => ({ page, x, y, text }))(JSON.parse(noted(id)!))
+		const quiet = place(await typed())
+		await undo()
+		expect(ids()).toEqual(['there', mine])
+
+		const there = noted('there')
+		const text = await typed(() => arrives((there) => [...there, ink('theirs', 1, -70)]))
+		expect(page().y).toBeGreaterThan(top)
+		expect(place(text)).toEqual(quiet)
+		expect(quiet).toMatchObject({ page: 2, text: 'Hello there' })
+		await undo()
+		expect(ids()).toEqual(['there', mine, 'theirs'])
+		expect(noted('there')).toBe(there)
+		done()
+	})
+
 	test('undo doesn’t bring back what somebody else deleted: what was there stays as it was given (`ownCoordinates`)', async () => {
 		const { ids, arrives, undo, done } = await drawnOnPage2()
 		await arrives((there) => there.filter((a) => a.id !== 'there'))

@@ -41,6 +41,15 @@ describe('editing', () => {
 		}
 	})
 
+	test('an arrow follows what it is on, however little that moves beyond a rounding', () => {
+		const saved = asSaved(reroute([rect('a'), rect('b', 300), arrow('x', 'a', 'b')]))
+		const ends = (elements: readonly DrawingElement[]) => absolutePoints(elements[2] as PathElement)
+		const moved = moveBy(saved, new Set(['a', 'b']), 0.2, 0)
+		expect(ends(moved)[0].x - ends(saved)[0].x).toBeCloseTo(0.2)
+		expect(ends(moved).at(-1)!.x - ends(saved).at(-1)!.x).toBeCloseTo(0.2)
+		expect(ends(moveBy(saved, new Set(['a', 'b']), 0, 0.2))[0].y - ends(saved)[0].y).toBeCloseTo(0.2)
+	})
+
 	test('deleting a shape lets go of arrows attached to it', () => {
 		const left = remove([rect('a'), arrow('x', 'a')], new Set(['a']))
 		expect((left[0] as PathElement).start).toBeUndefined()
