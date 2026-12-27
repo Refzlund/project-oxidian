@@ -10,12 +10,13 @@
 	  dialog can search as you type without loading the writing layer.
 */
 
+import { asWritten } from '../core/companion'
 import { findInPages, type FindMatch } from '../core/find'
 import { areUnder } from '../core/letters'
 import { preparePages } from '../core/normalize'
-import { shared, type PieceAnnotation } from '../core/pieces'
-import type { Annotation, RedactionAnnotation } from '../core/types'
-import { coverRects, type PageText, type PageTexts } from '../render/page-text'
+import { outside, shared, type PieceAnnotation } from '../core/pieces'
+import type { Annotation, RedactionAnnotation, UserRect } from '../core/types'
+import { coverRects, inkRects, spreadRects, type PageText, type PageTexts } from '../render/page-text'
 import type { FoundWords } from '../write/beside-marks'
 import type { RedactMark } from '../write/redact-check'
 import { findPattern, PatternError, redactionsFromMatches, textMatchRects, type MarkOptions, type TextMatchRects } from '../write/redaction-marks'
@@ -76,8 +77,15 @@ export function previewLine(matches: readonly FindMatch[]): string {
 	return `${matches.length} ${matches.length === 1 ? 'match' : 'matches'} on ${pages.length} ${pages.length === 1 ? 'page' : 'pages'}: ${list}`
 }
 
-/** Whether two marks cover the same: same page, same words, same rectangles. */
-const sameMark = (a: RedactionAnnotation, b: RedactionAnnotation) => a.page === b.page && a.text === b.text && JSON.stringify(a.rects) === JSON.stringify(b.rects)
+/** A mark for a match. */
+export interface MatchMark {
+	mark: RedactionAnnotation
+	/**
+	 * Where it was made for the same match before marks followed the letters (`spreadRects`). Null where they can't be
+	 * followed now either, and where a mark there covers letters that this one doesn't.
+	 */
+	spread: UserRect[] | null
+}
 
 /** The page texts a mark is made from: those searched, and the same with their letters where they're drawn. */
 export type SearchedTexts = Pick<PageTexts, 'pages' | 'placed'>
@@ -147,17 +155,90 @@ export function pagesShowing(found: readonly FoundWords[], pieces: readonly Piec
 	return [...pages].sort((a, b) => a - b)
 }
 
+/** How much of a letter may be left out for rounding, in points: a note holds places to a hundredth. */
+const rounding = 0.02
+
+/** Whether marks have all the ink that others have. (Plain numbers: a page may have thousands of matches, each compared with all its letters.) */
+function haveInkOf(marks: readonly UserRect[], others: readonly UserRect[], ink: readonly UserRect[]): boolean {
+	const lost = others.flatMap((other) => outside(other, marks))
+	return !lost.some(([l, b, r, t]) => ink.some((letter) => Math.min(r, letter[2]) - Math.max(l, letter[0]) > rounding && Math.min(t, letter[3]) - Math.max(b, letter[1]) > rounding))
+}
+
 /**
- * The marks for matches, padded over their words, leaving out those already marked the same way (running
- * the same search twice adds nothing).
+ * The marks for matches, padded over their words.
  *
  * @param pages - each page's text and runs (index 0 = page 1), as they were searched
  * @param texts - places the letters of those pages (`PageTexts.placed`)
- * @param existing - the companion's annotations
  */
-export async function marksFor(matches: readonly FindMatch[], pages: readonly PageText[], texts: SearchedTexts | null, existing: readonly Annotation[], options: MarkOptions): Promise<RedactionAnnotation[]> {
-	const located = (await locate(matches, pages, texts)).map(({ match, page }) => textMatchRects(page, match))
-	const marks = redactionsFromMatches(located, options)
-	const already = existing.filter((a): a is RedactionAnnotation => a.type === 'redaction')
-	return marks.filter((mark) => !already.some((old) => sameMark(old, mark)))
+export async function marksFor(matches: readonly FindMatch[], pages: readonly PageText[], texts: SearchedTexts | null, options: MarkOptions): Promise<MatchMark[]> {
+	/** Each page's ink, once it's asked for. */
+	const inks = new Map<PageText, UserRect[]>()
+	return (await locate(matches, pages, texts)).flatMap(({ match, page }): MatchMark[] => {
+		const [mark] = redactionsFromMatches([textMatchRects(page, match)], options)
+		if (!mark) return []
+		const searched = pages[match.page - 1]
+		if (page === searched) return [{ mark, spread: null }]
+		const rects = spreadRects(searched, page, match.start, match.end)
+		if (!rects) return [{ mark, spread: null }]
+		const [spread] = redactionsFromMatches([{ page: match.page, rects, text: '' }], options)
+		const ink = inks.get(page) ?? inkRects(page)
+		inks.set(page, ink)
+		return [{ mark, spread: haveInkOf(mark.rects, spread.rects, ink) ? spread.rects : null }]
+	})
+}
+
+/** What marks do to a companion's annotations. */
+export interface Marked {
+	annotations: Annotation[]
+	/** How many marks are new. */
+	added: number
+	/** How many marks made earlier were moved onto their words, and how many were taken away as their words have another. */
+	moved: number
+	dropped: number
+}
+
+/** The words of a mark and where they are, to compare: its rectangles as the note holds them. */
+const placeOf = (mark: RedactionAnnotation, rects = mark.rects) => JSON.stringify([mark.page, mark.map, mark.text, (asWritten({ ...mark, rects }) as RedactionAnnotation).rects])
+
+/**
+ * Adds marks for matches, but where they are already (the same search twice adds nothing).
+ *
+ * → KEY: a mark made for the same match before marks followed the letters is moved onto them, and keeps its colour and
+ *   label. It's known by its words and place; any other stays as it is, and the new one is added beside it. So does one
+ *   that covers more than its own words (`MatchMark.spread`): nothing is less covered afterwards.
+ * → GOTCHA: a match's earlier place can be where another match of the same words is, on a line of letters all half or
+ *   twice as wide as each other. So a mark on any match stays, and an earlier one is moved for one match only: each
+ *   match has a mark afterwards.
+ */
+export function withMarks(annotations: readonly Annotation[], made: readonly MatchMark[]): Marked {
+	const places = new Set(made.map(({ mark }) => placeOf(mark)))
+	/** The places that have a mark, and the marks elsewhere by theirs. */
+	const marked = new Set<string>()
+	const others = new Map<string, RedactionAnnotation[]>()
+	for (const mark of annotations) {
+		if (mark.type !== 'redaction' || mark.unplaced) continue
+		const place = placeOf(mark)
+		if (places.has(place)) marked.add(place)
+		else others.set(place, [...(others.get(place) ?? []), mark])
+	}
+
+	const added: RedactionAnnotation[] = []
+	const moved = new Map<Annotation, RedactionAnnotation>()
+	const dropped = new Set<Annotation>()
+	for (const { mark, spread } of made) {
+		const [place, before] = [placeOf(mark), spread && placeOf(mark, spread)]
+		const earlier = (before && others.get(before)) || []
+		// (Of several in one place the last is moved: it's the one seen, on top of the others.)
+		const top = marked.has(place) ? undefined : earlier.at(-1)
+		for (const each of earlier) {
+			if (each === top) moved.set(each, { ...each, rects: mark.rects })
+			else dropped.add(each)
+		}
+		if (before) others.delete(before)
+		if (top) marked.add(place)
+		if (!marked.has(place)) added.push(mark)
+		marked.add(place)
+	}
+	const kept = annotations.flatMap((annotation) => (dropped.has(annotation) ? [] : [moved.get(annotation) ?? annotation]))
+	return { annotations: [...kept, ...added], added: added.length, moved: moved.size, dropped: dropped.size }
 }

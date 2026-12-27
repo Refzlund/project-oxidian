@@ -1,9 +1,9 @@
 import { Notice } from 'obsidian'
 import { newId } from '@oxidian/drawing/model'
 import { pagesInWords } from '../core/link'
-import type { Companion, RedactionAnnotation } from '../core/types'
+import type { Companion } from '../core/types'
 import type { PageText } from '../render/page-text'
-import { marksFor, previewLine, searchPages, type RedactSearch, type RedactSearchResult } from './redact-search'
+import { marksFor, previewLine, searchPages, withMarks, type MatchMark, type RedactSearch, type RedactSearchResult } from './redact-search'
 import type { SaveContext } from './save-context'
 
 /*
@@ -148,7 +148,7 @@ export class RedactDialogModel {
 		return null
 	}
 
-	/** Adds a redaction mark over every match (none twice), in one change of the companion note. */
+	/** Adds a redaction mark over every match (none twice), or moves one made earlier there, in one change of the companion note. */
 	async mark(): Promise<void> {
 		// A search still waiting would mark what was typed before the last keystroke.
 		if (this.#timer !== null) {
@@ -157,11 +157,11 @@ export class RedactDialogModel {
 		}
 		if (this.blocked || !this.pages) return
 		const { store } = this.ctx
-		let marks: RedactionAnnotation[]
+		let made: MatchMark[]
 		const map = store.companion.header.pageMap
 		this.marking = true
 		try {
-			marks = await marksFor(this.result.matches, this.pages, store.texts, store.companion.annotations, { map, newId, color: this.color, label: this.label.trim() || undefined })
+			made = await marksFor(this.result.matches, this.pages, store.texts, { map, newId, color: this.color, label: this.label.trim() || undefined })
 		} catch (error) {
 			console.error('[Oxidian] PDFs: marking every match failed', error)
 			this.problem = `The matches couldn’t be marked: ${error instanceof Error ? error.message : String(error)}`
@@ -176,14 +176,20 @@ export class RedactDialogModel {
 		}
 		// (One undo step in the pane, when it has one.)
 		const change = this.ctx.changeMarks ?? ((edit: (companion: Companion) => Companion) => store.change(edit))
-		if (marks.length && !change((c) => ({ ...c, annotations: [...c.annotations, ...marks] }))) {
+		const { added, moved, dropped } = withMarks(store.companion.annotations, made)
+		if ((added || moved || dropped) && !change((c) => ({ ...c, annotations: withMarks(c.annotations, made).annotations }))) {
 			this.problem = 'The annotations can’t be changed right now.'
 			return
 		}
 		const { unsure } = this
-		const done = marks.length ? `Marked ${marks.length} ${marks.length === 1 ? 'match' : 'matches'} for redaction.` : 'Every match found was already marked.'
+		const done = [
+			...(added ? [`Marked ${added} ${added === 1 ? 'match' : 'matches'} for redaction.`] : []),
+			...(moved ? [`${moved} ${moved === 1 ? 'mark made earlier now follows its' : 'marks made earlier now follow their'} words.`] : []),
+			...(dropped ? [`${dropped} ${dropped === 1 ? 'mark made earlier was taken away: its' : 'marks made earlier were taken away: their'} words have another.`] : [])
+		]
+		if (!done.length) done.push('Every match found was already marked.')
 		// (What wasn't searched comes before what to do next, and stays until it's clicked away: missed, a name is published.)
-		new Notice([done, ...(unsure ? [unsure] : []), ...(marks.length ? ['Save a redacted copy to apply them.'] : [])].join(' '), unsure ? 0 : undefined)
+		new Notice([...done, ...(unsure ? [unsure] : []), ...(added || moved ? ['Save a redacted copy to apply them.'] : [])].join(' '), unsure ? 0 : undefined)
 		this.close()
 	}
 

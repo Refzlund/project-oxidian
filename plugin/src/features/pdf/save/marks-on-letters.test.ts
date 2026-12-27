@@ -79,7 +79,7 @@ async function outcome(lines: Line[], query: string, by: 'search' | 'selection' 
 		}
 		return { parts: [selectionPart(1, placed, at(start), { ...at(end - 1), offset: at(end - 1).offset + 1 })!], text: '' }
 	}
-	const marks = by === 'search' ? await marksFor(matches, pages, texts, [], options) : matches.flatMap(({ start, end }) => redactionsFromSelection(selected(start, end), 0, () => 'r', { color: '#ff0000' }))
+	const marks = by === 'search' ? (await marksFor(matches, pages, texts, options)).map(({ mark }) => mark) : matches.flatMap(({ start, end }) => redactionsFromSelection(selected(start, end), 0, () => 'r', { color: '#ff0000' }))
 	const areas = marks.flatMap(({ page, rects }) => rects.map((rect) => ({ page, rect, color: '#ff0000' })))
 	const save = () => saveRedactedCopy(bytes, { areas, phrases: marks.flatMap(({ text }) => (text ? [text] : [])), engine: pictureEngine(renderer.renderPage), renderArea: renderer.renderArea })
 	let copy = await save()

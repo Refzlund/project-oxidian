@@ -99,14 +99,33 @@ export const typeBox: RunBox = { ascent: 1, descent: -0.25 }
 export const coverRects = (page: PageText, start: number, end: number): UserRect[] =>
 	page.runs.flatMap((run) => {
 		if (run.end <= start || run.start >= end || !run.item.str.length) return []
-		const { str } = run.item
-		const isPlaced = !run.vertical && run.edges?.length === str.length + 1 && !(fromRight.test(str) && fromLeft.test(str))
-		return isPlaced ? rectsAcross({ text: '', runs: [run] }, start, end, typeOf) : wholeRun(run)
+		return isPlaced(run) ? rectsAcross({ text: '', runs: [run] }, start, end, typeOf) : wholeRun(run)
 	})
 
 /** A letter read from the right, and a letter or digit read from the left. */
 const fromRight = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u
 const fromLeft = /[\p{Nd}\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u
+
+/** Whether it's known where each letter of a run is (see `coverRects`). */
+const isPlaced = ({ item: { str }, edges, vertical }: PageRun): boolean => !vertical && edges?.length === str.length + 1 && !(fromRight.test(str) && fromLeft.test(str))
+
+/**
+ * What `coverRects` was for a search until it followed the letters: each run's width spread evenly over its characters.
+ * Only for knowing the marks made so.
+ *
+ * @param page - as it was searched, without `edges`
+ * @param placed - the same with its `edges`
+ * @returns null where the letters can't be followed now either: a mark made by hand was spread so too there
+ */
+export const spreadRects = (page: PageText, placed: PageText, start: number, end: number): UserRect[] | null =>
+	placed.runs.every((run) => run.end <= start || run.start >= end || !run.item.str.trim() || isPlaced(run)) ? rectsAcross(page, start, end, typeOf) : null
+
+/**
+ * The boxes a page's words have their ink in: each letter's own, and all of a run nobody can tell the letters of. (The
+ * tip of a slanted letter may hang past its own: too little to read it by.)
+ */
+export const inkRects = (page: PageText): UserRect[] =>
+	page.runs.flatMap((run) => (!run.item.str.trim() ? [] : isPlaced(run) ? lettersOf({ text: '', runs: [run] }).map(({ reach }) => reach) : wholeRun(run)))
 
 /** How far letters written top to bottom reach to either side of their line, and past its two ends, in shares of their size. */
 const besideColumn = 0.6

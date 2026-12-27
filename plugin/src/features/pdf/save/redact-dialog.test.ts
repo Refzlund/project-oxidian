@@ -76,6 +76,22 @@ describe('Redact every match: how its boxes look', () => {
 	})
 })
 
+test('Redact every match says what it did with marks made earlier', async () => {
+	const { store, model } = pane({ color: '#000000', label: '' })
+	const edges = [0, 9, 14, 19, 23, 28, 31, 34, 41, 48, 55, 110]
+	;(store as { texts: unknown }).texts = { pages: async () => [page], placed: async () => ({ ...page, runs: [{ ...page.runs[0], edges }] }) }
+	const old = { id: 'old', type: 'redaction', page: 1, map: 0, rects: [[167.5, 697.25, 212.5, 710.25]], text: '1234', label: 'Number' }
+	store.companion = { ...store.companion, annotations: [old as never] }
+	notices.length = 0
+	await model.mark()
+	expect(store.companion.annotations).toEqual([{ ...old, rects: [[131.5, 697.25, 212.5, 710.25]] } as never])
+	expect(notices).toEqual([['1 mark made earlier now follows its words. Save a redacted copy to apply them.', undefined]])
+	store.companion = { ...store.companion, annotations: [...store.companion.annotations, old as never] }
+	await model.mark()
+	expect(store.companion.annotations).toHaveLength(1)
+	expect(notices.at(-1)).toEqual(['1 mark made earlier was taken away: its words have another.', undefined])
+})
+
 describe('Redact every match, while it marks', () => {
 	/** The dialog whose page's letters are placed only when `go` is called. */
 	const waiting = () => {
