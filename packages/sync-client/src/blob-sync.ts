@@ -1,13 +1,13 @@
-import { checkStructured, merge3, rebaseLines } from '@oxidian/content';
-import { adminOnly, isText, pluginCodeDir } from '@oxidian/paths';
+import { checkStructured, matchLines, merge3, rebaseLines, sha256, splitLines } from '@oxidian/content';
+import { adminOnly, extensionOf, isText, pluginCodeDir } from '@oxidian/paths';
 import { olderVersion, SyncError, type CommitOp, type FileMeta } from '@oxidian/protocol';
-import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, putAside, reportRefused, sendDelete, whileEmpty, type Ctx } from './context';
+import { BASE_TEXT_MAX, classify, CONFIG_BACKUP, conflictPath, deleteRefused, freePath, lookAgain, mayConflict, mayDelete, putAside, reportRefused, sendDelete, unsavedCopy, whileEmpty, type Ctx } from './context';
 import { lostToAWrite, putOldBack } from './cut-short';
 import { isContent, mayComeBack } from './deleted-there';
 import { sameStat } from './landing';
 import type { Landing, Stat } from './ports';
 import { plan, type DiskState, type Step } from './planner';
-import { isOwnCode, keepCopy, manifestVersion, ownCodeDir, ownCodeOnServer, runsOxidian, runsPlugins, tellReplaced, UNSAVED } from './plugin-code';
+import { isOwnCode, keepCopy, manifestVersion, ownCodeDir, ownCodeOnServer, runsOxidian, runsPlugins, tellReplaced } from './plugin-code';
 import { diskOf } from './plugin-staging';
 import { putOver } from './put-over';
 import { afterFailing } from './swap';
@@ -323,6 +323,7 @@ async function upload(ctx: Ctx, path: string, rec: TreeRecord | undefined, depth
 		ctx.leaving.went(path);
 		ctx.madeEmpty.forget(path);
 		ctx.progress.uploaded.files++;
+		if (rec) await ctx.changedHere(path);
 		return;
 	}
 	if (result.code === 'path-taken' && !result.current) {
@@ -502,6 +503,7 @@ async function download(ctx: Ctx, path: string, remote: FileMeta, seen: DiskStat
 		if (arrival.moved) keptBoth(ctx, path, arrival.moved);
 	}
 	if (arrival.comesLater) return;
+	if (arrival.edits) return staysAsEdit(ctx, path, remote, arrival.edits.whole);
 	if (arrival.same) return record(ctx, path, remote, arrival.same);
 	// (Nowhere after all: a stand-in it was about to replace stays one.)
 	const left = ctx.tree.get(path);
@@ -555,6 +557,16 @@ async function keptBeside(ctx: Ctx, path: string, copy: string, remote: FileMeta
 	ctx.again(path);
 }
 
+/**
+ * What was written into the stand-in at `path` is an edit of the whole file, and stays: recorded as one, so the next look sends it like any other.
+ * @param whole - the server's version of it, where that is kept to merge with
+ */
+async function staysAsEdit(ctx: Ctx, path: string, remote: FileMeta, whole: string | null): Promise<void> {
+	await ctx.tree.set({ path, fileId: remote.fileId, kind: 'blob', version: remote.version, hash: remote.hash, size: remote.size, mtime: -1 });
+	if (whole !== null && !ctx.isExact(path)) await ctx.store.set(`base:${remote.fileId}`, whole);
+	ctx.again(path);
+}
+
 function keptBoth(ctx: Ctx, path: string, copy: string): void {
 	ctx.events.emit('conflict', { path, copy });
 	ctx.again(copy);
@@ -566,6 +578,10 @@ class Arrival {
 	moved: string | null = null;
 	/** The copy kept of the file here, one plugins run from, that what came down takes the place of. */
 	gaveWay: string | null = null;
+	/** Where in `.oxidian/unsaved/` goes what a program wrote into the stand-in here (more than one: it wrote again right after). */
+	private readonly apart: string[] = [];
+	/** What was written into the stand-in here is an edit of the whole file (`staysAsEdit`): nothing is written over it. */
+	edits: { whole: string | null } | null = null;
 	/** The file here holds what came down already (another sync tool brought it): nothing to write. */
 	same: DiskState | null = null;
 	/** Another program took the file here away meanwhile (`Ctx.comesLater`): nothing is written now. */
@@ -601,6 +617,19 @@ class Arrival {
 			await this.standInGives();
 			return { path, over: here };
 		}
+		if (standsForText(ctx, path)) {
+			this.edits = await editOfWhole(ctx, path, remote, here);
+			if (this.edits) return null;
+			// → KEY: moved, never copied and never removed, not even where a copy holds the same already. A program that keeps the file open goes on
+			//   writing in it wherever it is by then (macOS, Linux): removed, those lines would be nowhere. On Windows the disk refuses this as long
+			//   as the program has it open: then nothing was done, and there is no copy that says otherwise.
+			const { copy } = await unsavedCopy(ctx, path, async () => false);
+			this.apart.push(copy);
+			await this.standInGives();
+			await ctx.fs.rename(path, copy);
+			tellApart(ctx, path, copy);
+			return { path, over: null };
+		}
 		// A device taking the vault's settings: its own go to the backup, however late it saved them.
 		if (adopting(ctx, path, ctx.tree.get(path))) {
 			await backUpConfig(ctx, path, true);
@@ -632,13 +661,14 @@ class Arrival {
 	/**
 	 * A stand-in's record says that the whole file takes its place, before it goes: with nothing at the path for a moment,
 	 * and Obsidian ending just then, it would be read as deleted here (for everyone). A whole file needs no such word: its
-	 * record is older than the server's version, so it comes down again.
+	 * record is older than the server's version, so it comes down again. With it goes where what was written there is moved to: ended before that
+	 * was told, the next start tells it (`settleSwap`).
 	 */
 	private async standInGives(): Promise<void> {
 		const { ctx, path, remote } = this;
 		const rec = ctx.tree.get(path);
 		if (!rec?.placeholder) return;
-		await ctx.tree.set({ ...rec, swap: { to: { version: remote.version, hash: remote.hash, size: remote.size }, text: '' } }, true);
+		await ctx.tree.set({ ...rec, swap: { to: { version: remote.version, hash: remote.hash, size: remote.size }, text: '', ...(this.apart.length ? { apart: [...this.apart] } : {}) } }, true);
 	}
 
 	/**
@@ -654,6 +684,80 @@ class Arrival {
 		if (disk.hash === this.remote.hash) this.same = disk;
 		return !seen.exists || disk.hash !== seen.hash;
 	}
+}
+
+/**
+ * The texts that are always saved whole: those a person edits in Obsidian itself, and pictures and pages, which a program makes anew each time.
+ * What programs add to (a log, a list, a table) is any other text.
+ */
+const SAVED_WHOLE = new Set(['md', 'canvas', 'base', 'svg', 'html', 'htm']);
+
+/** Whether the file at `path` is a text that programs write a line at a time, or whole: only what was written tells which. */
+export const isProgramsText = (ctx: Ctx, path: string): boolean => isText(classify(ctx, path), path) && !SAVED_WHOLE.has(extensionOf(path));
+
+/**
+ * Whether the file at `path` is an empty stand-in ("on demand") of a text that programs write. What one adds to it (a line of a log, mostly) is no
+ * change of that text: it found nothing there. Sent, that line would replace the whole file for everyone.
+ * → NOTE: any other kind that is written there is a new version of it, as a picture is saved whole.
+ */
+export const standsForText = (ctx: Ctx, path: string): boolean => !!ctx.tree.get(path)?.placeholder && isProgramsText(ctx, path);
+
+/** Tells that what was written into the stand-in at `path` is at `copy` now. */
+export function tellApart(ctx: Ctx, path: string, copy: string): void {
+	ctx.apartTold.add(copy);
+	ctx.events.emit('unsaved', { path, copy, standIn: true });
+}
+
+/** How many of a text's lines another one must still have, in their order, to be an edit of it. */
+const LINES_KEPT = 3 / 4;
+/** So many lines may differ at most: past that, comparing them takes a phone too much memory. */
+const LINES_COMPARED = 1000;
+
+/**
+ * @description Whether a text is a change of the whole file `whole`, and not something of its own: it begins with all of it, or most of its lines are there.
+ * → KEY: when in doubt it's none. Taken for an edit it replaces the file for everyone; taken for none it's kept on this device, and the person is told.
+ */
+export function isEditOf(whole: string, text: string): boolean {
+	if (text.startsWith(whole)) return true;
+	const lines = splitLines(whole);
+	const kept = matchLines(lines, splitLines(text), LINES_COMPARED);
+	return !!kept && kept.filter((at) => at >= 0).length >= lines.length * LINES_KEPT;
+}
+
+/**
+ * @description Whether what was written into the stand-in at `path` is an edit of the whole file: a program that had read it before the stand-in took its
+ *   place saved it whole.
+ * → KEY: changed elsewhere since the stand-in is here, that program can't have read it as it is now: what it saved would take that change out again.
+ *   Only a text that begins with all of the file is an edit then too. Told by what the server had when the stand-in came (`since`), not by the time
+ *   of either file: another device's clock may be wrong, and a program may keep old times. (One that an older Oxidian put there doesn't say.)
+ * @returns the server's version, where it's small enough to be kept to merge with (else `whole` is null); or null: it's no edit
+ */
+async function editOfWhole(ctx: Ctx, path: string, remote: FileMeta, here: Stat): Promise<{ whole: string | null } | null> {
+	// (A line in a long log, almost always: nothing is asked for.)
+	if (here.size < remote.size / 2) return null;
+	// (With no pieces to compare it by, there is no telling: none.)
+	if (remote.size > BASE_TEXT_MAX) return remote.chunks?.length && (await beginsWith(ctx, path, remote.chunks)) ? { whole: null } : null;
+	const [whole, text] = [await ctx.transfers.text(remote), await ctx.fs.readText(path)];
+	const asItWas = ctx.tree.get(path)?.placeholder?.since === remote.hash;
+	return (asItWas ? isEditOf(whole, text) : text.startsWith(whole)) ? { whole } : null;
+}
+
+/** Whether the file at `path` begins with these pieces: told by their hashes, as a large file isn't fetched again for it. */
+async function beginsWith(ctx: Ctx, path: string, pieces: readonly { hash: string; size: number }[]): Promise<boolean> {
+	let [n, at, piece] = [0, 0, new Uint8Array(pieces[0]?.size ?? 0)];
+	for await (const bytes of ctx.fs.read(path)) {
+		for (let from = 0; from < bytes.length && n < pieces.length; ) {
+			const part = bytes.subarray(from, from + piece.length - at);
+			piece.set(part, at);
+			[from, at] = [from + part.length, at + part.length];
+			if (at < piece.length) continue;
+			if ((await sha256(piece)) !== pieces[n].hash) return false;
+			[n, at] = [n + 1, 0];
+			piece = new Uint8Array(pieces[n]?.size ?? 0);
+		}
+		if (n === pieces.length) return true;
+	}
+	return n === pieces.length;
 }
 
 /** Whether the file here and the server's can be merged line by line: both text, with the text they last agreed on. */
@@ -736,8 +840,9 @@ async function conflict(ctx: Ctx, path: string, rec: TreeRecord | undefined, dis
 			}
 		}
 	}
-	// Past a cap, it waits: asked before the download, which would be for nothing at every pass.
-	mayConflict(ctx, path);
+	// Past a cap, it waits: asked before the download, which would be for nothing at every pass. (What was in a text's stand-in is no copy
+	// in the vault: see `moveWritten`.)
+	if (!standsForText(ctx, path)) mayConflict(ctx, path);
 	// Looked at again, not planned again: a merge tried above took a request, and a program that saves all the time
 	// would have it planned again for ever.
 	const now = await ctx.fs.stat(path);

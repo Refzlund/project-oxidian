@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { LIMITS } from '@oxidian/protocol'
-import { downloadedNotice, marksCss, quietLabel, QUIET_DAY_CHOICES } from './on-demand-words'
+import { downloadedNotice, marksCss, quietLabel, QUIET_DAY_CHOICES, writtenIntoStandIn } from './on-demand-words'
 
 describe('on demand marks', () => {
 	test('no placeholders, no stylesheet', () => {
@@ -31,6 +31,15 @@ describe('on demand words', () => {
 		expect(quietLabel(0)).toBe('Never')
 		expect(quietLabel(1)).toBe('After 1 day')
 		expect(quietLabel(7)).toBe('After 7 days')
+	})
+
+	test('something written into a file that is not downloaded: which file, and where it is kept', () => {
+		const text = writtenIntoStandIn('Logs/run.log', '.oxidian/unsaved/Logs/run 2.log')
+		expect(text).toStartWith('Sync: something was written to Logs/run.log ')
+		expect(text).not.toContain('downloaded now')
+		// (One that only waits for Wi-Fi was never on demand.)
+		expect(text).not.toContain('on demand')
+		expect(text).toEndWith(' kept in .oxidian/unsaved/Logs/run 2.log.')
 	})
 
 	test('download notices', () => {

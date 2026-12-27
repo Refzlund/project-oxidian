@@ -23,8 +23,9 @@ export interface TreeRecord {
 	/**
 	 * On demand: the disk holds a placeholder (a note's frontmatter, or an empty file), and `hash`, `size` and
 	 * `mtime` describe the placeholder (`version` is 0). This is the server's file it stands for.
+	 * `since` (not of a note): the hash the server's file had when the stand-in took its place here, whatever became of it after.
 	 */
-	placeholder?: { version: number; hash: string; size: number };
+	placeholder?: { version: number; hash: string; size: number; since?: string };
 	/**
 	 * Something else is being put in this file's place on the disk (see `swap.ts`), and the rest of this record still says
 	 * what was there: from just before the disk is touched until it's done. Found later, it was cut short: what is

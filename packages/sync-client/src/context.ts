@@ -123,8 +123,12 @@ export interface Ctx {
 	asPut: AsPut;
 	/** Somebody else's files that what a program put over them went beside, since this device started (`putOver`). */
 	putBeside: Set<FileId>;
+	/** The copies of what was written into stand-ins that were told of since this device started (`tellApart`). */
+	apartTold: Set<string>;
 	/** Queues another look at a path, after the current step. */
 	again(path: string): void;
+	/** A change made on this device to the file at `path` went up: on demand, its quiet period starts again (`SyncEngine.markUsed`). */
+	changedHere(path: string): Promise<void>;
 	/**
 	 * Whether a move made in the vault away from `path` (of the file itself, or of a folder it's in) is queued and
 	 * hasn't started. A file missing there then isn't deleted: the move decides, once it runs.

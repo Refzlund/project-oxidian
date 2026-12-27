@@ -6,7 +6,7 @@ import { conflictName, deviceFilesOf, foldPath, isText, pluginCodeDir, syncs } f
 import { AgentApi } from './agent-api';
 import { atServer, type AtServer, type ByteHash } from './at-server';
 import { Api } from './api';
-import { diskState, sameAsSynced, syncBlob, uploadTogether } from './blob-sync';
+import { diskState, sameAsSynced, standsForText, syncBlob, uploadTogether } from './blob-sync';
 import { Connection, type ConnectionHandlers } from './connection';
 import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, deleteRefused, freePath, mayDelete, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP, sendDelete } from './context';
 import { Emitter, type EngineEvents } from './events';
@@ -200,6 +200,9 @@ const FOLDERS_EVERY_MS = 10 * 60_000;
  */
 const LET_GO_MAX_MS = 60 * 60_000;
 const LET_GO_FORGOTTEN_MS = 2 * LET_GO_MAX_MS;
+/** How long a stand-in is left alone that the disk wouldn't have replaced, at first and at most (`SyncEngine.downloadPlaceholder`). */
+const STAND_IN_KEPT_MS = 60_000;
+const STAND_IN_KEPT_MAX_MS = 30 * 60_000;
 /** How long `flush` waits for files something still writes to, unless told; and how often it looks at them meanwhile. */
 const FLUSH_WAIT_MS = 30_000;
 const FLUSH_LOOK_MS = 500;
@@ -892,6 +895,7 @@ export class SyncEngine {
 			savedOpen: new Map(),
 			asPut: new AsPut(),
 			putBeside: new Set(),
+			apartTold: new Set(),
 			merges: ports.merges ?? new NoteMerges(),
 			justWritten: new JustWritten(() => clock.now()),
 			olderThan: async (path, fileId, now, last) => {
@@ -920,6 +924,8 @@ export class SyncEngine {
 			}),
 			madeEmpty: new MadeEmpty(ports.store, (e) => this.events.emit('error', { message: `Could not save which new notes were made empty: ${e instanceof Error ? e.message : String(e)}` })),
 			again: (path) => this.again.add(path),
+			// (A program that keeps a log goes on writing in it: cleared each time, the file would come down again for each line.)
+			changedHere: async (path) => (modeFor(path, this.modes) === 'demand' ? this.markUsed(path) : undefined),
 			movingFrom: (path) => amongMoves(this.movesFrom, path),
 			waitsForMove: (path, key, then) => this.waitsForMove(path, key, then),
 			whileStarted: (answer) => this.whileStarted(answer),
@@ -5919,7 +5925,7 @@ export class SyncEngine {
 			// (Written into elsewhere meanwhile, which says nothing against its move.)
 			const file = refused === 'conflict' && rec.placeholder ? await this.fileById(move.fileId) : null;
 			if (file && !file.deleted && foldPath(file.path) === foldPath(move.from)) {
-				const now = { ...rec, placeholder: { version: file.version, hash: file.hash, size: file.size } };
+				const now = { ...rec, placeholder: { ...rec.placeholder, version: file.version, hash: file.hash, size: file.size } };
 				await this.tree.set(now);
 				refused = await send(now);
 			}
@@ -6418,6 +6424,8 @@ export class SyncEngine {
 		const before = this.modes;
 		this.modes = without.reduce((modes, inside) => withMode(modes, inside, 'skip'), withMode(this.modes, folder, mode));
 		await this.ports.store.set(DEVICE_MODES, this.modes);
+		// (A person chose: what the disk refused before is tried at once.)
+		this.standInsKept.clear();
 		const result: DeviceModeResult = { removed: [], kept: [], downloaded: [] };
 
 		// Newly skipped: this device's copies there go. Any left (open, unsent, locked) are retried on each pass.
@@ -6943,7 +6951,7 @@ export class SyncEngine {
 					const rec = known?.swap ? await this.settled(known) : known;
 					if (!rec?.placeholder || this.unsettled(rec)) return resolve(!rec || !this.unsettled(rec));
 					// The person asked for it: the mobile-data limits don't hold it back.
-					await this.mobile.byPerson(() => this.downloadPlaceholder(rec));
+					await this.mobile.byPerson(() => this.downloadPlaceholder(rec, true));
 					await this.markUsed(path);
 					resolve(!this.tree.get(path)?.placeholder);
 				} catch (e) {
@@ -7140,7 +7148,7 @@ export class SyncEngine {
 		}
 		// A note's text changes without a new version (the log says `note`): its frontmatter may have changed.
 		if (file.version > ph.version || noteEdited) {
-			next = { ...next, placeholder: { version: file.version, hash: file.hash, size: file.size } };
+			next = { ...next, placeholder: { ...ph, version: file.version, hash: file.hash, size: file.size } };
 			if (rec.kind === 'note') await this.addListed(STALE_HEADS, [rec.fileId]);
 		}
 		if (next !== rec) await this.tree.set(next);
@@ -7160,6 +7168,8 @@ export class SyncEngine {
 	 * becomes an ordinary file first and the caller syncs it as usual:
 	 * - deleted here: a real delete of the file, sent like any other;
 	 * - a note written into (a property changed in Bases): the whole note comes down and the change merges into it;
+	 * - a text that programs write (`standsForText`): the whole file comes down, and what was written is kept on this device, unless it's an edit
+	 *   of the whole file;
 	 * - another file written into: the new content is an edit, and goes up.
 	 */
 	private async placeholderStays(rec: TreeRecord): Promise<boolean> {
@@ -7170,27 +7180,41 @@ export class SyncEngine {
 			if (!unchanged(rec, stat)) await this.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
 			return true;
 		}
-		if (!stat || rec.kind !== 'note') {
+		if (!stat || (rec.kind !== 'note' && !standsForText(this.ctx, rec.path))) {
 			await this.tree.set({ ...rec, version: ph.version, hash: ph.hash, placeholder: undefined });
 			return false;
 		}
 		// Not to go yet: left as it is, before the note's body is put under what was written.
 		if (this.api.forAgent && !(await this.leaving.mayGo(rec.path, stat, await textHash(await this.ports.fs.readText(rec.path))))) return true;
-		await this.downloadPlaceholder(rec);
+		if (rec.kind === 'note') await this.downloadPlaceholder(rec);
+		else {
+			await this.downloadPlaceholder(rec);
+			// (Else it would be cleared again right away, and the program's next line land in a stand-in once more.)
+			if (!this.tree.byFile(rec.fileId)?.placeholder) await this.markUsed(rec.path);
+		}
 		return true;
 	}
+
+	/** Stand-ins (ids) that the disk kept as they are when the whole file was to take their place: until when they are left alone, for how long that was, and why. */
+	private readonly standInsKept = new Map<string, { until: number; wait: number; why: string }>();
 
 	/**
 	 * Brings a placeholder's file down whole. A note: its document is fetched and written over the placeholder; when
 	 * the placeholder was written into, that change merges in (the placeholder is the note's agreed text). Another
-	 * file: downloaded over the empty placeholder.
+	 * file: downloaded over the placeholder; what was written into that is kept apart (`Arrival` in blob-sync.ts).
+	 * → KEY: refused by the disk (on Windows, while a program has the stand-in open), another file is tried again after a while, longer each time, and
+	 *   stays a stand-in until then. Else each line that the program writes, and each pass, would have the whole file fetched, and an error told.
+	 * @param asked - a person opened it: tried at once
 	 */
-	private async downloadPlaceholder(given: TreeRecord): Promise<void> {
+	private async downloadPlaceholder(given: TreeRecord, asked = false): Promise<void> {
 		// A move of it waiting to go up goes first, so the server and this device agree where it is; the record is read
 		// again after, since that may have moved it back (refused).
 		if (await this.moveWaiting(given.fileId)) await this.resendPlaceholderMoves();
 		const rec = this.tree.byFile(given.fileId);
 		if (!rec?.placeholder) return;
+		const now = this.clock().now();
+		const kept = this.standInsKept.get(rec.fileId);
+		if (kept && now < kept.until && !asked) return this.problem(rec.path, kept.why);
 		// Git put something else in the stand-in's place.
 		if ((await this.staysWithGit(rec.path)) && !(await this.placeholderIntact(rec))) return;
 		// Named while it comes down (`current`, `file`), so a view waiting for it can tell its download from other work.
@@ -7214,7 +7238,15 @@ export class SyncEngine {
 				await this.ports.store.delete(`spliced:${rec.fileId}`);
 			} else {
 				await syncBlob(this.ctx, rec.path, remote);
+				this.standInsKept.delete(rec.fileId);
 			}
+		} catch (e) {
+			// PROPAGATE: only the disk's own refusal has the next try wait.
+			if (rec.kind !== 'note' && !(e instanceof SyncError || e instanceof WaitingForWifi)) {
+				const wait = kept ? Math.min(kept.wait * 2, STAND_IN_KEPT_MAX_MS) : STAND_IN_KEPT_MS;
+				this.standInsKept.set(rec.fileId, { until: now + wait, wait, why: e instanceof Error ? e.message : String(e) });
+			}
+			throw e;
 		} finally {
 			this.fetching.delete(rec.fileId);
 			this.progressOf.current = named;
@@ -7502,7 +7534,9 @@ export class SyncEngine {
 						} finally {
 							// Failed, the file may be on its way out though the disk still lists it (Windows, while another program
 							// has it open): it stays recorded as older, and the look decides.
-							if (synced && landed && (await this.ports.fs.stat(file))) await this.tree.set(synced);
+							// (In a stand-in's place it's an edit of the whole file, not something that was written into the stand-in.)
+							const stands = path === file && synced?.placeholder;
+							if (synced && landed && (await this.ports.fs.stat(file))) await this.tree.set(stands ? { ...synced, version: stands.version, hash: stands.hash, placeholder: undefined } : synced);
 							else if (synced) this.ctx.again(file);
 						}
 						if (rec) await this.syncPath(path);

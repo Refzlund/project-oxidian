@@ -14,7 +14,7 @@
 */
 
 import { contentHash } from '@oxidian/content';
-import { keepBase } from './blob-sync';
+import { isEditOf, isProgramsText, keepBase, tellApart } from './blob-sync';
 import { conflictPath, textHash, type Ctx } from './context';
 import { sameStat } from './landing';
 import type { Stat } from './ports';
@@ -31,6 +31,8 @@ export interface Swap {
 	 * then stays as it is, so the next look reads it in.
 	 */
 	from?: string;
+	/** The whole file takes a stand-in's place that was written into: where that goes in `.oxidian/unsaved/`. It's told of right after. */
+	apart?: string[];
 }
 
 /** The file a stand-in stands for: the server's version of it. */
@@ -44,7 +46,8 @@ const nothing = async function* (): AsyncIterable<Uint8Array> {};
  */
 export async function standInOf(kind: TreeRecord['kind'], head: string, server: StandsFor): Promise<Swap> {
 	const hash = kind === 'note' ? await textHash(head) : await contentHash([]);
-	return { to: { version: 0, hash, size: 0, placeholder: server }, text: kind === 'note' ? head : '' };
+	const placeholder = kind === 'note' ? server : { since: server.hash, ...server };
+	return { to: { version: 0, hash, size: 0, placeholder }, text: kind === 'note' ? head : '' };
 }
 
 /**
@@ -109,12 +112,19 @@ export async function swapped(ctx: Ctx, { path, fileId, kind, placeholder }: Pic
 	await ctx.tree.set({ path, fileId, kind, ...to, size: now?.size ?? 0, mtime: now?.mtime ?? 0 });
 }
 
+/** Whether the file of `rec` holds an edit of the text that was last agreed on. */
+async function isEdited(ctx: Ctx, { fileId, path }: TreeRecord): Promise<boolean> {
+	const whole = await ctx.store.get<string>(`base:${fileId}`);
+	return whole !== undefined && isEditOf(whole, await ctx.fs.readText(path));
+}
+
 /**
  * @description Ends a swap that was cut short, from what the disk holds: nothing done yet, and the file is as its record
  *   says; or missing, empty or cut off, and what was to be there is put there. A record without a mark is left alone.
  * → NOTE: whatever else is there, a person or another program put there since. In a picture that is a new version of it,
- *   and the next look sends it. A note's text can't be told to be a change of the whole one or of its stand-in (taken
- *   for the wrong one, the rest of the note would read as removed), so it's kept as a conflict copy.
+ *   and the next look sends it. In a log or another plain text on its way to be a stand-in, the next look keeps it apart and
+ *   brings the whole one. A note's text can't be told to be a change of the whole one or of its stand-in (taken for the
+ *   wrong one, the rest of the note would read as removed), so it's kept as a conflict copy.
  * @throws when the disk refuses: the mark stays, and nothing of this file may be synced until it's settled
  */
 export async function settleSwap(ctx: Ctx, rec: TreeRecord): Promise<void> {
@@ -126,12 +136,20 @@ export async function settleSwap(ctx: Ctx, rec: TreeRecord): Promise<void> {
 	//   everyone though this one is closed, or back though this one was deleted. One that is missing was moved or deleted there:
 	//   put back, it would hide that.
 	if (ctx.api.forAgent) return ctx.tree.set(before);
+	// Obsidian ended before it was told.
+	for (const copy of swap.apart ?? []) if (!ctx.apartTold.has(copy) && (await ctx.fs.stat(copy))) tellApart(ctx, path, copy);
 	const stat = await ctx.fs.stat(path);
 	if (rec.kind !== 'note') {
 		// → GOTCHA: read, not only looked at. A file another program has open, removed the old way on Windows, stays listed
 		//   until that program lets go, then vanishes: with its mark gone, as one deleted here. It can't be read meanwhile.
 		const disk = stat && (await ctx.transfers.hashFile(path));
 		if (disk && disk.size > 0) {
+			// What was written into a text on its way to be a stand-in is taken for written into that (see `standsForText`), unless it's an edit
+			// of the whole one. (Its record says it's empty, so the next look sees to it. The whole text goes first: see `swapped`.)
+			if (swap.to.placeholder && disk.hash !== rec.hash && isProgramsText(ctx, path) && !(await isEdited(ctx, rec))) {
+				await ctx.store.delete(`base:${rec.fileId}`);
+				return ctx.tree.set({ ...before, ...swap.to });
+			}
 			// The whole file in its stand-in's place already, or what a person put there.
 			if (swap.to.placeholder || disk.hash !== swap.to.hash) return ctx.tree.set(before);
 			await swapped(ctx, before, swap);

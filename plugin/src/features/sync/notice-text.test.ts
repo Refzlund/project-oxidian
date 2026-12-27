@@ -223,6 +223,13 @@ describe('changes that the server didn’t take', () => {
 		expect(p.screen().map((text) => /kept in (.*)\.$/.exec(text)?.[1])).toEqual(['.oxidian/unsaved/b.md', '.oxidian/unsaved/a.md'])
 	})
 
+	test('written into a file that is on demand, by a program: said at once and for itself, whatever else is told of the file', () => {
+		const p = person(['run.log'])
+		p.notTaken.unsaved({ path: 'run.log', copy: '.oxidian/unsaved/run.log', standIn: true })
+		expect(p.said.splice(0)).toEqual([expect.stringMatching(/^Sync: something was written to run\.log .* kept in \.oxidian\/unsaved\/run\.log\. \[stays\]$/)])
+		expect(p.later()).toEqual([])
+	})
+
 	test('refused for another reason, with nothing to keep: the sync status tells, and no notice', () => {
 		const p = person()
 		for (const code of ['too-large', 'path-taken', 'not-found', 'claimed', 'server-error']) p.refuse(code, 'film.mp4')

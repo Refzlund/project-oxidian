@@ -2,6 +2,7 @@ import { adminOnly, classifyPath } from '@oxidian/paths'
 import type { MarkedFolder, PersonNotice, Unreadable, UnreadNote } from '@oxidian/protocol'
 import type { EngineEvents } from '@oxidian/sync-client'
 import { cut, listed } from './agents/wording'
+import { writtenIntoStandIn } from './on-demand-words'
 
 /**
  * @description What a person's devices show when something happened that they should know of: another device joined
@@ -218,7 +219,9 @@ export class NotTaken {
 
 	constructor(private readonly ports: NotTakenPorts) {}
 
-	unsaved({ path, copy, deleted, closed }: EngineEvents['unsaved']): void {
+	unsaved({ path, copy, deleted, closed, standIn }: EngineEvents['unsaved']): void {
+		// (Nobody was refused anything: a program wrote it.)
+		if (standIn) return this.stand(writtenIntoStandIn(path, copy))
 		if (deleted)
 			return this.stand(`Sync: ${path} was deleted elsewhere. Changes made to it on this device may not have been sent yet, so what it held here is kept in ${copy}.`)
 		const about = this.about(path)

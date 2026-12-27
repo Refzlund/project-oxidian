@@ -40,6 +40,13 @@ export function marksCss(paths: readonly string[]): string {
 /** The notice when a placeholder couldn't be downloaded (offline, or the server didn't answer). */
 export const notDownloaded = (path: string) => `Couldn't download ${path} yet: it's on demand. Open it again once you're online.`
 
+/**
+ * The notice when something was written into a placeholder of a text file (`standIn` of the engine's `unsaved`).
+ * → NOTE: it says nothing of the whole file coming down, which can still fail then (a full disk).
+ */
+export const writtenIntoStandIn = (path: string, copy: string) =>
+	`Sync: something was written to ${path} on this device while the whole file wasn't here yet. The file itself wasn't changed by it. What was written is kept in ${copy}.`
+
 /** The notice after "Download now" on a folder. */
 export function downloadedNotice(path: string, done: number, failed: number): string {
 	if (!done && !failed) return `${path}: everything is already on this device.`

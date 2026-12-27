@@ -49,7 +49,7 @@ export class DiskFs implements VaultFs {
 	}
 
 	async isRepo(folder: string): Promise<boolean> {
-		return (await readdir(this.at(folder)).catch(() => [])).includes('.git');
+		return (await readdir(this.at(folder)).catch((): string[] => [])).includes('.git');
 	}
 
 	async list(): Promise<Entry[]> {
