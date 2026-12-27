@@ -105,6 +105,26 @@ describe('other gestures and texts in hand', () => {
 	})
 })
 
+describe('a text only measured here, in other fonts, that they delete', () => {
+	const text = (over: Partial<BoxElement> = {}): BoxElement => ({ id: 't', type: 'text', x: 0, y: 0, w: 100, h: 30, text: 'Words', fontSize: 20, autoSize: true, ...over })
+	const deleted = (saved: BoxElement, held: BoxElement) => ids(rebased([held], remoteChange([saved], [])!, { order: 'incoming' }))
+
+	test('goes; so does one of a fixed width that is only taller, and an undo step from before its size was saved', () => {
+		expect(deleted(text(), text({ w: 140, h: 40 }))).toEqual([])
+		expect(deleted(text({ autoSize: undefined }), text({ autoSize: undefined, h: 40 }))).toEqual([])
+		expect(ids(rebased([text()], remoteChange([text({ w: 140, h: 40 })], [])!, { order: 'list' }))).toEqual([])
+	})
+
+	test('stays where this person changed it: its words, its size, its width by hand', () => {
+		expect(deleted(text(), text({ w: 140, text: 'Other words' }))).toEqual(['t'])
+		expect(deleted(text(), text({ w: 140, h: 40, fontSize: 28 }))).toEqual(['t'])
+		expect(deleted(text(), text({ w: 140, autoSize: undefined }))).toEqual(['t'])
+		expect(deleted(text({ autoSize: undefined }), text({ autoSize: undefined, w: 140 }))).toEqual(['t'])
+		// (A shape's size is its own.)
+		expect(ids(rebased([rect('r', 0, 0, { h: 70 })], remoteChange([rect('r')], [])!, { order: 'incoming' }))).toEqual(['r'])
+	})
+})
+
 describe('letGo', () => {
 	const a = rect('a')
 	const b = rect('b')
@@ -121,6 +141,19 @@ describe('letGo', () => {
 		const before = [a, b]
 		const elements = [a, { ...b, y: 77 }] as DrawingElement[]
 		expect(letGo({ elements, before }, new Set([a.id, b.id]), now)).toEqual({ elements: [now[0], elements[1]], before: [now[0], b] } as never)
+	})
+
+	test('a text left as it was keeps the size it was measured at here, unless they changed its words', () => {
+		const text = { ...rect('t'), type: 'text', text: 'Words', autoSize: true } as BoxElement
+		const [before, elements] = [[text], [{ ...text, w: 140 }]]
+		const end = (theirs: BoxElement) => letGo({ elements, before }, new Set(['t']), [theirs]).elements
+		expect(end({ ...text, x: 90 })).toEqual([{ ...text, x: 90, w: 140 }])
+		expect(end({ ...text, w: 200, text: 'More words' })).toEqual([{ ...text, w: 200, text: 'More words' }])
+		expect(letGo({ elements, before }, new Set(['t']), []).elements).toEqual([])
+	})
+
+	test('dragged there and back, a hair off where it was: left as it was', () => {
+		expect(letGo({ elements: [{ ...a, x: a.x + 1e-9 }], before: [a] }, new Set([a.id]), now).elements).toEqual(now)
 	})
 
 	test('nothing of it left as it was: the very same lists', () => {

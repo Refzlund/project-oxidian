@@ -20,6 +20,7 @@ import { asSaved } from './format'
 import { mergeDrawings } from './merge'
 import type { DrawingElement } from './model'
 import type { History } from './edit'
+import { measuredAs } from './text-size'
 
 /** One change from elsewhere: what differs between the drawing as this editor last saved it and as it arrived. */
 export interface RemoteChange {
@@ -160,8 +161,8 @@ export function rebased(list: readonly DrawingElement[], change: RemoteChange, o
 		const t = change.incoming.get(id)
 		// Added over there (the same id added here too: this side's; a text being typed in that they deleted before: put back as theirs).
 		if (!b) return (kept.has(id) ? t : null) ?? o ?? t ?? null
-		// Deleted over there: gone, unless changed here or kept.
-		if (!t) return o && (kept.has(id) || !same(o, b)) ? o : null
+		// Deleted over there: gone, unless changed here (more than measured in this device's fonts) or kept.
+		if (!t) return o && (kept.has(id) || !same(measuredAs(o, b), b)) ? o : null
 		// Changed over there and deleted here: the change wins, as in sync's merge.
 		if (!o) return t
 		if (same(o, b)) return t
@@ -325,13 +326,21 @@ export function takeRemote(
  * @returns both, the very same list still where they were one (a gesture that changed nothing is told by that)
  */
 export function letGo(held: { elements: DrawingElement[]; before: DrawingElement[] }, passed: ReadonlySet<string>, saved: readonly DrawingElement[]): { elements: DrawingElement[]; before: DrawingElement[] } {
-	// (As they're saved: dragged there and back, one is a hair off.)
-	const inHand = (list: DrawingElement[]) => asSaved(list.filter((el) => passed.has(el.id)))
-	const began = new Map(inHand(held.before).map((el) => [el.id, el]))
-	const left = new Set(inHand(held.elements).filter((el) => began.has(el.id) && same(el, began.get(el.id)!)).map((el) => el.id))
+	const began = new Map(held.before.filter((el) => passed.has(el.id)).map((el) => [el.id, el]))
+	const left = new Set(held.elements.filter((el) => began.has(el.id) && leftAsWas(began.get(el.id)!, el)).map((el) => el.id))
 	if (!left.size) return held
 	const now = new Map(saved.filter((el) => left.has(el.id)).map((el) => [el.id, el]))
-	const taken = (list: DrawingElement[]) => list.flatMap((el) => (left.has(el.id) ? (now.get(el.id) ?? []) : [el]))
+	const taken = (list: DrawingElement[]) =>
+		list.flatMap((el) => {
+			const theirs = now.get(el.id)
+			return left.has(el.id) ? (theirs ? [measuredAs(theirs, el)] : []) : [el]
+		})
 	const elements = taken(held.elements)
 	return { elements, before: held.elements === held.before ? elements : taken(held.before) }
+}
+
+/** Whether an element is what it was, as it's saved (dragged there and back, it's a hair off), whatever its text was measured at meanwhile. */
+function leftAsWas(was: DrawingElement, el: DrawingElement): boolean {
+	const [a, b] = asSaved([was, measuredAs(el, was)])
+	return same(a, b)
 }

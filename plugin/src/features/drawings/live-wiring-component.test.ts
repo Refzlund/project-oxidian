@@ -570,7 +570,8 @@ describe('what somebody else changes while it is in hand here', () => {
 	/** The editor on a drawing somebody else changes too, with no grid. */
 	async function shared(elements: DrawingElement[]) {
 		const follow = await followedDrawing()
-		const editor = mounted(elements, {}, (session) => {
+		const renderText = (el: HTMLElement, text: string) => ((el.textContent = text), () => {})
+		const editor = mounted(elements, { renderText }, (session) => {
 			follow(session)
 			const { onChange } = session
 			session.onChange = (next) => {
@@ -700,6 +701,49 @@ describe('what somebody else changes while it is in hand here', () => {
 		expect(get('l')).toEqual(line('l'))
 		done()
 	})
+
+	/** Runs `test` on a page that lays every text out as 140 × 40; `laidOut` has the editor measure them. */
+	async function inOtherFonts(test: (laidOut: () => Promise<void>) => Promise<void>) {
+		const seen = new Map<() => void, number>()
+		const Observer = globalThis.ResizeObserver
+		globalThis.ResizeObserver = class {
+			constructor(private measure: () => void) {}
+			observe = () => void seen.set(this.measure, 0)
+			unobserve = () => {}
+			disconnect = () => void seen.delete(this.measure)
+		} as unknown as typeof ResizeObserver
+		// (An element in the canvas is only an `Element` in happy-dom, which has no such sizes.)
+		const proto = (window as unknown as { Element: typeof Element }).Element.prototype as HTMLElement
+		Object.defineProperties(proto, { offsetWidth: { configurable: true, get: () => 139 }, offsetHeight: { configurable: true, get: () => 40 } })
+		try {
+			await test(async () => {
+				for (const measure of [...seen.keys()]) measure()
+				await Bun.sleep(40)
+			})
+		} finally {
+			globalThis.ResizeObserver = Observer
+			for (const key of ['offsetWidth', 'offsetHeight']) delete (proto as unknown as Record<string, unknown>)[key]
+		}
+	}
+
+	test.each([['only shown', false], ['pressed', true]])('a text that measures bigger here, %s as they delete it, stays deleted', (_, pressed) =>
+		inOtherFonts(async (laidOut) => {
+			const { session, press, deletes, saved, ids, get, next, done } = await shared([words('t', { autoSize: true }), words('u', { x: 400, autoSize: true })])
+			session.setTool!('select')
+			await settle()
+			if (pressed) press('pointerdown', 120, 110)
+			await laidOut()
+			expect(saved).toHaveLength(0)
+			await deletes('t')
+			if (pressed) press('pointerup', 120, 110)
+			await settle()
+			await next()
+			expect(ids()).toEqual(['u', 'next'])
+			// (The premise: they were measured, and that size is saved with what is done next.)
+			expect(get('u')).toMatchObject({ w: 140, h: 40 })
+			done()
+		})
+	)
 
 	test.each([['left as it was', false], ['typed in', true]])('a frame’s name open, %s, as they rename it', async (_, typed) => {
 		const { target, canvas, changes, saved, get, done } = await shared([box('f', 100, { type: 'frame', name: 'Old name' })])

@@ -74,6 +74,18 @@ export function refitsOnChange(before: DrawingElement | undefined, after: Drawin
 }
 
 /**
+ * A text box with the size its words were measured at as `like` has it, where that has the same words in the same
+ * way: the height, and the width of one sized to its text. Else, and where it has that size, the very same object.
+ * → KEY: nobody chose that size: another device's fonts give another. Whether this person changed a text is told
+ *   without it (`remote-rebase.ts`), or somebody's deletion of a text only shown here would be taken back.
+ */
+export function measuredAs<T extends DrawingElement>(el: T, like: DrawingElement): T {
+	if (el.type !== 'text' || like.type !== 'text' || mindOf(el) || el.text !== like.text || el.fontSize !== like.fontSize) return el
+	if (el.w !== like.w && !(isAutoSized(el) && isAutoSized(like))) return el
+	return el.w === like.w && el.h === like.h ? el : { ...el, w: like.w, h: like.h }
+}
+
+/**
  * The auto-sized texts whose measured size is saved, not just shown: those whose text, text size or sizing this
  * person changed here (`refitsOnChange`). Each owes its size for as long as it's shown, so a size that settles
  * late (maths typeset after its first load, an answer arriving) is saved too, however late.
