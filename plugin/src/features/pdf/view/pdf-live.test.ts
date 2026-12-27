@@ -65,7 +65,15 @@ function fakeStore(done: string[]) {
 		liveText: () => '',
 		liveUnread: () => store.unread,
 		liveIncoming: () => false,
-		liveSent: () => {}
+		liveSent: () => {},
+		path: 'Paper.pdf.annotations.md',
+		/** What hears the store's changes, and a mark made here. */
+		changed: new Set<(companion: { annotations: unknown[] }) => void>(),
+		subscribe: (listener: (companion: { annotations: unknown[] }) => void) => {
+			store.changed.add(listener)
+			return () => store.changed.delete(listener)
+		},
+		mark: () => store.changed.forEach((listener) => listener({ annotations: [{}] }))
 	}
 	return store
 }
@@ -498,5 +506,60 @@ describe('a dropped drag, on the other device', () => {
 		await net.quiet()
 		await laptop.close(source)
 		await other.close(source)
+	})
+})
+
+describe('a PDF’s first marks, made with others there', () => {
+	/** A PDF somebody else has open too, one mark made in it; what the person is told, and what sync knows. */
+	async function marked({ others = 1, connected = true, synced = false } = {}) {
+		const awareness = new Awareness(new Y.Doc())
+		for (let id = 1; id <= others; id++) awareness.states.set(awareness.clientID + id, {})
+		const presence = { answered: true, level: 'edit', awareness, onAnswer: () => {}, onClosed: () => {}, close: () => {} } as unknown as LivePresence
+		const told: string[] = []
+		const engine = { openPresence: async () => presence, connected, fileIdOf: () => (synced ? 'id' : null) }
+		const later: (() => void)[] = []
+		const live = new PdfLive({ sync: { engine, refreshViews: () => {}, onChange: () => () => {} } } as never, { live: null } as never, (fn) => void later.push(fn))
+		const store = fakeStore([])
+		live.shown({ path: 'Paper.pdf', name: 'Paper.pdf' } as never, { store, source: { say: (message: string) => told.push(message) } } as never)
+		await Bun.sleep(0)
+		store.mark()
+		return { live, store, told, later, engine, awareness }
+	}
+
+	test('others count as there only while they are', async () => {
+		const { live, awareness } = await marked()
+		expect(live.othersHere()).toBe(true)
+		awareness.states.delete(awareness.clientID + 1)
+		expect(live.othersHere()).toBe(false)
+		await live.closed()
+		expect(live.othersHere()).toBe(false)
+	})
+
+	test('a mark that isn’t with the server by the time the others stop seeing it is said, once', async () => {
+		const { store, told, later } = await marked()
+		store.mark()
+		expect(later).toHaveLength(1)
+		later[0]()
+		expect(told).toEqual([expect.stringContaining('The others don’t have your marks in “Paper.pdf” yet')])
+		store.mark()
+		expect(later).toHaveLength(1)
+	})
+
+	test('nothing is said of one that got there, without a connection, or of a PDF closed since', async () => {
+		const arrived = await marked()
+		arrived.engine.fileIdOf = () => 'id'
+		arrived.later[0]()
+		const offline = await marked()
+		offline.engine.connected = false
+		offline.later[0]()
+		const closed = await marked()
+		await closed.live.closed()
+		closed.later[0]()
+		expect([arrived.told, offline.told, closed.told]).toEqual([[], [], []])
+	})
+
+	test('nobody is watched for with nobody there, or once the PDF has a note with the server', async () => {
+		expect((await marked({ others: 0 })).later).toEqual([])
+		expect((await marked({ synced: true })).later).toEqual([])
 	})
 })

@@ -11,7 +11,7 @@ import type { CompanionStore as Store } from '../store/companion-store.svelte'
 import { fakeVault } from '../testing/fake-vault'
 import { twoDevices } from '../testing/two-devices'
 import { arrange, inkOnCanvas, storedFrom, type Arrangement } from './canvas-elements'
-import { pdfSharedSpace } from './pdf-live'
+import { arrivalMs, pdfSharedSpace } from './pdf-live'
 import { areaDraft, textDraft, type PeerMark } from './peer-drafts'
 import { pointOut } from './shared-space'
 
@@ -274,8 +274,12 @@ describe("the PDF's own tools on two devices laid out differently", () => {
 		laptop.presence.drop({ g: 'host', host: body })
 		await Bun.sleep(150)
 		expect(other.seen.marks).toHaveLength(1)
-		laptop.store.add({ id: 'hl', type: 'highlight', page: 1, map: 0, color: '#ffd400', quads: body.t === 'text' ? body.parts[0].rects : [] } as unknown as Annotation)
+		laptop.store.add({ id: 'hl', type: 'highlight', page: 1, map: 0, color: '#ffd400', quads: body.t === 'text' ? body.parts[0].rects : [], quote: { exact: 'two lines', prefix: '', suffix: '' } } as unknown as Annotation)
+		// (By the mark itself: well before a preview is let go that nothing came for.)
+		const added = performance.now()
 		await until(() => other.seen.marks.length === 0)
+		expect(other.store.companion.annotations.map((a) => a.id)).toContain('hl')
+		expect(performance.now() - added).toBeLessThan(arrivalMs / 4)
 		laptop.presence.leave()
 		other.presence.leave()
 		await net.quiet()

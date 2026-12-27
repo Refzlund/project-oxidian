@@ -15,7 +15,7 @@ import type { Arrangement } from './canvas-elements'
 
 	→ KEY: a dropped area carries the id its annotation is made with, so the other side lets the preview go the
 	  moment that annotation is in its note: exact, as a stroke's id is. A text mark's ids are made as it's marked,
-	  so its preview goes once a new mark shows on one of its pages, or with the linger (2 s) at most.
+	  so its preview goes once a new mark shows on one of its pages, or with the linger (`arrivalMs`) at most.
 	→ KEY: a body comes from another device: checked (`pdfHostDraftOf`) before anything is drawn from it.
 */
 

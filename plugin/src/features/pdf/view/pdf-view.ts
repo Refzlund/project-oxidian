@@ -805,6 +805,7 @@ export class PdfEditor extends Component {
 			texts: () => ownTexts,
 			shownTexts: () => texts,
 			say: (message) => new Notice(message),
+			othersHere: () => this.#live.othersHere(),
 			// What this device kept while the PDF had no note goes into the first one made (design → A PDF without a companion note).
 			deviceChoices: () => ({ room: this.#memory?.roomToWrite, look: this.#memory?.mode })
 		}

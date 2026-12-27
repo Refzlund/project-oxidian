@@ -102,6 +102,18 @@ const maxRetryDelay = 60_000
 export const saveDelay = 1500
 
 /**
+ * With somebody else in the PDF, a save waits no longer than this after the first unsaved change (ms), however busily
+ * this person draws: `saveDelay`, or `savePace` times what the last save took, so that a note of some megabytes on a
+ * phone doesn't stop the pen every other stroke. Never longer than `longestSaveWait`: the others are shown the
+ * preview of a mark for ten seconds (`arrivalMs`).
+ */
+const savePace = 10
+const longestSaveWait = 7000
+
+/** The PDF's first save waits this long at most for the PDF to be hashed (ms): a large one takes a phone seconds. */
+const firstHashWait = 150
+
+/**
  * A main note joined elsewhere, its parts' removal not here yet, is saved in place (`#layout`) for this long after
  * it arrived (ms). The removal (file sync takes up to 30 s) has arrived by then, or isn't coming: saves then lay
  * the companion out sized without the stale parts, so the main note takes what they hold and they empty into it.
@@ -131,6 +143,8 @@ export interface CompanionSource {
 	shownTexts?(): PageTexts | null
 	/** Tells the person something about the annotations (a notice); one source of a shared store is asked. */
 	say(message: string): void
+	/** Whether somebody else has the PDF open now: then changes are saved sooner (`#schedule`). Absent: nobody ever. */
+	othersHere?(): boolean
 	/**
 	 * What this device kept for the PDF while it had no note (`withDeviceChoices`), for the note when it is first
 	 * made; absent for a source that keeps none.
@@ -244,6 +258,10 @@ export class CompanionStore {
 	#closed = false
 	/** Saves that failed in a row (the next waits longer). */
 	#failures = 0
+	/** When the first change not yet in a save under way was made (`performance.now()`); null with none. */
+	#unsavedSince: number | null = null
+	/** What the last save took (ms). */
+	#lastSaveTook = 0
 	/**
 	 * Notes on disk that aren't whole here (placeholders of sync's on demand): nothing is written meanwhile.
 	 * Reactive, for `notesMissing`.
@@ -640,7 +658,7 @@ export class CompanionStore {
 	flush(): Promise<void> {
 		if (this.#timer !== null) clearTimeout(this.#timer)
 		this.#timer = null
-		this.#queue = this.#queue.then(() => this.#write()).then(
+		this.#queue = this.#queue.then(() => this.#timedWrite()).then(
 			() => {
 				this.#failures = 0
 				this.error = null
@@ -648,6 +666,14 @@ export class CompanionStore {
 			(error: unknown) => this.#failed(error)
 		)
 		return this.#queue
+	}
+
+	/** `#write`, timed for how soon the next save may come (`#saveWait`). */
+	async #timedWrite(): Promise<void> {
+		this.#unsavedSince = null
+		const began = performance.now()
+		await this.#write()
+		this.#lastSaveTook = performance.now() - began
 	}
 
 	/** A save failed: kept unsaved, said once, and tried again, waiting longer each time, while the store is open. */
@@ -1208,14 +1234,30 @@ export class CompanionStore {
 	#schedule(): void {
 		if (this.#closed) return
 		if (this.#timer !== null) clearTimeout(this.#timer)
-		// (Bound live, at once: the others see a change only once it's written, `liveText`.)
-		this.#timer = setTimeout(
-			() => {
-				this.#timer = null
-				void this.flush()
-			},
-			this.#links.size ? 0 : saveDelay
-		)
+		this.#unsavedSince ??= performance.now()
+		this.#timer = setTimeout(() => {
+			this.#timer = null
+			void this.flush()
+		}, this.#saveWait())
+	}
+
+	/**
+	 * How long the next save waits (ms).
+	 * - Bound live, not at all: the others see a change only once it's written (`liveText`).
+	 * - With somebody else in the PDF, nor does the save that makes its note: until the note is with everybody, their first
+	 *   mark makes one too, and this person's marks are only a preview on their screens. After that, `longestSaveWait`.
+	 * - Else until the person pauses.
+	 */
+	#saveWait(): number {
+		if (this.#links.size) return 0
+		if (!this.#othersHere()) return saveDelay
+		if (!this.#notes.size && !this.#failures) return 0
+		const longest = Math.min(longestSaveWait, Math.max(saveDelay, savePace * this.#lastSaveTook))
+		return Math.min(saveDelay, Math.max(0, (this.#unsavedSince ?? performance.now()) + longest - performance.now()))
+	}
+
+	#othersHere(): boolean {
+		return [...this.#sources].some((source) => source.othersHere?.() === true)
 	}
 
 	/**
@@ -1248,7 +1290,7 @@ export class CompanionStore {
 	 */
 	async #writePass(): Promise<boolean> {
 		if (this.#missing.size) throw new Error('some of its notes aren’t on this device yet (sync on demand)')
-		await this.#stamp()
+		await this.#stamp(this.#notes.size > 0)
 		if (!this.#notes.has(mainPart)) this.#arrived(mainPart)
 		if (!this.#notes.size) this.#carryDeviceChoices()
 		const companion = this.companion
@@ -1563,6 +1605,17 @@ export class CompanionStore {
 		await this.#createNote(mainPart, companion, linkpath)
 		this.exists = true
 		this.#pending = this.companion !== companion
+		// Made before the PDF was hashed (`#stamp`): recorded with a save of its own, once it is.
+		if (this.companion.header.sha256) return
+		void this.#fingerprint().then(
+			(local) => {
+				if (!local || this.#closed) return
+				this.#pending = true
+				this.#schedule()
+			},
+			// (Every later save tries again, and says so when it fails.)
+			(error: unknown) => console.error(`[Oxidian] PDFs: ${this.pdf.path} couldn’t be read to record its version`, error)
+		)
 	}
 
 	/** The header records the PDF the annotations are placed against (and its page labels, when read), on the first save. */
@@ -1580,9 +1633,11 @@ export class CompanionStore {
 		}
 	}
 
-	async #stamp(): Promise<void> {
+	/** @param whole - wait for the PDF to be hashed, however long that takes; else `firstHashWait` at most */
+	async #stamp(whole: boolean): Promise<void> {
 		if (this.companion.header.sha256) return
-		const local = await this.#fingerprint()
+		const soon = new Promise<null>((resolve) => setTimeout(() => resolve(null), firstHashWait))
+		const local = await (whole ? this.#fingerprint() : Promise.race([this.#fingerprint(), soon]))
 		if (!local) return
 		this.#sha = local.sha256
 		const pages = this.#sources.values().next().value?.pageCount()

@@ -38,12 +38,20 @@ import { elementsIn, elementsOut, pdfKind, pointIn, pointOut } from './shared-sp
 	  store, so its commits go live while the view is bound, and it joins the presence itself.
 */
 
+/**
+ * How long a mark somebody else finished stays shown as its preview until it's here (ms). A PDF's first mark has a way
+ * to go: its note is made, sent and fetched, some seconds on a slow connection, and gone meanwhile it looks undone.
+ * The one who drew it is told when it hasn't got to the server by then (`PdfLive`).
+ */
+export const arrivalMs = 10_000
+
 /** @description The PDF's pages as the editor shares them, laid out as they are now (`opened`'s arrangement). */
 export function pdfSharedSpace(opened: () => OpenedPdf | null): SharedSpace {
 	const arrangement = () => opened()?.arrangement ?? null
 	const handoff = new PdfDraftHandoff()
 	return {
 		kind: pdfKind,
+		lingerMs: arrivalMs,
 		pointOut: (p) => {
 			const now = arrangement()
 			return now ? pointOut(now, p) : null
@@ -111,6 +119,8 @@ export class PdfLive {
 		this.#companion?.changed()
 		await this.#store?.flush()
 	})
+	/** Stops hearing the store's changes (`#watchFirstMark`). */
+	#unwatchMarks: (() => void) | null = null
 
 	/**
 	 * @param later - calls `fn` in `ms` (tests pass their own); returns nothing, as the retry it times checks
@@ -135,10 +145,35 @@ export class PdfLive {
 		this.#unwatchFile = opened.store.onLiveFile(() => refreshLiveViews(this.plugin))
 		refreshLiveViews(this.plugin)
 		this.#file = file
+		this.#watchFirstMark(file, opened)
 		this.#unwatchSync?.()
 		this.#unwatchSync = this.plugin.sync?.onChange(() => this.#syncChanged()) ?? null
 		this.#follow()
 		this.#askAfresh()
+	}
+
+	/** Whether somebody else has the PDF open now. */
+	othersHere(): boolean {
+		return (this.#presence?.awareness.getStates().size ?? 0) > 1
+	}
+
+	/**
+	 * Marks for a PDF with no annotations note yet, made with others here: `arrivalMs` later the note has to be with the
+	 * server, for what the others were shown of them ends then. When it isn't, the person is told, once. Said only while
+	 * sync is connected: without a connection its own status says so, and the others don't see this person either.
+	 */
+	#watchFirstMark(file: TFile, { store, source }: OpenedPdf): void {
+		this.#unwatchMarks?.()
+		const sent = () => this.plugin.sync?.engine?.fileIdOf(store.path) != null
+		let waiting = false
+		this.#unwatchMarks = store.subscribe(({ annotations }) => {
+			if (waiting || !annotations.length || sent() || !this.othersHere()) return
+			waiting = true
+			this.#later(() => {
+				if (this.#store !== store || sent() || !this.plugin.sync?.engine?.connected) return void (waiting = false)
+				source.say(`The others don’t have your marks in “${file.name}” yet. They’re kept on this device, and go to the others as soon as sync can send them.`)
+			}, arrivalMs)
+		})
 	}
 
 	/**
@@ -212,6 +247,8 @@ export class PdfLive {
 		const name = this.#file?.basename
 		this.#unwatchFile?.()
 		this.#unwatchFile = null
+		this.#unwatchMarks?.()
+		this.#unwatchMarks = null
 		this.#unwatchSync?.()
 		this.#unwatchSync = null
 		this.#file = null

@@ -4,6 +4,8 @@ import { longestRising } from '@oxidian/content'
 import { frontmatterEnd } from '@oxidian/drawing/format'
 import { isElement, withoutFormatting } from '@oxidian/drawing/model'
 import { frontmatterBlock } from '@oxidian/metadata'
+import { findFencedBlocks as findFenced, type FencedBlock } from '@oxidian/notes/fenced'
+import { pdfNoteLanguage, pdfOfNote, pdfTextSection } from '@oxidian/notes/pdf-notes'
 import { escapeQuoted, noteJson } from './markdown-escape'
 import { isCommentMark, isPdfKind, type Annotation, type Companion, type CompanionHeader, type PageRemap, type UserRect } from './types'
 
@@ -43,25 +45,12 @@ import { isCommentMark, isPdfKind, type Annotation, type Companion, type Compani
 */
 
 /** The fence language, the frontmatter key naming the PDF, and the text section's start and end markers. */
-export const companionLanguage = 'oxidian-pdf'
+export const companionLanguage = pdfNoteLanguage
 export const companionProperty = 'oxidian-pdf'
 export const companionTextStart = '<!-- oxidian-pdf-text -->'
 export const companionTextEnd = '<!-- /oxidian-pdf-text -->'
 /** The generated text section, its markers included; not global, so a replace takes the first one only. */
-export const textSectionPattern = /<!-- oxidian-pdf-text -->[\s\S]*?<!-- \/oxidian-pdf-text -->/
-
-/** A fenced block found in a note. */
-export interface FencedBlock {
-	/** Start of the opening fence line. */
-	from: number
-	/** End of the closing fence line (or of the note, when the block isn't closed). */
-	to: number
-	/** The text between the fences. */
-	source: string
-	/** Where `source` starts. */
-	contentFrom: number
-	closed: boolean
-}
+export const textSectionPattern = pdfTextSection
 
 /** A companion with nothing in it yet: page numbering version 0, no remaps. */
 export const emptyCompanion = (): Companion => ({ header: { version: 1, pageMap: 0, remaps: [] }, annotations: [], unplaced: [], broken: [] })
@@ -418,44 +407,10 @@ function linesOver(companion: Companion, over: string): string[] {
 export const companionBlock = (companion: Companion, over = '') => `\`\`\`${companionLanguage}\n${serializeCompanion(companion, over)}\n\`\`\``
 
 /**
- * The fenced blocks of one language in a note, skipping frontmatter and other code blocks (the same rules
- * as `findDrawingBlocks` in `@oxidian/drawing/format`, which only knows drawings).
- * @param language - the fence's info word, compared without case
+ * The fenced blocks of one language in a note (`@oxidian/notes/fenced`), an annotations note's when none is named.
+ * @param language - the fence's info word in lower case
  */
-export function findFencedBlocks(text: string, language = companionLanguage): FencedBlock[] {
-	const blocks: FencedBlock[] = []
-	let offset = 0
-	let index = 0
-	let inFrontmatter = false
-	let fence: { marker: string; language: string; from: number; contentFrom: number } | null = null
-
-	for (const line of text.split('\n')) {
-		const lineStart = offset
-		offset += line.length + 1
-		const content = line.replace(/\r$/, '')
-		if (index++ === 0 && content === '---') {
-			inFrontmatter = true
-			continue
-		}
-		if (inFrontmatter) {
-			if (content === '---' || content === '...') inFrontmatter = false
-			continue
-		}
-		if (fence) {
-			const close = new RegExp(`^\\s{0,3}${fence.marker[0] === '`' ? '`' : '~'}{${fence.marker.length},}\\s*$`)
-			if (!close.test(content)) continue
-			if (fence.language === language) {
-				blocks.push({ from: fence.from, to: lineStart + content.length, source: text.slice(fence.contentFrom, Math.max(fence.contentFrom, lineStart - 1)), contentFrom: fence.contentFrom, closed: true })
-			}
-			fence = null
-			continue
-		}
-		const open = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/.exec(content)
-		if (open) fence = { marker: open[1], language: open[2].toLowerCase(), from: lineStart, contentFrom: Math.min(offset, text.length) }
-	}
-	if (fence?.language === language) blocks.push({ from: fence.from, to: text.length, source: text.slice(fence.contentFrom), contentFrom: fence.contentFrom, closed: false })
-	return blocks
-}
+export const findFencedBlocks = (text: string, language = companionLanguage): FencedBlock[] => findFenced(text, language)
 
 /*
 	──────────────────────────────
@@ -642,13 +597,8 @@ export function writeCompanionNote(existingText: string | null, companion: Compa
 /** The companion note's path for a PDF: `Papers/Paper.pdf` → `Papers/Paper.pdf.annotations.md`. */
 export const companionPathFor = (pdfPath: string) => `${pdfPath}.annotations.md`
 
-/** A companion note's name, including a page-range part made by splitting (`Paper.pdf.annotations 51-100.md`). */
-const companionName = /^(.*\.pdf)\.annotations(?: \d+-\d+)?\.md$/i
-
-/** The PDF a companion note belongs to, or null when the path isn't a companion note's. */
-export function pdfPathForCompanion(path: string): string | null {
-	return companionName.exec(path)?.[1] ?? null
-}
+/** The PDF a companion note (or a page-range part of one) belongs to, or null when the path isn't a companion note's. */
+export const pdfPathForCompanion = pdfOfNote
 
 /**
  * @description What the comments' build gate asks about for a PDF's companion note that doesn't exist yet: its
@@ -661,7 +611,7 @@ export function companionStandIn(exists: (path: string) => boolean): (path: stri
 }
 
 /** Whether a path is a companion note's. */
-export const isCompanionPath = (path: string) => companionName.test(path)
+export const isCompanionPath = (path: string) => pdfOfNote(path) !== null
 
 /**
  * @description The comment pins a save would ADD to a main note whose thread has no lines in that note's text: a

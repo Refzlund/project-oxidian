@@ -1798,3 +1798,85 @@ describe('the PDF’s own page labels, kept in its note for links', () => {
 		await store.close(from)
 	})
 })
+
+describe('how soon changes are saved', () => {
+	const notePath = 'Paper.pdf.annotations.md'
+	const ids = (text: string | null) => (text === null ? null : readCompanionNote(text).companion.annotations.map((a) => a.id))
+
+	/** A PDF without annotations, open, with others in it or not. */
+	async function opened(more: Partial<CompanionSource>, text?: string) {
+		const vault = fakeVault()
+		const pdf = vault.pdf('Paper.pdf')
+		if (text) vault.put(notePath, text)
+		const from = { ...source('abc'), ...more }
+		const store = CompanionStore.open(vault.app as never, pdf as never, from)
+		await store.ready
+		return { vault, store, from }
+	}
+
+	test('alone, once the person pauses', async () => {
+		const { vault, store, from } = await opened({ othersHere: () => false })
+		store.add(stroke('s1', 1))
+		await Bun.sleep(300)
+		expect(vault.writes).toEqual([])
+		await Bun.sleep(1400)
+		expect(ids(vault.text(notePath))).toEqual(['s1'])
+		await store.close(from)
+	})
+
+	test('with somebody else in the PDF, its first mark makes the note at once', async () => {
+		const { vault, store, from } = await opened({ othersHere: () => true })
+		store.add(stroke('s1', 1))
+		await Bun.sleep(100)
+		expect(ids(vault.text(notePath))).toEqual(['s1'])
+		expect(readCompanionNote(vault.text(notePath)!).companion.header).toMatchObject({ sha256: 'abc', pages: 2 })
+		await store.close(from)
+	})
+
+	test('after that at least every 1.5 s, though the person doesn’t pause', async () => {
+		const { vault, store, from } = await opened({ othersHere: () => true })
+		store.add(stroke('s0', 1))
+		await Bun.sleep(100)
+		const before = vault.writes.length
+		for (let n = 1; n <= 20; n++) {
+			store.add(stroke(`s${n}`, 1))
+			await Bun.sleep(100)
+		}
+		// (2 s of strokes: one save on the way, not one for each.)
+		const saves = vault.writes.length - before
+		expect(saves).toBeGreaterThanOrEqual(1)
+		expect(saves).toBeLessThanOrEqual(2)
+		expect(ids(vault.text(notePath))!.length).toBeGreaterThan(8)
+		await store.close(from)
+	})
+
+	test('a PDF that takes long to hash doesn’t keep the first mark: its version is recorded once known', async () => {
+		let hashed!: (value: { sha256: string; size: number }) => void
+		const hash = new Promise<{ sha256: string; size: number }>((resolve) => (hashed = resolve))
+		const { vault, store, from } = await opened({ othersHere: () => true, fingerprint: () => hash })
+		store.add(stroke('s1', 1))
+		await Bun.sleep(400)
+		expect(ids(vault.text(notePath))).toEqual(['s1'])
+		expect(store.companion.header.sha256).toBeUndefined()
+		hashed({ sha256: 'late', size: 7 })
+		await Bun.sleep(1700)
+		expect(readCompanionNote(vault.text(notePath)!).companion.header).toMatchObject({ sha256: 'late', size: 7, pages: 2 })
+		expect(ids(vault.text(notePath))).toEqual(['s1'])
+		await store.close(from)
+	})
+
+	test('a first save that fails isn’t tried with every stroke', async () => {
+		const { vault, store, from } = await opened({ othersHere: () => true })
+		vault.lock(1)
+		store.add(stroke('s1', 1))
+		await Bun.sleep(50)
+		for (let n = 2; n <= 5; n++) {
+			store.add(stroke(`s${n}`, 1))
+			await Bun.sleep(50)
+		}
+		expect(vault.attempts.count).toBe(1)
+		await store.flush()
+		expect(ids(vault.text(notePath))).toHaveLength(5)
+		await store.close(from)
+	})
+})
