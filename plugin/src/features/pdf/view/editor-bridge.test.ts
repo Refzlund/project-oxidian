@@ -38,6 +38,7 @@ function fakeEditor() {
 		// The editor's own relocation, on what it holds (no text being edited here).
 		relocate(move: (el: DrawingElement) => DrawingElement) {
 			editor.elements = relocateHeld({ elements: editor.elements, editBefore: null }, history, move).elements
+			return true
 		}
 	}
 	editor.session = session as unknown as DrawingSession
@@ -318,6 +319,31 @@ test('ink brought to the front elsewhere: the editor takes the new order, so its
 	editor.elements = [...editor.elements, bridge.created(opened, { id: 'n', type: 'stroke', x: 5, y: 5, w: 1, h: 1, points: [[0, 0, 0.5]] } as DrawingElement)]
 	bridge.changed(opened, { version: 1, elements: editor.elements })
 	expect(opened.store.companion.annotations.map((a) => a.id)).toEqual(['s2', 's1', 'n'])
+})
+
+test('ink changed elsewhere is shown as it is now; and what didn’t change goes with its page where the editor can’t move it', () => {
+	const editor = fakeEditor()
+	const bridge = bridgeFor(editor)
+	const opened = openedWith(2, [stroke('s1', 1, 100, 700), stroke('s2', 2, 100, 700)])
+	bridge.layout(opened)
+	const [s1, s2] = editor.elements
+	opened.store.change((c) => ({ ...c, annotations: c.annotations.map((a) => (a.id === 's1' ? ({ ...a, x: 130 } as InkAnnotation) : a)) }))
+	bridge.storeChanged(opened)
+	expect(editor.elements.map((el) => el.x)).toEqual([s1.x + 30, s2.x])
+	expect(editor.elements[1]).toBe(s2)
+
+	// Below page 1, with something in this person's hand (the editor moves nothing), and before what was given last reached the
+	// editor (it has nothing of it to move).
+	const top = opened.arrangement.slots[1].page.y
+	for (const [below, moves] of [[-70, false], [-140, true]] as const) {
+		editor.session.relocate = () => moves
+		const before = opened.arrangement.slots[1].page.y
+		opened.store.change((c) => ({ ...c, annotations: [...c.annotations, stroke(`below${below}`, 1, 200, below)] }))
+		bridge.storeChanged(opened)
+		const now = opened.arrangement.slots[1].page.y
+		expect(now).toBeGreaterThan(before)
+		expect(editor.elements[1]).toMatchObject({ id: 's2', y: s2.y + now - top })
+	}
 })
 
 test('undo takes back a stroke drawn here though ink of somebody else arrived since', () => {

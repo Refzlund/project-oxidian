@@ -626,9 +626,10 @@ export class DrawingSession {
 	 * made elsewhere, undo leaving it where it is (a PDF's pages made room for writing beside one, so the elements on the pages that moved move with
 	 * them). `move` is called with every element the editor holds, now and in its undo and redo history; it
 	 * returns the element moved, or the same object when it stays. Nothing is saved (`onChange` isn't called):
-	 * the drawing is where it was relative to what's under it. A gesture in progress is cancelled.
+	 * the drawing is where it was relative to what's under it. A gesture in progress is cancelled; with
+	 * `unlessInHand` it carries on and nothing is moved, which false says.
 	 */
-	relocate: ((move: (el: DrawingElement) => DrawingElement) => void) | null = null
+	relocate: ((move: (el: DrawingElement) => DrawingElement, unlessInHand?: boolean) => boolean) | null = null
 	/**
 	 * Set by the editor: adds elements as ONE undoable step, without giving it the drawing again (which it would
 	 * take as a change made elsewhere, not one to undo): a host placing things (a PDF's snippets, a signature). Each passes through

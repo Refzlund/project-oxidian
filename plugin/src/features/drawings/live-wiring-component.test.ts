@@ -2,10 +2,14 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { editorPage } from '../../testing/editor-page'
-import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
+import { browserPath, compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { useTestDom, window } from '../maths-editor/test-dom'
 import { packetMs } from '../../shared/live-presence'
 import { DRAFT_FIELD, PLACE_FIELD, type Draft } from '../../shared/live-view'
+import { emptyCompanion, parseCompanion, serializeCompanion } from '../pdf/core/companion'
+import type { Annotation, Companion } from '../pdf/core/types'
+import { EditorBridge } from '../pdf/view/editor-bridge'
+import type { OpenedPdf } from '../pdf/view/opened-pdf.svelte'
 import { parseDrawing, serializeDrawing, type ParsedDrawing } from './format'
 import { quantized } from './live-drafts'
 import { mapDefaults } from './mindmap'
@@ -27,7 +31,7 @@ import type { DrawingSession } from './session.svelte'
 	  (`drawn-hook.test.ts` and those citing it) predate this.
 
 	→ NOTE: the session is a plain stand-in for `DrawingSession` (its runes can't run uncompiled here), set up before
-	  the editor mounts and not changed after: nothing here needs the editor to follow it.
+	  the editor mounts (`prepare`) and not changed after, but for the drawing under a PDF's pages, which is made reactive.
 	→ GOTCHA: happy-dom lays nothing out: the canvas is at the page's origin and 0 × 0, which `toWorld` reads as
 	  client pixels = world units at zoom 1.
 */
@@ -42,7 +46,7 @@ beforeAll(async () => {
 afterAll(() => component?.remove())
 
 /** The editor mounted live in edit mode, every draft it sent (in order), what it saved, and its canvas. */
-function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> = {}) {
+function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> = {}, prepare: (session: DrawingSession) => void = () => {}) {
 	const doc = window.document as unknown as Document
 	const target = doc.createElement('div')
 	doc.body.appendChild(target)
@@ -74,6 +78,7 @@ function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> 
 		commentTarget: null,
 		hostSteps: 0
 	} as unknown as DrawingSession
+	prepare(session)
 	const unmount = component.mount(target, { session, mode: 'edit' })
 	const canvas = target.querySelector<SVGSVGElement>('svg.oxidian-drawing-canvas')!
 	canvas.setPointerCapture = () => {}
@@ -179,6 +184,107 @@ describe('what is drawn here and deleted', () => {
 	test('what wasn’t touched stays the very same object', async () => {
 		const { drawing, done } = await drawn()
 		expect(drawing.elements[0]).toBe(rect)
+		done()
+	})
+})
+
+describe('a PDF’s pages under the editor', () => {
+	// (Its height isn't a whole number of hundredths, as many a PDF's: nor is where page 2, and what is on it, is for the editor.)
+	const paper = { mediaBox: [0, 0, 612, 791.8912], cropBox: [0, 0, 612, 791.8912], rotate: 0 }
+	const ink = (id: string, page: number, y: number) => ({ id, type: 'stroke', page, map: 0, x: 200, y, w: 20, h: 10, points: [[0, 0, 0.5], [20, 10, 0.5]] }) as unknown as Annotation
+
+	/** The editor on a PDF of two pages with a stroke on the second, where a stroke is drawn. */
+	async function drawnOnPage2() {
+		const { createSubscriber } = await import(browserPath('svelte/reactivity', import.meta.dir))
+		let companion: Companion = { ...emptyCompanion(), annotations: [ink('there', 2, 700)] }
+		const opened = {
+			file: { path: 'Paper.pdf' },
+			geometries: [paper, paper],
+			arrangement: { slots: [], matrices: [] },
+			layer: { setLayout() {}, setAnnotations() {} },
+			store: {
+				get companion() {
+					return companion
+				},
+				change: (edit: (c: Companion) => Companion) => {
+					companion = edit(companion)
+					return true
+				}
+			}
+		} as unknown as OpenedPdf
+		const editor = mounted([], { ownCoordinates: true, created: (el: DrawingElement) => bridge.created(opened, el) }, (session) => {
+			// (The editor follows its drawing, as it does a real session's.)
+			let drawing = session.drawing
+			let changed = () => {}
+			const read = createSubscriber((update: () => void) => void (changed = update)) as () => void
+			Object.defineProperty(session, 'drawing', { get: () => (read(), drawing), set: (next: ParsedDrawing) => ((drawing = next), changed()) })
+			session.onChange = (next) => bridge.changed(opened, next)
+		})
+		const bridge: EditorBridge = new EditorBridge({ session: editor.session, pagesChanged() {}, coversChanged() {}, layoutOptions: () => ({ rotation: 0, mode: 'column', roomToWrite: 0 }), refused() {} })
+		editor.session.file = 'Paper.pdf'
+		bridge.layout(opened)
+		await settle()
+		const page = () => opened.arrangement.slots[1].page
+		const at = { x: page().x + 50.1234, y: page().y + 60.4567 }
+		/** Draws with the pen; `meanwhile` happens with the stroke in hand. */
+		const draw = async (meanwhile = async () => {}) => {
+			editor.canvas.dispatchEvent(pointer('pointerdown', at.x, at.y))
+			editor.canvas.dispatchEvent(pointer('pointermove', at.x + 40, at.y + 10))
+			await meanwhile()
+			editor.canvas.dispatchEvent(pointer('pointermove', at.x + 90, at.y + 60))
+			editor.canvas.dispatchEvent(pointer('pointerup', at.x + 90, at.y + 60))
+			await settle()
+		}
+		editor.session.setTool!('pen')
+		await draw()
+		return {
+			...editor,
+			page,
+			draw,
+			ids: () => companion.annotations.map((a) => a.id),
+			/** The note read again, as somebody else changed it. */
+			arrives: async (change: (annotations: Annotation[]) => Annotation[]) => {
+				companion = { ...companion, annotations: change(parseCompanion(serializeCompanion(companion)).annotations) }
+				bridge.storeChanged(opened)
+				await settle()
+			},
+			undo: async () => {
+				editor.session.handleShortcut!('z', false)
+				await settle()
+			}
+		}
+	}
+
+	test('undo takes back a stroke drawn here though somebody else wrote below the page before, which moved this one', async () => {
+		const { page, ids, arrives, undo, done } = await drawnOnPage2()
+		const top = page().y
+		expect(ids()).toHaveLength(2)
+		const mine = ids()[1]
+		await arrives((there) => [...there, ink('theirs', 1, -70)])
+		expect(page().y).toBeGreaterThan(top)
+		expect(ids()).toEqual(['there', mine, 'theirs'])
+		// (And once more, now that the pages moved: it is told from what the editor saved last.)
+		await arrives((there) => [...there, ink('later', 1, 300)])
+		await undo()
+		expect(ids()).toEqual(['there', 'theirs', 'later'])
+		done()
+	})
+
+	test('a stroke in hand carries on as somebody else’s ink moves the page', async () => {
+		const { page, ids, arrives, draw, done } = await drawnOnPage2()
+		const top = page().y
+		await draw(() => arrives((there) => [...there, ink('theirs', 1, -70)]))
+		expect(page().y).toBeGreaterThan(top)
+		expect(ids()).toHaveLength(4)
+		done()
+	})
+
+	test('undo doesn’t bring back what somebody else deleted: what was there stays as it was given (`ownCoordinates`)', async () => {
+		const { ids, arrives, undo, done } = await drawnOnPage2()
+		await arrives((there) => there.filter((a) => a.id !== 'there'))
+		expect(ids()).toHaveLength(1)
+		await undo()
+		expect(ids()).toEqual([])
 		done()
 	})
 })

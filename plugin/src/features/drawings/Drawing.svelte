@@ -1285,10 +1285,15 @@
 	 * `DrawingSession.relocate`: the host moved what's under the elements; they move with it, in the history too,
 	 * which is kept. Not a change of the drawing, so nothing is saved.
 	 */
-	function hostRelocate(move: (el: DrawingElement) => DrawingElement) {
+	function hostRelocate(move: (el: DrawingElement) => DrawingElement, unlessInHand = false): boolean {
+		if (gesture && unlessInHand) return false
 		if (gesture) cancelGesture()
+		const asSavedLast = elements === lastSaved.elements
 		// (The undo step of a text being edited moves too, or undoing the edit would put things back where they were.)
 		;({ elements, editBefore: textStep.before } = relocateHeld({ elements, editBefore: textStep.before }, history, move))
+		// (What was saved last too: a change from elsewhere is told by it, and one that only the host moved isn't one.)
+		lastSaved = { ...lastSaved, elements: asSavedLast ? elements : lastSaved.elements.map(move) }
+		return true
 	}
 	// The camera and the tool, for the host to follow (a plain copy: the host can't move the camera by it).
 	$effect(() => {

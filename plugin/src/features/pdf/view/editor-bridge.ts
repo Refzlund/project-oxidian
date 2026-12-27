@@ -2,7 +2,7 @@ import type { PdfLayout } from '../../../settings/settings'
 import type { ParsedDrawing } from '../../drawings/format'
 import { isPiece, type DrawingElement } from '../../drawings/model'
 import type { DrawingSession } from '../../drawings/session.svelte'
-import { annotationLine, asWritten } from '../core/companion'
+import { annotationLine } from '../core/companion'
 import { rectToDisplay } from '../core/coords'
 import { placedPieces } from '../core/pieces'
 import { withCurrentSource } from '../core/remap'
@@ -70,8 +70,8 @@ export class EditorBridge {
 	 * Gives the editor the companion's ink, and the page layer its own kinds. The editor takes it as a change made
 	 * elsewhere: for the same PDF (a reload in this pane included) its undo history is KEPT, its steps rebased onto
 	 * it; only another PDF's starts it afresh (`Drawing.svelte` `takeElsewhere` / `showOtherNote`).
-	 * @param inPlace - no page moved since the editor was last given its elements: it keeps those of unchanged ink. (Worked out
-	 *   again from the rounded note, a stroke of this person's would be a hair off, so changed elsewhere: undo no longer took it back.)
+	 * @param inPlace - the editor's elements are where their pages are: it keeps those of unchanged ink. (Worked out again from
+	 *   the rounded note, a stroke of this person's would be a hair off, so changed elsewhere: undo no longer took it back.)
 	 */
 	show(opened: OpenedPdf, inPlace = false): void {
 		const { companion } = opened.store
@@ -107,12 +107,14 @@ export class EditorBridge {
 		const order = [...this.#shown.keys()]
 		const sameInk = ink.length === order.length && ink.every((a, i) => a.id === order[i] && sameStored(this.#shown.get(a.id)?.stored, a))
 		if (!sameInk) {
-			this.show(opened, !placed)
+			// (Pages moved by what arrived: what the editor holds goes with them first. Not with a stroke or a drag in hand, which that
+			// would end: the editor is then given every element afresh.)
+			this.show(opened, !placed || this.#relocate(opened, placed, true))
 			return
 		}
 		// (The note read again from disk has new objects for the same ink: they stand for it from now on.)
 		for (const a of ink) this.#shown.get(a.id)!.stored = a as Shown['stored']
-		if (placed) this.#relocate(opened, placed)
+		if (placed && !this.#relocate(opened, placed)) this.show(opened)
 		this.#showPageMarks(opened, companion)
 	}
 
@@ -129,10 +131,7 @@ export class EditorBridge {
 		// (What this device kept while the PDF had no note goes into the first one the store makes: `deviceChoices`.)
 		const accepted = store.change((companion) => {
 			const { pageMap, remaps } = companion.header
-			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, pageMap, this.#gone, (made) => {
-				const stored = withCurrentSource(made, remaps, pageMap)
-				return stored && (asWritten(stored) as typeof stored)
-			})
+			const annotations = storedFrom(drawing.elements, companion.annotations, this.#shown, opened.arrangement, pageMap, this.#gone, (made) => withCurrentSource(made, remaps, pageMap))
 			return { ...companion, annotations }
 		}, opened)
 		if (!accepted) {
@@ -148,7 +147,7 @@ export class EditorBridge {
 		if (now.length !== pieces.length || now.some((piece, i) => piece !== pieces[i])) this.#showPageMarks(opened, store.companion)
 		// Writing beside a page may have grown its slot: neighbours make room, and the editor's elements move with them.
 		const placed = this.arrange(opened)
-		if (placed) this.#relocate(opened, placed)
+		if (placed && !this.#relocate(opened, placed)) this.show(opened)
 	}
 
 	/** A new element belongs to the page nearest where it started, in the note's current numbering. */
@@ -210,8 +209,7 @@ export class EditorBridge {
 		if (measured) opened.arrangement = { slots: [], matrices: [] }
 		const placed = this.arrange(opened)
 		if (!placed || this.host.session.file !== opened.file.path) return
-		if (measured) this.show(opened)
-		else this.#relocate(opened, placed)
+		if (measured || !this.#relocate(opened, placed)) this.show(opened)
 	}
 
 	#showPageMarks(opened: OpenedPdf, companion: Companion): void {
@@ -223,22 +221,19 @@ export class EditorBridge {
 
 	/**
 	 * The pages moved: the editor's elements move with their pages, and its undo history is kept
-	 * (`DrawingSession.relocate`). Where the pages also turned, or the editor can't move them, it's given the
-	 * drawing again.
+	 * (`DrawingSession.relocate`, whose `unlessInHand` this is too).
+	 * @returns false where the pages also turned, or the editor didn't move them: it's to be given the drawing again
 	 */
-	#relocate(opened: OpenedPdf, placed: Placed): void {
+	#relocate(opened: OpenedPdf, placed: Placed, unlessInHand = false): boolean {
 		const relocate = this.host.session.relocate
-		if (!relocate || !placed.kept) {
-			this.show(opened)
-			return
-		}
+		if (!relocate || !placed.kept) return false
 		const moves = pageMoves(placed.before, opened.arrangement.slots)
-		if (!moves.size) return
+		if (!moves.size) return true
 		const byCanvas = new Map<DrawingElement, Shown>()
 		for (const entry of this.#shown.values()) byCanvas.set(entry.canvas, entry)
 		// (One element is often held by several of the history's states: it's moved once, and stays one object.)
 		const done = new Map<DrawingElement, DrawingElement>()
-		relocate((el) => {
+		const move = (el: DrawingElement) => {
 			const known = done.get(el)
 			if (known) return known
 			const entry = byCanvas.get(el)
@@ -251,7 +246,11 @@ export class EditorBridge {
 			// unchanged element is still saved exactly as it was read.
 			if (entry && moved !== el) entry.canvas = moved
 			return moved
-		})
+		}
+		if (!relocate(move, unlessInHand)) return false
+		// (One given a moment ago may not have reached the editor yet.)
+		for (const el of byCanvas.keys()) move(el)
+		return true
 	}
 }
 
