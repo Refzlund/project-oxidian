@@ -52,6 +52,36 @@ describe('lines and faded texts in an embed', () => {
 	})
 })
 
+describe('a picture in an embed', () => {
+	/** The picture drawn, and what clips it. */
+	function picture(more: object) {
+		const doc = new Window().document as unknown as Document
+		const el = { id: 'p', type: 'image', src: 'Cat.png', x: 100, y: 200, w: 60, h: 40, ...more } as unknown as DrawingElement
+		const image = drawMarks(doc, { highlights: [], covers: [], elements: [el], bookmarks: [] }, { ...options, imageUrl: (src) => `url:${src}` })!.querySelector('image')!
+		const place = (of: Element) => ['x', 'y', 'width', 'height'].map((name) => Number(of.getAttribute(name)))
+		const group = image.closest('g')!
+		return { image, place: place(image), box: image.parentElement!.tagName === group.tagName ? null : place(image.parentElement!), clips: image.parentElement!.tagName, turned: group.getAttribute('transform'), opacity: group.getAttribute('opacity') }
+	}
+
+	test('a cropped one shows its part alone, unstretched: the whole picture where it lies, seen through its box', () => {
+		const shown = picture({ crop: [0.5, 0.25, 0.25, 0.5] })
+		expect([shown.clips.toLowerCase(), shown.box, shown.place]).toEqual(['svg', [100, 200, 60, 40], [-120, -20, 240, 80]])
+		expect(shown.image.getAttribute('href')).toBe('url:Cat.png')
+	})
+
+	test('turned and see-through, box and picture are so together, and one that is ink stays ink', () => {
+		const { box, turned, opacity, image } = picture({ crop: [0, 0, 0.5, 1], angle: 30, opacity: 0.4, ink: true })
+		expect([box, turned, opacity, image.getAttribute('class')]).toEqual([[100, 200, 60, 40], 'rotate(30 130 220)', '0.4', 'oxidian-ink-picture'])
+	})
+
+	test('one that isn’t cropped, or whose crop makes no sense, fills its box', () => {
+		for (const crop of [undefined, [0, 0, 1, 1], [0, 0, 0, 1]]) {
+			const { box, place } = picture({ crop })
+			expect([box, place]).toEqual([null, [100, 200, 60, 40]])
+		}
+	})
+})
+
 describe('a text box in an embed', () => {
 	const box = { id: 't', type: 'text', x: 10, y: 20, w: 60, h: 28, text: '$\\frac{a}{b} + c =$', fontSize: 20 } as DrawingElement
 

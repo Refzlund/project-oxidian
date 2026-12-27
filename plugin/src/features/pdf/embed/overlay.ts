@@ -3,6 +3,7 @@ import type { PieceHolders } from '../../drawings/piece-element'
 import { isPath, isPiece, isStroke, type PieceElement } from '@oxidian/drawing/model'
 import { fillCss, strokeCss } from '../../../shared/colors'
 import { highlightCss, type HighlightPaper } from '../../../shared/highlight-colors'
+import { isCropped, wholePictureRect } from '../../drawings/crop'
 import { arcPathD, isArc } from '../../drawings/ellipse-arc'
 import { dashArray, edgeLook } from '../../drawings/line-style'
 import { highlighterPaint } from '../../drawings/paper'
@@ -166,7 +167,16 @@ function drawElement(doc: Document, el: DrawingElement, parent: SVGGElement, opt
 			break
 		case 'image': {
 			const url = typeof el.src === 'string' ? options.imageUrl(el.src) : null
-			if (url) make(doc, 'image', { href: url, ...box, preserveAspectRatio: 'none', ...(isInkPicture(el) && { class: 'oxidian-ink-picture' }) }, g)
+			if (!url) break
+			const look = { href: url, preserveAspectRatio: 'none', ...(isInkPicture(el) && { class: 'oxidian-ink-picture' }) }
+			if (!isCropped(el)) {
+				make(doc, 'image', { ...look, ...box }, g)
+				break
+			}
+			// Cropped: the whole picture where it lies, seen through the box, as in the editor (a nested svg clips to itself).
+			const whole = wholePictureRect(el)
+			const part = make(doc, 'svg', box, g)
+			make(doc, 'image', { ...look, x: whole.x - el.x, y: whole.y - el.y, width: whole.w, height: whole.h }, part)
 			break
 		}
 		default:
