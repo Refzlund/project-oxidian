@@ -210,8 +210,7 @@ test("an old build that couldn't be put in place changes nothing: a copy put bac
 	const phone = await closedPhone();
 	const first = startFrom(stateOf(phone), pairingOf(phone), phoneOnly);
 	await first.done();
-	install(owner, old('0.3.1'));
-	await owner.engine.syncNow();
+	// (Before the older build is in the vault: the push may bring it here at once.)
 	const write = first.fs.write.bind(first.fs);
 	let failed = 0;
 	first.fs.write = async (path, pieces, where) => {
@@ -219,6 +218,8 @@ test("an old build that couldn't be put in place changes nothing: a copy put bac
 		failed++;
 		throw new Error('EPERM');
 	};
+	install(owner, old('0.3.1'));
+	await owner.engine.syncNow();
 	await until(async () => {
 		await first.engine.syncNow();
 		return failed > 0;
