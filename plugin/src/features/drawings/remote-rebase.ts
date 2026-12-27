@@ -309,38 +309,67 @@ export function takeRemote(
 	// → GOTCHA: a gesture that hasn't changed anything yet (a handle pressed, not dragged) shows its start
 	//   itself, and must still: it ends with a save only when what's shown is no longer its start.
 	const unchanged = held.elements === held.gestureBefore && !kept.size
+	// (What the gesture only takes along, a line on the shape being dragged, isn't changed here: deleted there, it goes.)
+	const start = new Set(gestureBefore?.map((el) => el.id))
+	const gone = new Set(held.gestureBefore?.flatMap((el) => (start.has(el.id) || kept.has(el.id) ? [] : [el.id])))
+	const shown = gone.size ? held.elements.filter((el) => !gone.has(el.id)) : held.elements
 	return {
-		elements: unchanged ? gestureBefore! : rebased(held.elements, change, { order: 'incoming', pinned: holding.pinned, kept }),
+		elements: unchanged ? gestureBefore! : rebased(shown, change, { order: 'incoming', pinned: holding.pinned, kept }),
 		gestureBefore,
 		editBefore: held.editBefore && rebased(held.editBefore, change, { order: 'list' }),
 		passed: [...holding.pinned].filter((id) => change.touched.has(id))
 	}
 }
 
+/** The fields that say where an element is and its shape, a line's ends with them: one thing, so never taken half from each side. */
+const placeFields = ['x', 'y', 'w', 'h', 'points', 'angle', 'crop', 'start', 'end']
+
 /**
  * @description What a gesture held while it changed elsewhere, as the gesture ends: one it left as it was is as the others have it by now,
- *   gone if they deleted it. One it changed stays as it is here, and so does its undo step.
+ *   gone if they deleted it. One it changed has its change on top of theirs, field by field (`mergeDrawings`), but for where it is and its
+ *   shape: those are this side's as soon as it changed any of them. In the undo step each is as the others have it, so undo takes back only the gesture.
  * @param held - the elements shown, and as the gesture began
  * @param passed - the ids that changed elsewhere meanwhile (`takeRemote`)
  * @param saved - the elements as last saved or taken in
- * @returns both, the very same list still where they were one (a gesture that changed nothing is told by that)
+ * @returns both, one list still where they were one (a gesture that changed nothing is told by that)
  */
 export function letGo(held: { elements: DrawingElement[]; before: DrawingElement[] }, passed: ReadonlySet<string>, saved: readonly DrawingElement[]): { elements: DrawingElement[]; before: DrawingElement[] } {
 	const began = new Map(held.before.filter((el) => passed.has(el.id)).map((el) => [el.id, el]))
-	const left = new Set(held.elements.filter((el) => began.has(el.id) && leftAsWas(began.get(el.id)!, el)).map((el) => el.id))
-	if (!left.size) return held
-	const now = new Map(saved.filter((el) => left.has(el.id)).map((el) => [el.id, el]))
-	const taken = (list: DrawingElement[]) =>
-		list.flatMap((el) => {
-			const theirs = now.get(el.id)
-			return left.has(el.id) ? (theirs ? [measuredAs(theirs, el)] : []) : [el]
-		})
-	const elements = taken(held.elements)
-	return { elements, before: held.elements === held.before ? elements : taken(held.before) }
+	const now = new Map(saved.filter((el) => passed.has(el.id)).map((el) => [el.id, el]))
+	const changed = new Set<string>()
+	const elements = held.elements.flatMap((el) => {
+		const was = began.get(el.id)
+		if (!was) return [el]
+		const theirs = now.get(el.id)
+		if (leftAsWas(was, el)) return theirs ? [measuredAs(theirs, el)] : []
+		changed.add(el.id)
+		return [theirs ? onTopOf(theirs, was, el) : el]
+	})
+	if (held.elements === held.before) return { elements, before: elements }
+	// (Deleted by them and changed here: it is there again, and undo puts it back as it was.)
+	const before = held.before.flatMap((el) => (began.has(el.id) ? (now.get(el.id) ?? (changed.has(el.id) ? el : [])) : [el]))
+	return { elements, before }
+}
+
+/** What this side made of `was` (`mine`), on top of what the others made of it meanwhile (`letGo`). */
+function onTopOf(theirs: DrawingElement, was: DrawingElement, mine: DrawingElement): DrawingElement {
+	const placed = placeFields.some((key) => !sameJson(was[key], mine[key]))
+	const there = placed ? { ...theirs, ...Object.fromEntries(placeFields.map((key) => [key, mine[key]])) } : theirs
+	const one = (el: DrawingElement) => ({ version: 1, elements: [el] })
+	return mergeDrawings(one(was), one(mine), one(there)).drawing.elements[0]
 }
 
 /** Whether an element is what it was, as it's saved (dragged there and back, it's a hair off), whatever its text was measured at meanwhile. */
 function leftAsWas(was: DrawingElement, el: DrawingElement): boolean {
-	const [a, b] = asSaved([was, measuredAs(el, was)])
-	return same(a, b)
+	return sameSaved(was, measuredAs(el, was))
+}
+
+/** Whether two elements are written to the note alike. */
+function sameSaved(a: DrawingElement, b: DrawingElement): boolean {
+	return a === b || same(...(asSaved([a, b]) as [DrawingElement, DrawingElement]))
+}
+
+/** Whether two lists hold the same elements in the same order, as they're saved: a drag there and back, a hair off, changed nothing. */
+export function sameOnceSaved(a: readonly DrawingElement[], b: readonly DrawingElement[]): boolean {
+	return a === b || (a.length === b.length && a.every((el, i) => sameSaved(el, b[i])))
 }

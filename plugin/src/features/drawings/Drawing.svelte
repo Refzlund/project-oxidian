@@ -645,8 +645,10 @@
 		const before = gesture && 'before' in gesture ? gesture.before : null
 		const pinned = heldByGesture()
 		const held = takeRemote({ elements, gestureBefore: before, editBefore: textStep.before }, history, lastSaved.elements, next.elements, { pinned, editing })
-		for (const id of held.passed ?? []) passed.add(id)
-		if (gesture && 'before' in gesture && held.gestureBefore) gesture.before = held.gestureBefore
+		if (gesture && 'before' in gesture && held.gestureBefore) {
+			gesture.before = held.gestureBefore
+			if (held.passed?.length) gesture.passed = new Set([...(gesture.passed ?? []), ...held.passed])
+		}
 		textStep.before = held.editBefore
 		elements = idle ? next.elements : held.elements
 		owedSizes.arrived(lastSaved.elements, next.elements)
@@ -659,19 +661,15 @@
 		if (editing && !ids.has(editing)) editing = null
 	}
 
-	/** What changed elsewhere of the elements in hand, since they were taken in hand: not shown while they are (`heldByGesture`). */
-	const passed = new Set<string>()
-
-	/** The gesture in progress ends: what it leaves as it was is as the others have it by now, gone if they deleted it. */
+	/** The gesture in progress ends: what it leaves as it was is as the others have it by now, gone if they deleted it; what it changed has theirs under it. */
 	function endHold() {
-		if (passed.size && gesture && 'before' in gesture) {
-			const now = letGo({ elements, before: gesture.before }, passed, lastSaved.elements)
+		if (gesture && 'before' in gesture && gesture.passed) {
+			const now = letGo({ elements, before: gesture.before }, gesture.passed, lastSaved.elements)
 			gesture.before = now.before
 			elements = now.elements
 			const ids = new Set(elements.map((el) => el.id))
 			if ([...selected].some((id) => !ids.has(id))) selected = new Set([...selected].filter((id) => ids.has(id)))
 		}
-		passed.clear()
 		// (Once what the gesture changed is saved, and the others were told how it ended.)
 		if (afterHold) queueMicrotask(afterHold)
 		afterHold = null
@@ -1644,7 +1642,8 @@
 		| { kind: 'host'; tool: HostTool }
 		| { kind: 'crop'; before: DrawingElement[]; base: BoxElement; handle: CropHandle; from: Point; start: Rect; whole: Rect }
 
-	let gesture: Gesture | null = null
+	/** The gesture in progress. `passed`: what changed elsewhere of the elements it holds, since it began: not shown until it ends (`heldByGesture`, `endHold`). */
+	let gesture: (Gesture & { passed?: Set<string> }) | null = null
 	/** The line Shift keeps the drag in hand to (`shared/axis-lock.ts`), and a point on it (world), for the dashed guide; null while it's free. */
 	let axis: { ray: Ray; through: Point } | null = $state.raw(null)
 	/** The last move of the pointer pressing now, for Shift pressed or let go with the pointer still (`shiftChanged`). */

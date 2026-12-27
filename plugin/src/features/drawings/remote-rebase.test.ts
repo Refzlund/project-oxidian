@@ -105,6 +105,20 @@ describe('other gestures and texts in hand', () => {
 	})
 })
 
+describe('a line taken along by the shape in hand', () => {
+	const line = (x: number) => ({ id: 'l', type: 'line', x, y: 25, w: 200, h: 0, points: [[0, 0], [200, 0]], start: { id: 'a' } }) as unknown as DrawingElement
+
+	test('goes as they delete it, before the next move; one they add stays, and one only they changed is theirs', () => {
+		const saved = [rect('a'), line(100)]
+		const held = { elements: [rect('a', 50), line(150)], gestureBefore: saved, editBefore: null }
+		const taken = (incoming: DrawingElement[]) => takeRemote(held, new History(), saved, incoming, { pinned: new Set(['a']), editing: null })
+		expect(ids(taken([rect('a'), rect('n')]).elements)).toEqual(['a', 'n'])
+		expect(taken([rect('a'), { ...line(100), stroke: 'red' }]).elements).toEqual([rect('a', 50), { ...line(150), stroke: 'red' }])
+		// (Deleted along with the shape in hand, which stays.)
+		expect(ids(taken([]).elements)).toEqual(['a'])
+	})
+})
+
 describe('a text only measured here, in other fonts, that they delete', () => {
 	const text = (over: Partial<BoxElement> = {}): BoxElement => ({ id: 't', type: 'text', x: 0, y: 0, w: 100, h: 30, text: 'Words', fontSize: 20, autoSize: true, ...over })
 	const deleted = (saved: BoxElement, held: BoxElement) => ids(rebased([held], remoteChange([saved], [])!, { order: 'incoming' }))
@@ -137,10 +151,21 @@ describe('letGo', () => {
 		expect(end.before).toBe(end.elements)
 	})
 
-	test('what was changed stays, and so does its undo step', () => {
+	test('what was changed stays where they deleted it, and so does its undo step', () => {
 		const before = [a, b]
 		const elements = [a, { ...b, y: 77 }] as DrawingElement[]
 		expect(letGo({ elements, before }, new Set([a.id, b.id]), now)).toEqual({ elements: [now[0], elements[1]], before: [now[0], b] } as never)
+		// (Gone from here too, as erased: undo has nothing to put back.)
+		expect(letGo({ elements: [a], before }, new Set([a.id, b.id]), now)).toEqual({ elements: now, before: now })
+	})
+
+	test('what both changed has both, and undo takes back only what was done here', () => {
+		const theirs = { ...a, x: 300, y: 40, w: 20, stroke: 'red' }
+		const end = (mine: Partial<BoxElement>) => letGo({ elements: [{ ...a, ...mine }], before: [a] }, new Set([a.id]), [theirs])
+		// (Where it is and how large it is, whoever has it in hand says as a whole.)
+		expect(end({ x: 50 })).toEqual({ elements: [{ ...a, x: 50, stroke: 'red' }], before: [theirs] })
+		expect(end({ w: 150 })).toEqual({ elements: [{ ...a, w: 150, stroke: 'red' }], before: [theirs] })
+		expect(end({ arcSweep: 90 })).toEqual({ elements: [{ ...theirs, arcSweep: 90 }], before: [theirs] })
 	})
 
 	test('a text left as it was keeps the size it was measured at here, unless they changed its words', () => {
@@ -156,9 +181,11 @@ describe('letGo', () => {
 		expect(letGo({ elements: [{ ...a, x: a.x + 1e-9 }], before: [a] }, new Set([a.id]), now).elements).toEqual(now)
 	})
 
-	test('nothing of it left as it was: the very same lists', () => {
-		const held = { elements: [{ ...a, x: 5 }, b] as DrawingElement[], before: [a, b] }
-		expect(letGo(held, new Set([a.id]), now)).toBe(held)
+	test('what they didn’t change meanwhile is the very same', () => {
+		const held = { elements: [a, { ...b, x: 5 }] as DrawingElement[], before: [a, b] }
+		const end = letGo(held, new Set([a.id]), now)
+		expect(end.elements[1]).toBe(held.elements[1])
+		expect(end.before[1]).toBe(b)
 	})
 })
 

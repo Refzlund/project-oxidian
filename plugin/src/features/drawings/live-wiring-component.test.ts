@@ -702,6 +702,51 @@ describe('what somebody else changes while it is in hand here', () => {
 		done()
 	})
 
+	/** Drags with Select from one place to another; `meanwhile` happens before it is let go. */
+	const drag = async ({ session, press }: Pick<Awaited<ReturnType<typeof shared>>, 'session' | 'press'>, from: [number, number], to: [number, number], meanwhile = async () => {}) => {
+		session.setTool!('select')
+		await settle()
+		press('pointerdown', ...from)
+		press('pointermove', ...to)
+		await meanwhile()
+		press('pointerup', ...to)
+		await settle()
+	}
+
+	test('a shape dragged here as they colour and move it is where it was dropped, in their colour; undo takes back the drag alone', async () => {
+		const editor = await shared([box('a', 100, { fill: 'blue' })])
+		const { changes, get, undo, done } = editor
+		await drag(editor, [120, 120], [160, 150], () => changes('a', { fill: 'red', x: 500 }))
+		expect(get('a')).toMatchObject({ x: 140, y: 130, fill: 'red' })
+		await undo()
+		expect(get('a')).toEqual(box('a', 500, { fill: 'red' }))
+		done()
+	})
+
+	test('a line on the shape dragged here stays deleted, let go without another move', async () => {
+		const editor = await shared([box('a', 100), { ...line('l', 130), x: 200, start: { id: 'a' } } as DrawingElement])
+		const { deletes, ids, get, undo, done } = editor
+		await drag(editor, [120, 120], [160, 150], () => deletes('l'))
+		expect(get('a')).toMatchObject({ x: 140, y: 130 })
+		expect(ids()).toEqual(['a'])
+		await undo()
+		expect(ids()).toEqual(['a'])
+		done()
+	})
+
+	test('a shape pressed as they delete it is selected no more, the one selected with it still is', async () => {
+		const { session, press, deletes, done } = await shared([box('a', 100), box('b', 300)])
+		session.setTool!('select')
+		session.select!(['a', 'b'])
+		await settle()
+		press('pointerdown', 120, 120)
+		await deletes('a')
+		press('pointerup', 120, 120)
+		await settle()
+		expect([...session.selectedIds]).toEqual(['b'])
+		done()
+	})
+
 	/** Runs `test` on a page that lays every text out as 140 × 40; `laidOut` has the editor measure them. */
 	async function inOtherFonts(test: (laidOut: () => Promise<void>) => Promise<void>) {
 		const seen = new Map<() => void, number>()
