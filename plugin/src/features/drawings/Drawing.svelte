@@ -1455,13 +1455,24 @@
 
 	/**
 	 * The pointer left the canvas, or the host's layer: gone for the others, unless it went from one to the other. Over a
-	 * PDF's words the canvas lets it through to them, and it's on the page still.
+	 * PDF's words the canvas lets it through to them, and it's on the page still. So it is on the editor itself, which
+	 * is what lies beside a page's words until the canvas takes the pointer again (`bareMoved`).
 	 */
 	function pointerLeft(e: PointerEvent) {
 		const to = e.relatedTarget as Node | null
-		if (svg?.contains(to) || backgroundEl?.contains(to)) return
+		if (svg?.contains(to) || backgroundEl?.contains(to) || (backgroundEl && to === root)) return
 		pointerClient = null
 		presence?.point(null)
+	}
+
+	/** The pointer moving over the editor itself, where the canvas lets it through and a host's layer has nothing to take it. */
+	function bareMoved(e: PointerEvent) {
+		if (backgroundEl && e.target === root) sharePointer(e)
+	}
+
+	/** The pointer going from the editor itself: to its tools or out of it, it's gone for the others. */
+	function bareLeft(e: PointerEvent) {
+		if (backgroundEl && e.target === root) pointerLeft(e)
 	}
 
 	/**
@@ -7359,6 +7370,8 @@
 		ondrop={onDrop}
 		oncut={onCut}
 		onpaste={onPaste}
+		onpointermove={bareMoved}
+		onpointerout={bareLeft}
 	>
 		{#if background}
 			<!-- The host's layer (a PDF's pages), under the canvas in its stacking context, so the elements' blends

@@ -74,6 +74,7 @@ function mounted(elements: DrawingElement[] = [], host: Record<string, unknown> 
 	return {
 		target,
 		session,
+		awareness,
 		sent,
 		saved,
 		canvas,
@@ -137,6 +138,12 @@ describe('a press with the Line tool, live', () => {
 	})
 })
 
+/** The event of the mouse leaving an element for another. */
+function leaving(type: 'pointerleave' | 'pointerout', to: Element | null) {
+	const PointerEvent = (window as unknown as { PointerEvent: typeof globalThis.PointerEvent }).PointerEvent
+	return new PointerEvent(type, { relatedTarget: to, bubbles: type === 'pointerout' })
+}
+
 describe('the pointer over a host’s layer under the canvas (a PDF’s words), live', () => {
 	const layered = () => {
 		let words!: HTMLElement
@@ -152,9 +159,8 @@ describe('the pointer over a host’s layer under the canvas (a PDF’s words), 
 		})
 		/** The mouse goes from one element to another, as the browser says it. */
 		const moves = async (from: Element, to: Element | null, x: number, y: number) => {
-			const PointerEvent = (window as unknown as { PointerEvent: typeof globalThis.PointerEvent }).PointerEvent
 			const layer = from === editor.canvas ? from : from.parentElement!
-			layer.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: to, clientX: x, clientY: y }))
+			layer.dispatchEvent(leaving('pointerleave', to))
 			if (to) await over(to, x, y)
 			else await Bun.sleep(packetMs + 20)
 		}
@@ -175,6 +181,40 @@ describe('the pointer over a host’s layer under the canvas (a PDF’s words), 
 		expect(shownAt()).toEqual([140, 105])
 		await moves(words, canvas, 150, 110)
 		expect(shownAt()).toEqual([150, 110])
+		done()
+	})
+
+	test('goes from the words to beside the page, and on to the canvas, without ever being gone for them', async () => {
+		const { target, awareness, canvas, words, moves, over, shownAt, done } = layered()
+		const editorItself = target.querySelector('.oxidian-drawing-editor')!
+		await over(words, 100, 100)
+		const seen: unknown[] = []
+		awareness.on('update', () => seen.push(shownAt()))
+		await moves(words, editorItself, 100, 140)
+		expect(shownAt()).toEqual([100, 140])
+		await over(editorItself, 100, 160)
+		expect(shownAt()).toEqual([100, 160])
+		editorItself.dispatchEvent(leaving('pointerout', canvas))
+		await over(canvas, 100, 180)
+		await moves(canvas, words, 100, 100)
+		await moves(words, canvas, 100, 190)
+		expect(shownAt()).toEqual([100, 190])
+		expect(seen).not.toContain(null)
+		done()
+	})
+
+	test('is gone for them once it goes from beside the page to the tools', async () => {
+		const { target, words, moves, shownAt, done } = layered()
+		const editorItself = target.querySelector('.oxidian-drawing-editor')!
+		const tool = editorItself.querySelector('button')!
+		await moves(words, editorItself, 100, 140)
+		expect(shownAt()).toEqual([100, 140])
+		editorItself.dispatchEvent(leaving('pointerout', tool))
+		await Bun.sleep(packetMs + 20)
+		expect(shownAt()).toBeNull()
+		tool.dispatchEvent(pointer('pointermove', 100, 10))
+		await Bun.sleep(packetMs + 20)
+		expect(shownAt()).toBeNull()
 		done()
 	})
 
