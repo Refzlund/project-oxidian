@@ -68,7 +68,11 @@ function publishing({ others = true } = {}) {
 	own.setLocalStateField('user', { name: 'Arthur', color: '#3949ab' })
 	const theirs = awareness()
 	theirs.setLocalStateField('user', { name: 'Basia', color: '#00897b' })
-	const comes = () => applyAwarenessUpdate(own, encodeAwarenessUpdate(theirs, [theirs.clientID]), 'remote')
+	/** Somebody else is heard from: there for the first time, still there, or there again (one more on their clock, as each time a device says it's there). */
+	const comes = (who = theirs) => {
+		who.setLocalState(who.getLocalState())
+		applyAwarenessUpdate(own, encodeAwarenessUpdate(who, [who.clientID]), 'remote')
+	}
 	const goes = () => removeAwarenessStates(own, [theirs.clientID], 'remote')
 	if (others) comes()
 	const sent: Record<string, unknown>[] = []
@@ -217,6 +221,40 @@ describe('sending: nobody else there', () => {
 		expect(motions(sent)[0].samples.map((s) => s.slice(1))).toEqual([[119, 238]])
 		twoSeconds({ move, clock })
 		expect(sent.length).toBeGreaterThanOrEqual(18)
+	})
+
+	test('who comes back is sent where it rests by then', () => {
+		const { own, sent, clock, move, comes, goes } = publishing()
+		move([1, 1])
+		clock.advance(packetMs)
+		// (Their line broke; it's the same device that comes back, as after a laptop woke.)
+		goes()
+		move([2, 2])
+		clock.advance(packetMs)
+		sent.length = 0
+		comes()
+		clock.advance(packetMs)
+		expect(motions(sent).at(-1)?.samples.map((s) => s.slice(1))).toEqual([[2, 2]])
+		// (And what the awareness says again by itself, every 15 s, is that place.)
+		expect(own.getLocalState()?.[PLACE_FIELD]).toEqual({ kind: 'test', at: [2, 2], selected: [] })
+	})
+
+	test('with one of two others still there, it goes as ever while the other is away and as they come back', () => {
+		const { own, sent, clock, move, comes, goes } = publishing()
+		const third = awareness()
+		third.setLocalStateField('user', { name: 'Cleo', color: '#8e24aa' })
+		comes(third)
+		goes()
+		move([1, 1])
+		clock.advance(packetMs)
+		expect(motions(sent).at(-1)?.samples.map((s) => s.slice(1))).toEqual([[1, 1]])
+		sent.length = 0
+		comes()
+		comes(third)
+		clock.advance(packetMs)
+		// (They get it from the state as it is: nothing newer to send.)
+		expect(sent).toEqual([])
+		expect(own.getLocalState()?.[PLACE_FIELD]).toEqual({ kind: 'test', at: [1, 1], selected: [] })
 	})
 
 	test('nobody is sent a pointer that went off the view before they came', () => {

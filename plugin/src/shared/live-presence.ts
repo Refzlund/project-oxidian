@@ -283,8 +283,12 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		else schedule()
 	}
 
-	const onCame = ({ added }: { added: number[] }) => {
-		if (unseen && added.some((id) => id !== awareness.clientID)) point(unseen)
+	/**
+	 * Somebody else came. One who comes back (a broken line, a device woken) is `updated`, not `added`: their clock is still
+	 * known. As `unseen` is kept only while nobody else is there, any news of somebody else means they are now.
+	 */
+	const onCame = ({ added, updated }: { added: number[]; updated: number[] }) => {
+		if (unseen && [...added, ...updated].some((id) => id !== awareness.clientID)) point(unseen)
 	}
 	awareness.on('change', onCame)
 
