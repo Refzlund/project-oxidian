@@ -1,5 +1,12 @@
 # @oxidian/plugin
 
+## 0.17.9
+
+### Patch Changes
+
+- 19e19b2: When you save a copy with redaction marks, the dialog says what a mark drawn over an area does: it removes what lies under it there, and doesn't look for the same words elsewhere.
+- c6f132a: When you save a redacted copy, you're asked when the words you marked also stand unmarked elsewhere, also among words recognised in a scan, or when a mark covers only a part of them. **Mark them too** marks them there and makes the copy with those marks; no copy is saved before you answer. It marks the words inside longer ones as well: “Ann” in “annual”. The dialog also names the pages with pictures or drawn letters, for you to read yourself.
+
 ## 0.17.8
 
 ### Patch Changes
