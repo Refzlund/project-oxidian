@@ -96,7 +96,13 @@ describe('the rows', () => {
 		expect(functionTemplate(hint('SUM(value1, [value2, …])'))).toBe('\\operatorname{SUM}\\left(#?\\right)')
 	})
 
-	test('every pick, written into a note as a field writes it, is a formula the editor takes over (nothing a field would lose)', async () => {
+	// (A letter style's pick continues the entry instead: `latex-dropdown.test.ts`. Two tests: each pick goes through a
+	// field, which for all of them together is seconds on a busy machine.)
+	test.each([
+		['a command', latexCommands.filter((entry) => !entry.continues).map((entry) => entry.template)],
+		['a function', functionsStartingWith('').map(functionTemplate)]
+	])('every pick of %s, written into a note as a field writes it, is a formula the editor takes over (nothing a field would lose)', async (_, templates) => {
+		expect(templates.length).toBeGreaterThan(100)
 		const field = await looseField()
 		/** A template as a pick leaves it in the note: inserted into a field, its boxes empty, then written. */
 		const written = (template: string) => {
@@ -104,8 +110,6 @@ describe('the rows', () => {
 			field.insert(template, { insertionMode: 'replaceSelection', selectionMode: 'placeholder', format: 'latex', mode: 'math' })
 			return writtenLatex(field.getValue('latex'), false)
 		}
-		// (A letter style's pick continues the entry instead: `latex-dropdown.test.ts`.)
-		const templates = [...latexCommands.filter((entry) => !entry.continues).map((entry) => entry.template), ...functionsStartingWith('').map(functionTemplate)]
 		for (const template of templates) {
 			const note = written(template)
 			expect([template, note, runtime.carries(note)]).toEqual([template, note, true])

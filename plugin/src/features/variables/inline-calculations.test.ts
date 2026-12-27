@@ -299,22 +299,44 @@ describe('a code span holding %%, $$ or <!-- is code, not the start of a comment
 	})
 })
 
-describe('a big table scans in linear time', () => {
-	test('many rows of bold assignments', () => {
-		const note = `| a | b |\n|---|---|\n${'| **\\$x = 1** | $y$ |\n'.repeat(40000)}`
+/**
+ * How many times as long `work` takes for four times the size: about 4 where its time is linear, 16 where it's
+ * quadratic. Each size's best of five, so a busy machine, which slows both alike, doesn't make it red as a limit in
+ * milliseconds does.
+ */
+function timesAsLong(size: number, work: (size: number) => void): number {
+	const best = { small: Infinity, large: Infinity }
+	const timed = (count: number) => {
 		const started = performance.now()
-		expect(run(note).scan.assignments.length).toBe(40000)
-		expect(performance.now() - started).toBeLessThan(1000)
-	})
+		work(count)
+		return performance.now() - started
+	}
+	// (The first run is slower than the ones after: it isn't counted.)
+	work(size)
+	for (let round = 0; round < 5; round++) {
+		best.small = Math.min(best.small, timed(size))
+		best.large = Math.min(best.large, timed(size * 4))
+	}
+	return best.large / best.small
+}
+
+describe('a big table scans in linear time', () => {
+	// (The time limits below are for a scan that hangs. A second or two here: on a busy machine, more than the usual five.)
+	test('many rows of bold assignments', () => {
+		const scanned = (rows: number) => {
+			const note = `| a | b |\n|---|---|\n${'| **\\$x = 1** | $y$ |\n'.repeat(rows)}`
+			expect(run(note).scan.assignments.length).toBe(rows)
+		}
+		expect(timesAsLong(10_000, scanned)).toBeLessThan(8)
+	}, 30_000)
 })
 
 describe('formulas among many statements scan in linear time', () => {
 	test('each formula is checked against the assignments and calculations in constant time', () => {
-		const note = Array.from({ length: 16000 }, (_, i) => `**\\$v${i} = 1** and {{=2}} then =SUM(1, ${i})`).join('\n\n')
-		const started = performance.now()
-		const s = scan(note)
-		const elapsed = performance.now() - started
-		expect(s.queries.filter((q) => q.formula).length).toBe(16000)
-		expect(elapsed).toBeLessThan(1200)
-	})
+		const scanned = (statements: number) => {
+			const note = Array.from({ length: statements }, (_, i) => `**\\$v${i} = 1** and {{=2}} then =SUM(1, ${i})`).join('\n\n')
+			expect(scan(note).queries.filter((q) => q.formula).length).toBe(statements)
+		}
+		expect(timesAsLong(4000, scanned)).toBeLessThan(8)
+	}, 30_000)
 })

@@ -459,13 +459,17 @@ describe('a pick from the palette', () => {
 		view.destroy()
 	})
 
-	test('every item, written into a note, is a formula the editor takes over (nothing in it a field would lose)', () => {
-		for (const item of paletteGroups.flatMap((group) => group.items)) {
-			const view = withPalette('Area | now')
-			insertLatex(view, item.latex)
-			expect([item.name, hostsOf(view).length]).toEqual([item.name, 1])
-			view.destroy()
-		}
+	// (A test for each group: every item takes an editor of its own, which together is seconds on a busy machine.)
+	describe('every item, written into a note, is a formula the editor takes over (nothing in it a field would lose)', () => {
+		test.each(paletteGroups.map((group) => [group.name, group.items] as const))('%s', (_, items) => {
+			expect(items.length).toBeGreaterThan(0)
+			for (const item of items) {
+				const view = withPalette('Area | now')
+				insertLatex(view, item.latex)
+				expect([item.name, hostsOf(view).length]).toEqual([item.name, 1])
+				view.destroy()
+			}
+		})
 	})
 
 	test('where no field can open (a table, whose cells Obsidian edits), nothing is written', () => {
