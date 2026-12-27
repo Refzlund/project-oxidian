@@ -15,6 +15,7 @@
 import { plainNumber } from '../../../math/coerce'
 import { isRich } from '../../../math/value'
 import { isCellError, type CellError } from '../../model'
+import { nestedTooDeep } from '../pattern-depth'
 import { err, isMulti, mapScalars, numberToText, toScalar, toText, type Scalar, type Value } from '../values'
 import { define, type FunctionDefinition } from './definition'
 
@@ -36,6 +37,8 @@ function compile(pattern: string, name: string, position: number, global = false
 		source = source.slice(leading[0].length)
 	}
 	source = source.replace(/\(\?P</g, '(?<').replace(/\\A/g, '^').replace(/\\z/g, '(?![\\s\\S])')
+	const unreadable = err('#REF!', `Function ${name} parameter ${position} value "${pattern}" is not a valid regular expression.`)
+	if (nestedTooDeep(source)) return unreadable
 	for (const unicode of [true, false]) {
 		try {
 			return new RegExp(source, unicode ? `${flags}u` : flags)
@@ -43,7 +46,7 @@ function compile(pattern: string, name: string, position: number, global = false
 			// Unicode mode rejects escapes RE2 allows (`\-` outside a class); try without it.
 		}
 	}
-	return err('#REF!', `Function ${name} parameter ${position} value "${pattern}" is not a valid regular expression.`)
+	return unreadable
 }
 
 /**

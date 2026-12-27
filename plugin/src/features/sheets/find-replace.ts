@@ -17,6 +17,7 @@
 import { parseCell, type CellPosition } from './address'
 import { setInputs } from './edit'
 import { splitInput, unwrapEmphasis } from './engine/input'
+import { nestedTooDeep } from './engine/pattern-depth'
 import { withContent } from './emphasis'
 import type { Spreadsheet } from './model'
 
@@ -39,6 +40,7 @@ export interface FindOptions {
  */
 export function findPattern(options: FindOptions): RegExp | { error: string } {
 	if (!options.query) return { error: '' }
+	if (options.regex && nestedTooDeep(options.query)) return { error: "That regular expression doesn't read: its groups are nested too deep" }
 	const source = options.regex ? options.query : options.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 	try {
 		return new RegExp(options.wholeCell ? `^(?:${source})$` : source, options.matchCase ? 'g' : 'gi')
