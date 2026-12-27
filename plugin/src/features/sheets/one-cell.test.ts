@@ -122,7 +122,7 @@ describe('a formula that throws as it is read or calculated', () => {
 		expect(readSheetNote(note).spreadsheet.cells).toEqual(spreadsheet.cells)
 		// (Maths is drawn as it is written.)
 		expect(drawn(spreadsheet)).toMatchObject({ A1: '5', C1: '10', D1: '11', E1: '#ERROR!' })
-		expect(said.mock.calls.length).toBeGreaterThan(0)
+		// (Whether it is said is asked below: the stack ends now here, now there, and at a place that was told of before nothing more is said.)
 		expect(said.mock.calls.join()).not.toMatch(/ABS\(|\(\(\(|A1/)
 	})
 
@@ -145,6 +145,7 @@ describe('a formula that throws as it is read or calculated', () => {
 		const spreadsheet = spreadsheetWith({ A1: '5', B1: input, C1: '=A1*2', D1: '=B1' })
 		const workbook = refusing(of as Math, name as 'sqrt', () => new Workbook(spreadsheet))
 		expect(rowOf(writeSheetWithValues(newSheetNote(), spreadsheet, workbook), 1)).toBe('| 1 | 5 | #ERROR! | 10 | #ERROR! |')
+		expect(said.mock.calls.length).toBeGreaterThan(0)
 		expect(said.mock.calls.join()).not.toContain('secret')
 		// (And it is worked out as ever once nothing throws.)
 		workbook.setInput('s1', 'A1', '6')
