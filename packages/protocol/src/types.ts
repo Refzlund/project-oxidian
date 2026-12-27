@@ -412,6 +412,11 @@ export interface JoinInfo {
 	/** The vault's folder name on the device that made the link: the suggested folder name on the new device. */
 	vaultName: string;
 	expires: number;
+	/**
+	 * The oldest release of the Windows setup program that is fit for use (`SETUP_OLDEST`), added by the server to
+	 * `/info`: one after 0.2.0 that is older asks the person to download it again. Absent from an older server.
+	 */
+	setupOldest?: string;
 }
 
 /**

@@ -97,6 +97,8 @@ pub struct Offer {
     pub vault: String,
     /** "Arthur invited you to the Obsidian vault «Family»." from dialog-safe names. */
     pub who: String,
+    /** The server calls this program too old (`JoinInfo::outdated`): the question says `OUTDATED`. */
+    pub outdated: bool,
     /** The folder the vault goes into: free now, under Documents unless the person picked another place. */
     pub folder: PathBuf,
     /** The offer as one plain text, server first (what unattended mode logs). */
@@ -168,6 +170,9 @@ pub struct Synced {
 pub const SERVER_CAPTION: &str = "The vault's server";
 /** What Set up will do, under the first question. */
 pub const SETUP_WILL: &str = "Setup installs Obsidian if this computer doesn't have it yet, or updates it if it's older than the newest, puts the vault in the folder you choose with as many of its files as it can download, and opens it in Obsidian, ready to sync.";
+
+/** What the first question adds when the server calls this program too old. Going on stays possible, so nobody is stuck. */
+pub const OUTDATED: &str = "This setup program is old. Download it again from the page your link opens.";
 
 /** Obsidian's trust question, what to choose in it, and why: shown on the finish screen and logged unattended. */
 pub const TRUST_ASK: &str = "Obsidian will ask whether you trust the author of this vault. Choose:";

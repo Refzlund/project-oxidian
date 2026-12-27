@@ -126,6 +126,7 @@ fn samples() -> Vec<(&'static str, Vec<Update>, Option<(&'static str, Option<f64
         server: server.into(),
         vault: "Family Home".into(),
         who: "Arthur invited you to the Obsidian vault \u{ab}Family Home\u{bb}.".into(),
+        outdated: false,
         folder: PathBuf::from(r"C:\Users\Basia\Documents\Family Home"),
         plain: String::new(),
         trust: false,

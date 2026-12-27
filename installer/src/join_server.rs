@@ -15,6 +15,7 @@ use crate::failure::{Result, fail};
 use crate::http::{self, Downloaded, JsonReply};
 use crate::join::JoinTarget;
 use crate::join_choices::{Folder, Offered, VaultFile};
+use crate::obsidian_version::Version;
 use crate::ui::Progress;
 
 /** What a join code is for (`JoinInfo` in packages/protocol/src/types.ts). */
@@ -29,9 +30,17 @@ pub struct JoinInfo {
     pub by: String,
     /** The vault's name on the inviting device: the new vault folder's suggested name. */
     pub vault_name: String,
+    /** The oldest release of this program the server calls fit for use; None from an older server. */
+    pub setup_oldest: Option<String>,
 }
 
 impl JoinInfo {
+    /** @description Whether release `own` of this program is older than the server calls fit; false when it doesn't say, or not readably. */
+    pub fn outdated(&self, own: &str) -> bool {
+        let oldest = self.setup_oldest.as_deref().and_then(Version::parse);
+        oldest.zip(Version::parse(own)).is_some_and(|(oldest, own)| own < oldest)
+    }
+
     /** @description Who made the link, fit for a dialog ("Someone" when the server gave no name). */
     pub fn by_label(&self) -> String {
         label(&self.by, "Someone")
@@ -350,9 +359,19 @@ mod tests {
         }
     }
 
+    /// Older only when the server names a release and this one comes before it.
+    #[test]
+    fn this_program_is_outdated_only_when_the_server_names_a_later_one() {
+        let info = |rest: &str| serde_json::from_str::<JoinInfo>(&format!(r#"{{"kind":"person","by":"A","vaultName":"V","expires":1{rest}}}"#)).unwrap();
+        assert!(info(r#","setupOldest":"0.3.0""#).outdated("0.2.9") && info(r#","setupOldest":"0.10.0""#).outdated("0.9.0"));
+        for fit in ["", r#","setupOldest":null"#, r#","setupOldest":"0.2.9""#, r#","setupOldest":"0.2.1""#, r#","setupOldest":"soon""#] {
+            assert!(!info(fit).outdated("0.2.9"), "{fit}");
+        }
+    }
+
     #[test]
     fn the_labels_fall_back_when_a_name_is_missing() {
-        let info = JoinInfo { kind: "device".into(), person_name: None, by: "\u{202E}".into(), vault_name: "".into() };
+        let info = JoinInfo { kind: "device".into(), person_name: None, by: "\u{202E}".into(), vault_name: "".into(), setup_oldest: None };
         assert_eq!((info.by_label(), info.vault_label(), info.person_label()), ("Someone".into(), "Vault".into(), "someone".into()));
     }
 }

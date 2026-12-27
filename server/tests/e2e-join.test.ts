@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { installerFileName, JOIN_FILE, SERVER_REPO, LIMITS, parseInstallerFileName, type JoinFile, type JoinInfo } from '@oxidian/protocol';
+import { installerFileName, JOIN_FILE, SERVER_REPO, SETUP_OLDEST, LIMITS, parseInstallerFileName, type JoinFile, type JoinInfo } from '@oxidian/protocol';
 import { claimInvite, generateKeys, keysFrom } from '@oxidian/sync-client';
 import { offline, online, until, World, type TestDevice } from './harness';
 import { startLocalServer } from '../src/local/server';
@@ -163,7 +163,7 @@ describe('the join page', () => {
 	test('info is JSON for the companion app, and refuses codes a join page has no use for', async () => {
 		const code = await arthur.engine.api.invite('person', false, undefined, { vaultName: 'Family' });
 		const info = (await (await page(code, 'info')).json()) as JoinInfo;
-		expect(info).toMatchObject({ kind: 'person', by: 'Arthur', vaultName: 'Family' });
+		expect(info).toMatchObject({ kind: 'person', by: 'Arthur', vaultName: 'Family', setupOldest: SETUP_OLDEST });
 		expect(info.personName).toBeUndefined();
 		const widget = await arthur.engine.api.invite('widget', false, ['Lists']);
 		expect((await page(widget, 'info')).status).toBe(409);

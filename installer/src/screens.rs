@@ -17,7 +17,7 @@ use crate::folder_tree::{FolderTree, Node};
 use crate::join_choices::{NAME_MAX, QUIET_DAY_CHOICES, clean_name, quiet_label};
 use crate::paint::Rect;
 use crate::ui::{
-    CLOSE_OBSIDIAN, CLOSING_OBSIDIAN, Finished, OBSIDIAN_DID_NOT_CLOSE, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_BOX, TRUST_CHOICE, TRUST_NOTE,
+    CLOSE_OBSIDIAN, CLOSING_OBSIDIAN, Finished, OBSIDIAN_DID_NOT_CLOSE, OUTDATED, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, TRUST_ASK, TRUST_BOX, TRUST_CHOICE, TRUST_NOTE,
     close_obsidian_why, shown,
 };
 
@@ -620,6 +620,7 @@ pub fn layout(screen: &Screen, scale: f32, measure: &dyn Measure) -> View {
         Screen::Welcome(offer) => {
             let y = b.header(&format!("Join \u{ab}{}\u{bb}", offer.vault));
             let y = b.text(&offer.who, Font::Body, Ink::Text, Surface::Window, x, y, width, Fit::Wrap);
+            let y = if offer.outdated { b.text(OUTDATED, Font::Strong, Ink::Danger, Surface::Window, x, y + b.px(12.0), width, Fit::Wrap) } else { y };
             let y = b.server_card(y + b.px(16.0), &offer.server, true);
 
             let y = b.text("Where the vault goes", Font::Small, Ink::Muted, Surface::Window, x, y + b.px(20.0), width, Fit::End) + b.px(6.0);
@@ -917,7 +918,7 @@ mod tests {
     }
 
     fn offer(vault: &str, who: &str) -> Offer {
-        Offer { server: "https://sync.example.com".into(), vault: vault.into(), who: who.into(), folder: PathBuf::from(r"C:\Users\Basia\Documents\Family"), plain: String::new(), trust: false, more: false }
+        Offer { server: "https://sync.example.com".into(), vault: vault.into(), who: who.into(), outdated: false, folder: PathBuf::from(r"C:\Users\Basia\Documents\Family"), plain: String::new(), trust: false, more: false }
     }
 
     fn names(ask_person: bool, person: &str, missing: bool) -> NamesForm {
@@ -953,6 +954,11 @@ mod tests {
             answers_lost: None,
             synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5678, invalid_names: 0, left_in_place: 0, notes_only: false, clock_skew_ms: None }),
         }
+    }
+
+    /** The first question of a program the server calls too old. */
+    fn old_offer() -> Offer {
+        Offer { outdated: true, ..offer("Family", "Arthur made this link to add this computer for Basia to the Obsidian vault \u{ab}Family\u{bb}.") }
     }
 
     fn every_screen() -> Vec<Screen> {
@@ -993,6 +999,8 @@ mod tests {
                 synced: Some(crate::ui::Synced { files_total: Some(5678), files_here: 5000, invalid_names: 12, left_in_place: 3, notes_only: true, clock_skew_ms: Some(-7 * 60_000) }),
                 ..tallest_joined()
             }),
+            // This program is too old for the server.
+            Screen::Welcome(old_offer()),
         ]
     }
 
@@ -1060,7 +1068,8 @@ mod tests {
                 Some(Action::SetUp),
                 Some(Action::Open),
                 None,
-                Some(Action::Open)
+                Some(Action::Open),
+                Some(Action::SetUp)
             ],
             "the link check and the steps focus no button: Enter there must never reach Cancel"
         );
@@ -1289,6 +1298,15 @@ mod tests {
         set_value(&mut quiet, Field::QuietDays, Value::Chosen(0));
         let Screen::Folders(form) = &quiet else { unreachable!() };
         assert_eq!(form.quiet_days, 0);
+    }
+
+    /// The first question says it in words of its own, and only when this program is too old.
+    #[test]
+    fn an_old_program_says_so_on_the_first_question() {
+        let old = layout(&Screen::Welcome(old_offer()), 1.5, &Fixed(1.5));
+        assert!(old.labels.iter().any(|l| l.text == OUTDATED));
+        let fit = layout(&Screen::Welcome(Offer { outdated: false, ..old_offer() }), 1.5, &Fixed(1.5));
+        assert!(!fit.labels.iter().any(|l| l.text == OUTDATED));
     }
 
     /// The folder question is the tallest screen; at 150% it must fit a 1080p screen's work area (1032 px less a

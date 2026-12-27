@@ -34,6 +34,17 @@ test('the setup program names itself as `outdatedSetup` reads it', async () => {
 	expect(client).toContain('.user_agent(concat!("oxidian-setup/", env!("CARGO_PKG_VERSION")))');
 });
 
+test("the oldest fit setup release isn't later than the next one", async () => {
+	const root = `${import.meta.dir}/../../../`;
+	const { version } = await Bun.file(`${root}installer/package.json`).json();
+	const notes = await Array.fromAsync(new Bun.Glob('*.md').scan(`${root}.changeset`), (name) => Bun.file(`${root}.changeset/${name}`).text());
+	// What the waiting change notes raise the version to.
+	const raises = notes.map((note) => /^['"]@oxidian\/installer['"]: (patch|minor|major)/m.exec(note)?.[1]);
+	const [major, minor, patch] = version.split('.').map(Number);
+	const next = raises.includes('major') ? [major + 1, 0, 0] : raises.includes('minor') ? [major, minor + 1, 0] : raises.includes('patch') ? [major, minor, patch + 1] : [major, minor, patch];
+	expect(outdatedSetup(`oxidian-setup/${next.join('.')}`)).toBe(false);
+});
+
 test("a session request carries the device's build, and an odd one never stops the sign-in", () => {
 	const base = { deviceId: 'd1', at: 1, signature: 'c2ln' };
 	expect(parse(SessionRequest, base)).toEqual(base);

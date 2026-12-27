@@ -1990,7 +1990,7 @@ mod tests {
         let working = Screen::Working { vault: "V".into(), steps: Step::PLAIN.into_iter().zip([StepState::Done, StepState::Running, StepState::Waiting, StepState::Waiting]).collect(), cancelling: false };
         assert_eq!(focus_on(working), None);
         assert_eq!(focus_on(Screen::Checking { server: "https://sync.example.com".into() }), None);
-        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), outdated: false, folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
         assert_eq!(focus_on(Screen::Welcome(offer)).as_deref(), Some("SetUp"));
     }
 
@@ -2003,7 +2003,7 @@ mod tests {
         let (replies, _) = channel();
         let progress = Arc::new(Progress::default());
         let hwnd = open(replies, Inbox::default(), progress.clone(), Some((false, 96)));
-        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), outdated: false, folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: false };
         apply(Update::Show { ask: 1, screen: Screen::Welcome(offer) });
         apply(Update::Plan { vault: "Family".into(), steps: Step::ALL.to_vec() });
         assert_ne!(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) }, 0, "a plan never closes the window");
@@ -2054,7 +2054,7 @@ mod tests {
         let hwnd = open(replies, Inbox::default(), Arc::new(Progress::default()), Some((false, 96)));
         let folders = FoldersForm { quiet_days: 30, ..folders_form(&["Notes", "Library"], &["Library"]) };
         let names = NamesForm { vault: "V".into(), ask_person: true, person: "Basia \u{1F600}".into(), device: "PC".into(), missing: false, more: true };
-        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: true, more: true };
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), outdated: false, folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: true, more: true };
         for screen in [Screen::Names(names), Screen::Folders(folders), Screen::Welcome(offer)] {
             let view = with(|state| screens::layout(&screen, state.scale(), &GdiMeasure { fonts: &state.fonts })).expect("the window's state");
             let (controls, _) = create_controls(hwnd, &view, Focus::Initial);
@@ -2145,7 +2145,7 @@ mod tests {
         let (inbox, progress) = (Inbox::default(), Arc::new(Progress::default()));
         let hwnd = open(replies_tx, inbox.clone(), progress.clone(), Some((false, 96)));
         let shell = Shell { hwnd: hwnd as isize, inbox, replies: Mutex::new(replies_rx), progress, asked: AtomicU32::new(0), close_ask: AtomicU32::new(0), closing: AtomicBool::new(false) };
-        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: true };
+        let offer = Offer { server: "https://sync.example.com".into(), vault: "V".into(), who: "W".into(), outdated: false, folder: PathBuf::from(r"C:\\V"), plain: String::new(), trust: false, more: true };
         let folder = |path: &str| Folder { path: path.into(), files: 1, bytes: 0, more: false };
         let asked = Questions { vault: "V".into(), ask_person: true, device_name: "PC".into(), folders: ["Archive", "Library", "Notes", "Notes/2024"].map(folder).to_vec(), files: vec![] };
 

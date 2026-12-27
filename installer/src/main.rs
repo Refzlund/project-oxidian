@@ -69,7 +69,7 @@ use joining::{Earlier, Joined, RealEffects};
 use join_server::{CodeState, FolderOffer, JoinInfo};
 use obsidian_step::Obsidian;
 use places::Places;
-use ui::{Choice, Finished, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, Ui, Unattended};
+use ui::{Choice, Finished, OUTDATED, Offer, SERVER_CAPTION, SETUP_WILL, Step, StepState, Ui, Unattended};
 
 fn main() {
     // DLLs this program loads later come from System32 only, not from the Downloads folder it runs in.
@@ -328,8 +328,9 @@ fn who(info: &JoinInfo) -> String {
 /// The first question as one text. The server's address leads, because it is the one line the server
 /// can't choose: the names after it are the server's own words.
 fn welcome(info: &JoinInfo, target: &JoinTarget) -> String {
+    let old = if info.outdated(env!("CARGO_PKG_VERSION")) { format!("{OUTDATED}\n\n") } else { String::new() };
     format!(
-        "{SERVER_CAPTION}: {}\n\n{}\n\n{SETUP_WILL}\n\nContinue?",
+        "{SERVER_CAPTION}: {}\n\n{}\n\n{old}{SETUP_WILL}\n\nContinue?",
         target.server,
         who(info)
     )
@@ -338,7 +339,7 @@ fn welcome(info: &JoinInfo, target: &JoinTarget) -> String {
 /// What the first question shows. The address is the link's own (`target.server`), never a name the server
 /// sent; every name is the server's words made dialog-safe (`join_server::label`).
 fn offer(info: &JoinInfo, target: &JoinTarget, folder: PathBuf, trust: bool, more: bool) -> Offer {
-    Offer { server: target.server.clone(), vault: info.vault_label(), who: who(info), folder, plain: welcome(info, target), trust, more }
+    Offer { server: target.server.clone(), vault: info.vault_label(), who: who(info), outdated: info.outdated(env!("CARGO_PKG_VERSION")), folder, plain: welcome(info, target), trust, more }
 }
 
 /**
@@ -504,7 +505,7 @@ mod tests {
     use super::*;
 
     fn info(kind: &str, by: &str, vault: &str, person: Option<&str>) -> JoinInfo {
-        JoinInfo { kind: kind.into(), person_name: person.map(Into::into), by: by.into(), vault_name: vault.into() }
+        JoinInfo { kind: kind.into(), person_name: person.map(Into::into), by: by.into(), vault_name: vault.into(), setup_oldest: None }
     }
 
     /// Setup stopped (Cancel, a failure) after Close Obsidian closed Obsidian: the vaults it closed are still
@@ -549,6 +550,19 @@ mod tests {
         assert_eq!(launch_link(true, false, vault), Some(obsidian_app::open_url(vault)), "only the new vault: by its link");
         assert_eq!(launch_link(true, true, vault), None, "with vaults to reopen: plain, so Obsidian opens every vault marked open");
         assert_eq!(launch_link(false, false, vault), None, "not listed: plain (its vault picker)");
+    }
+
+    #[test]
+    fn the_first_question_says_when_this_program_is_old() {
+        let target = JoinTarget { server: "https://sync.example.com".into(), vault: "home".into(), code: "AbCd1234efGH".into() };
+        let shown = |oldest: Option<&str>| {
+            let info = JoinInfo { setup_oldest: oldest.map(Into::into), ..info("person", "Arthur", "Family", None) };
+            let offer = offer(&info, &target, "F".into(), true, false);
+            (offer.outdated, offer.plain.contains(OUTDATED))
+        };
+        assert_eq!(shown(Some("9999.0.0")), (true, true));
+        assert_eq!(shown(Some(env!("CARGO_PKG_VERSION"))), (false, false));
+        assert_eq!(shown(None), (false, false));
     }
 
     #[test]

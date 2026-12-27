@@ -60,7 +60,11 @@ export const SETUP_SYNC_PLUGIN = '0.2.1';
 
 /**
  * The oldest release of the Windows setup program that is fit for use: 0.2.0 can close while a list of files is
- * scrolled. A server lists no files for an older one, which then offers the folders only (`outdatedSetup`).
+ * scrolled. A server lists no files for an older one, which then offers the folders only (`outdatedSetup`). It also
+ * names this release in `/info` (`JoinInfo.setupOldest`): a setup program after 0.2.0 that is older says so.
+ *
+ * → KEY: before raising it past 0.2.1, publish that setup release. The server is released by itself and the setup
+ *   program by hand, so until then the join page hands out the very program that asks to be downloaded again.
  */
 export const SETUP_OLDEST = '0.2.1';
 

@@ -19,6 +19,7 @@ import {
 	olderVersion,
 	outdatedSetup,
 	SERVER_REPO,
+	SETUP_OLDEST,
 	installerFileName,
 	joinTarget,
 	type JoinFolders,
@@ -693,7 +694,7 @@ async function joinRoute(request: Request, platform: Platform, vaultId: string, 
 	// → KEY: 409 says for sure that the code can't be used: at that word the person is told to get a new link. A vault that couldn't look it up says that.
 	if (peeked && !peeked.ok && (what === 'info' || what === 'folders')) return fail('server-error');
 	const info = peeked?.ok ? (peeked.value as JoinInfo | null) : null;
-	if (what === 'info') return info ? json(info) : fail('invite-used');
+	if (what === 'info') return info ? json({ ...info, setupOldest: SETUP_OLDEST } satisfies JoinInfo) : fail('invite-used');
 	if (what === 'folders') {
 		if (!info) return fail('invite-used');
 		// The choices are applied by the vault's own copy of Oxidian (the ready vault ships it): offered only when it
