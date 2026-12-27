@@ -96,7 +96,43 @@ describe('words that lost to others', () => {
 		expect(other.arrives(drawing({ text: 'Later', x: 5 }, { text: 'Later' }))).toEqual([])
 	})
 
-	test('opened, a drawing tells all it hides', () => {
+	test('written here, then closed and opened again before the others’ words arrive: told', () => {
+		const wrote = new Map<string, string>()
+		const mine = drawing({ text: 'Mine' })
+		const before = new LostWords()
+		before.opened(start, wrote)
+		before.changed(mine)
+		const lost = new LostWords()
+		expect(lost.opened(mine, wrote)).toEqual([])
+		expect(words(lost.arrived(both, both))).toEqual(['Mine'])
+
+		// Replaced by somebody who saw them, meanwhile: a line that has them still is no loss.
+		const later = new LostWords()
+		later.opened(drawing({ text: 'Later' }), wrote)
+		expect(words(later.arrived(drawing({ text: 'New' }, { text: 'Mine', x: 5 }), drawing({ text: 'New' })))).toEqual([])
+	})
+
+	test('told of as the drawing was opened: no second time once another shape changes, and this one', () => {
+		const lost = new LostWords()
+		expect(words(lost.opened(both))).toEqual(['Mine'])
+		const other = drawing({ text: 'Hers' }, { text: 'Mine' }, { id: 'r2' })
+		expect(lost.arrived(other, other)).toEqual([])
+		const moved = drawing({ text: 'Hers', x: 5 }, { id: 'r2' })
+		lost.changed(moved)
+		expect(lost.wrote(() => moved)).toEqual([])
+	})
+
+	test('what is told with them is what the shape says by then, or that it is gone', () => {
+		for (const [to, shown] of [[drawing({ text: 'Newest' }), 'Newest'], [drawing({ x: 5 }), ''], [drawing({ id: 'r2' }), null]] as const) {
+			const { lost } = person(drawing({ text: 'Hers' }))
+			lost.arrived(both, both)
+			lost.changed(to)
+			expect(lost.wrote(() => to)).toEqual([{ id: 'r1', shown, hidden: 'Mine' }])
+		}
+	})
+
+	test('opened, a drawing tells all it hides, each once', () => {
+		expect(words(new LostWords().opened(drawing({ text: 'One' }, { text: 'Two' }, { text: 'Two', x: 5 })))).toEqual(['Two'])
 		expect(new LostWords().opened(drawing({ text: 'One' }, { text: 'Two' }, { text: ' ' }, { text: 'One', x: 5 }))).toEqual([{ id: 'r1', shown: 'One', hidden: 'Two' }])
 	})
 })

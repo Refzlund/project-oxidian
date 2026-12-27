@@ -1,5 +1,5 @@
 import { onValuesArrived } from '../../shared/values-arrived'
-import { debounce, Notice, Scope, TextFileView, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
+import { debounce, Notice, Scope, TextFileView, type App, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { VariablesService } from '../variables/service'
 import { drawingProperty, findDrawingBlocks, readDrawingNote, serializeDrawing, writeDrawingNote, type ParsedDrawing } from './format'
@@ -44,21 +44,35 @@ export interface ViewModes {
 	openAsMarkdown(leaf: WorkspaceLeaf): void
 }
 
-/** The hidden words told of, by the drawing's path, while its note has them: opened again meanwhile, it says them no second time. */
-const toldBefore = new Map<string | null, Set<string>>()
+/** What this device knows of one drawing's words, for all of its panes, and for the next time it is opened. */
+interface KnownWords {
+	/** The hidden ones told of, while the note has them (`nameOf`). */
+	told: Set<string>
+	/** What was written here in its shapes (`LostWords.opened`). */
+	wrote: Map<string, string>
+}
 
-/** Those of `words` that weren't told of in the drawing at `path` before; they count as told of from now on. */
-function notToldYet(path: string | null, words: readonly HiddenWords[]): HiddenWords[] {
-	const told = toldBefore.get(path) ?? new Set()
+/** By vault, then by the drawing's path. */
+const knownWords = new WeakMap<App, Map<string | null, KnownWords>>()
+
+function knownWordsOf(app: App, path: string | null): KnownWords {
+	const drawings = knownWords.get(app) ?? new Map<string | null, KnownWords>()
+	knownWords.set(app, drawings)
+	const known = drawings.get(path) ?? { told: new Set(), wrote: new Map() }
+	drawings.set(path, known)
+	return known
+}
+
+/** Those of `words` that weren't told of before; they count as told of from now on. */
+function notToldYet({ told }: KnownWords, words: readonly HiddenWords[]): HiddenWords[] {
 	const news = words.filter((one) => !told.has(nameOf(one)))
-	toldBefore.set(path, new Set([...told, ...news.map(nameOf)]))
+	for (const one of news) told.add(nameOf(one))
 	return news
 }
 
-/** Forgets those told of that the drawing at `path` hides no more: lost once more, they are told of once more. */
-function forgetTold(path: string | null, drawing: () => ParsedDrawing) {
-	const told = toldBefore.get(path)
-	if (!told?.size) return
+/** Forgets those told of that the drawing hides no more: lost once more, they are told of once more. */
+function forgetTold({ told }: KnownWords, drawing: () => ParsedDrawing) {
+	if (!told.size) return
 	const there = new Set(hiddenIn(drawing()).map(nameOf))
 	for (const name of told) if (!there.has(name)) told.delete(name)
 }
@@ -244,8 +258,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#session.file = this.file?.path ?? null
 		this.#session.path = this.#session.file
 		this.#session.drawing = readDrawingNote(data).drawing
-		forgetTold(this.#session.file, () => this.#session.drawing)
-		this.#tellOfWords(notToldYet(this.#session.file, this.#lostWords.opened(this.#session.drawing)))
+		const known = this.#knownWords
+		forgetTold(known, () => this.#session.drawing)
+		this.#tellOfWords(notToldYet(known, this.#lostWords.opened(this.#session.drawing, known.wrote)))
 		// (Once the note is known: its comments follow the path, `comment-host.ts`.)
 		this.#textChanged()
 		this.#computeValues()
@@ -360,9 +375,22 @@ export class DrawingView extends TextFileView implements LiveHost {
 	/** Tells of words that lost to others written at the same moment, with them to copy (`lost-words.ts`). */
 	#tellOfWords(words: readonly HiddenWords[]) {
 		for (const { shown, hidden } of words) {
-			const kept = shown.trim() ? `The other is shown: ${shown}` : 'It is shown without words.'
+			const kept = shown === null ? 'It is deleted now.' : shown.trim() ? `The other is shown: ${shown}` : 'It is shown without words.'
 			sheetNotice(`Two people changed one shape in “${this.file?.basename ?? 'this drawing'}” at the same moment. ${kept}\nThis one isn’t: ${hidden}`, { copy: hidden })
 		}
+	}
+
+	get #knownWords(): KnownWords {
+		return knownWordsOf(this.app, this.#session.file)
+	}
+
+	/** The note was written here: tells of words that went with that and that no pane has told of. */
+	#tellOfGone() {
+		let read: ParsedDrawing | null = null
+		const written = () => (read ??= readDrawingNote(this.data).drawing)
+		const known = this.#knownWords
+		this.#tellOfWords(this.#lostWords.wrote(written).filter((one) => !known.told.has(nameOf(one))))
+		forgetTold(known, written)
 	}
 
 	/** Why comments can't be written into this note now, or null (`CommentHost.cannotWrite`). */
@@ -475,9 +503,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.data = writeDrawingNote(this.data, drawing)
 		this.#unwritten = null
 		this.#lostWords.changed(drawing)
-		const written = () => readDrawingNote(this.data).drawing
-		forgetTold(this.#session.file, written)
-		this.#tellOfWords(this.#lostWords.wrote(written))
+		this.#tellOfGone()
 	}
 
 	// ── Bound live (LiveHost) ──
@@ -697,10 +723,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.#onDisk = text
 		// (Written over it: a shape changed here takes the words along that others left in it.)
 		const told = this.#lostWords.arrived(theirs, next)
-		forgetTold(this.#session.file, () => theirs)
-		// (Lost again while it is open, they are told of again, whatever was told before.)
-		notToldYet(this.#session.file, told)
-		this.#tellOfWords([...told, ...(data === text ? [] : this.#lostWords.wrote(() => readDrawingNote(data).drawing))])
+		forgetTold(this.#knownWords, () => theirs)
+		this.#tellOfWords(notToldYet(this.#knownWords, told))
+		if (data !== text) this.#tellOfGone()
 		if (this.#pending) this.requestSave()
 		this.#textChanged()
 		this.#computeValues()

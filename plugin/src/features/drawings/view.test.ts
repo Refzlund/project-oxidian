@@ -846,6 +846,43 @@ describe('two people in one drawing, live', () => {
 		expect(notices.slice(from)).toHaveLength(2)
 	})
 
+	test('two panes of one drawing tell of lost words once; so does one that was closed as they lost', async () => {
+		const note = noteText([{ ...rect, text: 'Start' }])
+		const { vault, view, session } = await openView({ Panes: note, Other: noteText([rect]) }, 'Panes')
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		const second = new DrawingView({ app: vault.app } as never, { settings: { data: { ...defaultSettings, variables: { ...defaultSettings.variables, enabled: false } }, onChange: () => () => {} } } as never, {} as never, { openAsMarkdown() {} }) as typeof view
+		await second.onOpen()
+		await second.loadFile(vault.file('Panes'))
+		for (const pane of [view, second]) pane.liveAttach(link())
+		const from = notices.length
+		session.edit((els) => els.map((e) => ({ ...e, text: 'Mine' })))
+		const mine = view.liveText()
+		view.liveSent(mine)
+		second.liveIncoming(mine)
+		const both = noteText([{ ...rect, text: 'Hers' }, { ...rect, text: 'Mine' }])
+		for (const pane of [view, second]) pane.liveIncoming(both)
+		expect(notices.slice(from)).toHaveLength(1)
+		// (Taken out by the pane that didn't tell, they are told of all the same.)
+		SessionStandIn.last!.edit((els) => els.map((e) => ({ ...e, x: 5 })))
+		expect(second.liveText()).not.toContain('Mine')
+		expect(notices.slice(from)).toHaveLength(1)
+
+		// Written, closed and opened again before the others' words come.
+		const alone = second.liveText()
+		view.liveIncoming(alone)
+		session.edit((els) => els.map((e) => ({ ...e, text: 'Mine once more' })))
+		const again = view.liveText()
+		view.liveSent(again)
+		await second.loadFile(vault.file('Other'))
+		await view.loadFile(vault.file('Other'))
+		vault.outside('Panes', again)
+		await view.loadFile(vault.file('Panes'))
+		view.liveAttach(link())
+		view.liveIncoming(noteText([{ ...rect, text: 'Hers' }, { ...rect, text: 'Mine once more' }]))
+		expect(notices.slice(from)).toHaveLength(2)
+		expect(notices.at(-1)).toContain('This one isn’t: Mine once more')
+	})
+
 	test('words that go with a change made here before they arrived are told too, and none of another drawing’s', async () => {
 		const { vault, view, session } = await openView({ Sketch: noteText([{ ...rect, text: 'Start' }, pin]), Other: noteText([rect]) }, 'Sketch')
 		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
