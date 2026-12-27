@@ -333,6 +333,15 @@ describe('a PDF’s pages under the editor', () => {
 		done()
 	})
 
+	test('ink somebody else brings to the front while a stroke is in hand stays there', async () => {
+		const { ids, draw, arrives, done } = await drawnOnPage2()
+		const [there, mine] = ids()
+		await draw(() => arrives((all) => [...all].reverse()))
+		expect(ids().slice(0, 2)).toEqual([mine, there])
+		expect(ids()).toHaveLength(3)
+		done()
+	})
+
 	test('a stroke in hand carries on as somebody else’s ink moves the page', async () => {
 		const { page, at, ids, noted, shown, arrives, draw, undo, done } = await drawnOnPage2()
 		const top = page().y
@@ -592,9 +601,10 @@ describe('what somebody else changes while it is in hand here', () => {
 			ids: () => drawn().map((el) => el.id),
 			get: (id: string) => drawn().find((el) => el.id === id),
 			press: (type: string, x: number, y: number, on: Element = canvas) => void on.dispatchEvent(pointer(type, x, y)),
-			/** Somebody else changes some of an element, deletes it, or adds one. */
+			/** Somebody else changes some of an element, deletes it, brings it to the front, or adds one. */
 			changes: (id: string, fields: object) => change(drawn().map((el) => (el.id === id ? ({ ...el, ...fields } as DrawingElement) : el))),
 			deletes: (id: string) => change(drawn().filter((el) => el.id !== id)),
+			brings: (id: string) => change([...drawn().filter((el) => el.id !== id), drawn().find((el) => el.id === id)!]),
 			adds: (el: DrawingElement) => change([...drawn(), el]),
 			/** This person does something else, which saves all the editor holds. */
 			next: async () => {
@@ -712,6 +722,35 @@ describe('what somebody else changes while it is in hand here', () => {
 		press('pointerup', ...to)
 		await settle()
 	}
+
+	test.each(['pressed', 'dragged', 'open', 'typed in', 'marquee', 'stroke'])('a shape they bring to the front stays there, whatever is in hand here: %s', async (hand) => {
+		const editor = await shared([box('a', 100), words('b', { x: 150 }), words('t', { x: 400 })])
+		const { session, press, open, brings, ids, next, undo, done } = editor
+		const field = hand === 'open' || hand === 'typed in' ? await open('t') : null
+		if (field) {
+			if (hand === 'typed in') typeIn(field, 'My words')
+			await brings('a')
+			pressKey(field, 'Escape')
+			await settle()
+		} else {
+			session.setTool!(hand === 'stroke' ? 'pen' : 'select')
+			await settle()
+			const [x, y] = hand === 'marquee' || hand === 'stroke' ? [700, 500] : [110, 150]
+			press('pointerdown', x, y)
+			if (hand !== 'pressed') press('pointermove', x + 40, y + 40)
+			await brings('a')
+			press('pointerup', x + (hand === 'pressed' ? 0 : 40), y + (hand === 'pressed' ? 0 : 40))
+			await settle()
+		}
+		await next()
+		const order = () => ids().filter((id) => ['a', 'b', 't'].includes(id))
+		expect(order()).toEqual(['b', 't', 'a'])
+		// (Undoing what was done here leaves it there too.)
+		await undo()
+		await undo()
+		expect(order()).toEqual(['b', 't', 'a'])
+		done()
+	})
 
 	test('a shape dragged here as they colour and move it is where it was dropped, in their colour; undo takes back the drag alone', async () => {
 		const editor = await shared([box('a', 100, { fill: 'blue' })])

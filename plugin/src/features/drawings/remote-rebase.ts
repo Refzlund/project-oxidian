@@ -34,6 +34,8 @@ export interface RemoteChange {
 	touched: ReadonlySet<string>
 	/** Whether it added or changed any (not only deleted): those reach a list even where it doesn't hold them. */
 	arrives: boolean
+	/** Whether it put what both have in another order (a shape brought to the front). */
+	reordered: boolean
 	/**
 	 * The ids it added or changed, each once, in `order`'s order, with where each first is there: worked out once
 	 * here, so a list that doesn't hold one gets it (`rebased`) without looking through all of `order`.
@@ -101,7 +103,7 @@ const same = (a: DrawingElement, b: DrawingElement) => sameJson(a, b)
  * @description What another side changed: `incoming` against `saved`, element by element.
  * @param saved - the elements as this editor last saved them (or as it last took them in)
  * @param incoming - the elements as they arrived, this editor's saved work already merged in
- * @returns the change, or null when no element differs (only the note around the drawing changed)
+ * @returns the change, or null when no element differs, nor their order (only the note around the drawing changed)
  */
 export function remoteChange(saved: readonly DrawingElement[], incoming: readonly DrawingElement[]): RemoteChange | null {
 	const savedById = new Map(saved.map((el) => [el.id, el]))
@@ -113,7 +115,9 @@ export function remoteChange(saved: readonly DrawingElement[], incoming: readonl
 	}
 	const arrives = touched.size > 0
 	for (const id of savedById.keys()) if (!incomingById.has(id)) touched.add(id)
-	if (!touched.size) return null
+	const kept = [...incomingById.keys()].filter((id) => savedById.has(id))
+	const reordered = [...savedById.keys()].filter((id) => incomingById.has(id)).some((id, i) => id !== kept[i])
+	if (!touched.size && !reordered) return null
 	const arriving: { id: string; index: number }[] = []
 	const listed = new Set<string>()
 	incoming.forEach((el, index) => {
@@ -121,7 +125,7 @@ export function remoteChange(saved: readonly DrawingElement[], incoming: readonl
 		listed.add(el.id)
 		arriving.push({ id: el.id, index })
 	})
-	return { saved: savedById, incoming: incomingById, order: incoming, touched, arrives, arriving }
+	return { saved: savedById, incoming: incomingById, order: incoming, touched, arrives, reordered, arriving }
 }
 
 /** How a list held by the editor takes a change from elsewhere (`rebased`). */
@@ -145,12 +149,12 @@ export interface RebaseOptions {
  *   (this side's fields winning) where the list differs; one it deleted goes, unless the list changed it or
  *   it's `kept`; one it added, or changed where the list has none, is added. `pinned` ids stay as the list has
  *   them, present or not.
- * @returns the same list when the change only deleted what the list doesn't hold
+ * @returns the same list when the change only deleted what the list doesn't hold, or gave an order it doesn't take
  * @example rebased(shown, change, { order: 'incoming', pinned: new Set([dragged.id]) })
  */
 export function rebased(list: readonly DrawingElement[], change: RemoteChange, options: RebaseOptions): DrawingElement[] {
 	// (Only deletions, of nothing it holds: it stays as it is, without a lookup built for every undo step.)
-	if (!change.arrives && !list.some((el) => change.touched.has(el.id))) return list as DrawingElement[]
+	if (!change.arrives && !(change.reordered && options.order === 'incoming') && !list.some((el) => change.touched.has(el.id))) return list as DrawingElement[]
 	const pinned = options.pinned ?? new Set<string>()
 	const kept = options.kept ?? new Set<string>()
 
@@ -290,7 +294,7 @@ export interface HeldForRemote {
  * @param saved - the elements as the editor last saved them
  * @param incoming - the elements as they arrived
  * @param holding - what's in hand: the ids the gesture is changing (`pinned`), and the text being typed in
- * @returns what's shown and the two undo steps, changed; the same `held` when no element differs. `passed`: those the gesture holds that
+ * @returns what's shown and the two undo steps, changed; the same `held` when no element differs, nor their order. `passed`: those the gesture holds that
  *   changed elsewhere, for `letGo` as it ends
  * @remarks Changes `history` in place.
  */
@@ -316,7 +320,8 @@ export function takeRemote(
 	return {
 		elements: unchanged ? gestureBefore! : rebased(shown, change, { order: 'incoming', pinned: holding.pinned, kept }),
 		gestureBefore,
-		editBefore: held.editBefore && rebased(held.editBefore, change, { order: 'list' }),
+		// (Its order is from before this person did anything with the text: one they gave it meanwhile isn't undone with the edit.)
+		editBefore: held.editBefore && rebased(held.editBefore, change, { order: change.reordered ? 'incoming' : 'list' }),
 		passed: [...holding.pinned].filter((id) => change.touched.has(id))
 	}
 }

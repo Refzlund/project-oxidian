@@ -98,6 +98,19 @@ describe('other gestures and texts in hand', () => {
 		expect(ids(held.elements)).toEqual(['a', 'b', 'c'])
 	})
 
+	test('a shape they only bring to the front is there too, for what is in hand and its undo steps from here on', () => {
+		const shown = moveBy(saved, new Set(['b']), 50, 0)
+		const history = new History<DrawingElement[]>()
+		history.push(saved)
+		const brought = () => takeRemote({ elements: shown, gestureBefore: saved, editBefore: saved }, history, saved, [saved[1], saved[0]], { pinned: new Set(['b']), editing: null })
+		expect(ids(brought().elements)).toEqual(['b', 'a'])
+		expect(brought().elements[0]).toBe(shown[1])
+		expect(ids(brought().gestureBefore!)).toEqual(['b', 'a'])
+		expect(ids(brought().editBefore!)).toEqual(['b', 'a'])
+		// (What this person did before is undone to the order it had then.)
+		expect(ids(history.undo(shown)!)).toEqual(['a', 'b'])
+	})
+
 	test('nothing changed in the elements: everything stays as it is', () => {
 		const shown = moveBy(saved, new Set(['a']), 5, 5)
 		const held = { elements: shown, gestureBefore: saved, editBefore: null }
