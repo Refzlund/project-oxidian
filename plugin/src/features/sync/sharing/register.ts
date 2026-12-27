@@ -142,6 +142,8 @@ export class SharingFeature {
 					.setSection('info')
 					.onClick(() => void this.sync.onDemand?.downloadAll(path))
 			)
+		// (The whole vault has no choice of its own.)
+		if (path === '' || path === '/') return
 		for (const choice of menuChoices(deviceChoice(path, engine.deviceModes())))
 			add((item) =>
 				item

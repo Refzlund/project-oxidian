@@ -201,6 +201,23 @@ describe('while sync loads', () => {
 	})
 })
 
+test('the menu of the whole vault offers no choice for this device, that of a folder does', async () => {
+	open(copyOf(kept))
+	await obsidian.synced()
+	const { workspace } = obsidian.plugin.app as { workspace: { on: unknown } }
+	let fill = (_menu: object, _file: object) => {}
+	workspace.on = (type: string, run: typeof fill) => (type === 'file-menu' && (fill = run), {})
+	lendCreateEl()
+	obsidian.sync.sharing!.register()
+	const titles = (path: string) => {
+		const found: string[] = []
+		const item = { setTitle: (title: string) => (found.push(title), item), setIcon: () => item, setSection: () => item, onClick: () => item }
+		fill({ addItem: (make: (to: typeof item) => void) => make(item) }, { path })
+		return found
+	}
+	expect([titles('/'), titles('Trips')]).toEqual([['Sharing and Sync settings…'], ['Sharing and Sync settings…', 'On demand on this device', "Don't keep on this device"]])
+})
+
 describe('before sync has got to every file here', () => {
 	/** Lets the requests go that are held. */
 	let letGo: () => void
@@ -231,7 +248,7 @@ describe('before sync has got to every file here', () => {
 		const before = onPhone()
 		const chosen = choose()
 		await until(() => dialogs.length === 1)
-		expect(asked()).toStartWith("This removes whatever of Trips is on this device. Sync may not know of everything there yet, so it can't say how much that is.")
+		expect(asked()).toStartWith("This removes what sync has of Trips from this device. Sync may not know of everything there yet, so it can't say how much that is.")
 		letGo()
 		await obsidian.synced()
 		expect(onPhone()).toEqual([...new Set([...before, ...ALL])].sort())

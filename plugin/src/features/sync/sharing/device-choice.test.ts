@@ -51,7 +51,7 @@ describe('words', () => {
 			"This removes at least 1 file in Archive from this device (900 B). Sync may not know of everything there yet, so it may be more. They stay on the server and on your other devices, and changes not sent yet go up first. New files from elsewhere won't come here until you choose to keep it again."
 		)
 		expect(skipConfirm('Archive', { files: 0, bytes: 0, isCounted: false })).toBe(
-			"This removes whatever of Archive is on this device. Sync may not know of everything there yet, so it can't say how much that is. It stays on the server and on your other devices, and changes not sent yet go up first. New files from elsewhere won't come here until you choose to keep it again."
+			"This removes what sync has of Archive from this device. Sync may not know of everything there yet, so it can't say how much that is. It stays on the server and on your other devices, and changes not sent yet go up first. New files from elsewhere won't come here until you choose to keep it again."
 		)
 	})
 

@@ -80,7 +80,7 @@ export function skipConfirm(path: string, { files, bytes, isCounted }: ReturnTyp
 	const after = "on the server and on your other devices, and changes not sent yet go up first. New files from elsewhere won't come here until you choose to keep it again."
 	if (isCounted) return files ? `This removes ${files === 1 ? 'its copy' : `${files} files`} in ${path} from this device (${formatBytes(bytes)}). They stay ${after}` : null
 	const why = 'Sync may not know of everything there yet, so'
-	if (!files) return `This removes whatever of ${path} is on this device. ${why} it can't say how much that is. It stays ${after}`
+	if (!files) return `This removes what sync has of ${path} from this device. ${why} it can't say how much that is. It stays ${after}`
 	return `This removes at least ${count(files, 'file')} in ${path} from this device (${formatBytes(bytes)}). ${why} it may be more. They stay ${after}`
 }
 
