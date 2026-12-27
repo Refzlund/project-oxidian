@@ -54,7 +54,7 @@
 <SettingItem
 	name="Remind me on this device"
 	description={deviceMode === 'phone-quiet'
-		? 'Stays quiet while your phone app has said (within the last day, through sync) that its reminders are on and planned that far. For a calendar\'s rule reminders, the phone must have said that it rings that calendar\'s. Without sync, or when the server can\'t be reached, this device rings.'
+		? 'Stays quiet while your phone app has said (within the last day, through sync) that its reminders are on and planned that far. For the reminders a calendar\'s rules give, the phone must have said that it rings that calendar\'s; when it can\'t be sure that it has them all, both ring. Without sync, or when the server can\'t be reached, this device rings.'
 		: 'Reminders show as notifications while Obsidian is running. The phone app rings even when it is closed.'}
 >
 	<Dropdown label="Remind me on this device" options={remindOptions} value={deviceMode} onchange={(v) => { deviceMode = v; setRemindMode(app, v) }} />

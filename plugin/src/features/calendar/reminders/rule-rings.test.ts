@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS, parseReminder, type Reminder } from '@oxidian/calenda
 import { installDomGlobals } from '../../../testing/obsidian-dom'
 import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
 import { useTestDom } from '../../maths-editor/test-dom'
+import type { AtServer } from '@oxidian/sync-client'
 import type { RuleEntry } from '../views/rule-reminders'
 import type { PhoneReminderStatus, Ring } from './schedule'
 
@@ -37,8 +38,11 @@ const bo = (by: RuleEntry['by'], reminder = parseReminder('1 day before at 09:00
 	entry: { file: { path: 'People/Bo.md' }, event: { title: 'Bo', start: '2026-12-23', startMinutes: null, length: null, rule: null, until: null, pauses: [], changes: [], reminders: [] }, ruleReminders: [reminder] } as never
 })
 
+/** What the server says of a path it's asked about (`SyncEngine.atServer`): it has all, as they are here. */
+const hasAll = async (paths: readonly string[]) => new Map<string, AtServer>(paths.map((path) => [path, path.endsWith('.md') ? { state: 'refused', reason: 'not-exact' } : { state: 'synced', hash: '' }]))
+
 /** What Obsidian rings of `entries`, with these phones known to the server. */
-async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[] | null, mode = 'phone-quiet'): Promise<string[]> {
+async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[] | null, { mode = 'phone-quiet', atServer = hasAll }: { mode?: string; atServer?: typeof hasAll } = {}): Promise<string[]> {
 	const app = {
 		loadLocalStorage: (key: string) => (key.endsWith('remind-on-this-device') ? mode : null),
 		saveLocalStorage: () => {},
@@ -51,7 +55,7 @@ async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[]
 		app,
 		lanes: { onChange: () => () => {} },
 		settings: { data: { calendar: { remindOnThisDevice: 'always', clock: 'auto', snoozeMinutes: 5 } }, onChange: () => () => {} },
-		sync: { phoneReminderStatus: async () => (status ? { phones: status } : Promise.reject(new Error('offline'))) },
+		sync: { phoneReminderStatus: async () => (status ? { phones: status } : Promise.reject(new Error('offline'))), engine: { atServer } },
 		register() {},
 		registerEvent() {},
 		registerInterval: (id: number) => window.clearInterval(id),
@@ -87,5 +91,21 @@ test('two calendars whose rules give the same reminder: rung once, and not at al
 })
 
 test('a device set to always remind rings whatever the phone says', async () => {
-	expect(await rung([bo(birthdays)], [{ ruleViews: [birthdays] }], 'always')).toEqual(['Bo'])
+	expect(await rung([bo(birthdays)], [{ ruleViews: [birthdays] }], { mode: 'always' })).toEqual(['Bo'])
+})
+
+test("a note or a calendar the server hasn't as it is here is none the phone can ring: Obsidian rings it", async () => {
+	const phones = [{ ruleViews: [birthdays] }]
+	const answers: AtServer[] = [{ state: 'refused', reason: 'not-synced' }, { state: 'refused', reason: 'too-large' }, { state: 'waiting' }, { state: 'missing' }, { state: 'unknown', reason: 'offline' }]
+	for (const path of ['People/Bo.md', birthdays.base]) {
+		for (const answer of answers) {
+			shown.length = 0
+			const atServer: typeof hasAll = async (paths) => (await hasAll(paths)).set(path, answer)
+			expect([path, answer, await rung([bo(birthdays)], phones, { atServer })]).toEqual([path, answer, ['Bo']])
+		}
+	}
+	shown.length = 0
+	expect(await rung([bo(birthdays)], phones, { atServer: async () => new Map() })).toEqual(['Bo'])
+	shown.length = 0
+	expect(await rung([bo(birthdays)], phones, { atServer: () => Promise.reject(new Error('gone')) })).toEqual(['Bo'])
 })

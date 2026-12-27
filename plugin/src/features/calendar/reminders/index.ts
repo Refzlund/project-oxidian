@@ -26,8 +26,9 @@
 	  stays quiet only while a phone reported, within 24 hours, that its reminders
 	  are on and planned past this one (`phoneWillRing`). One that a calendar's rule
 	  gives needs more: the phone rings only the rules of the calendar it shows, so
-	  it must have named that view. No sync, offline, no answer, or a phone app that
-	  names none: it rings. A snoozed reminder always rings here.
+	  it must have named that view, and the server must have the note and the view's
+	  base as they are here (`#serverHas`). No sync, offline, no answer, or a phone
+	  app that names none: it rings. A snoozed reminder always rings here.
 */
 
 import { getLanguage, TFile, type App, type TAbstractFile } from 'obsidian'
@@ -328,8 +329,30 @@ export class Reminders {
 		void this.#phones().then((phones) => {
 			const now = Date.now()
 			// A snooze asked for here rings here whatever the phone does, and so does a rule's reminder that no phone rings.
-			for (const one of ring) if (ringsHere(one, phones, now)) void showReminder(one, this.#actions)
+			for (const one of ring) {
+				if (ringsHere(one, phones, now)) void showReminder(one, this.#actions)
+				else if (one.reminder.ruleViews) void this.#serverHas([one.reminder.path, ...one.reminder.ruleViews.map((view) => view.base)]).then((has) => has || void showReminder(one, this.#actions))
+			}
 		})
+	}
+
+	/**
+	 * Whether the server has these notes and bases as they are here, by its own word now. The phone knows a view by what the
+	 * server has: a note that isn't synced, or is still waiting, is none it can remind of. Any doubt is no.
+	 */
+	async #serverHas(paths: string[]): Promise<boolean> {
+		try {
+			// No hash of a note's very bytes: `not-exact` then says that the server has its text, which is what counts.
+			const found = await this.plugin.sync?.engine?.atServer(paths, () => ({ update: () => {}, digest: () => '' }))
+			return !!found && paths.every((path) => {
+				const at = found.get(path)
+				return at?.state === 'synced' || (at?.state === 'refused' && at.reason === 'not-exact')
+			})
+		} catch (error) {
+			// RECOVER: as when the phones can't be asked, this device rings.
+			console.warn('[Oxidian calendar] Could not ask the server whether it has a reminder\'s note; ringing here.', error)
+			return false
+		}
 	}
 
 	/** The phones' last report, asked of the server at most every few minutes; null when it can't be asked. */
