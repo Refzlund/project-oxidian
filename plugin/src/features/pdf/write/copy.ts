@@ -131,7 +131,7 @@ export interface CopyPlan {
 	/** Where the marks for redaction are seen (`markedPlaces`): nothing of the person's goes there. */
 	places: Place[]
 	notes: string[]
-	/** What `notes` say of each element that is written otherwise than it's seen, by its id: said of one in the copy alone. */
+	/** What `notes` say of each item that is written otherwise than it's seen, by its id: not said of one that isn't in the copy. */
 	about: Map<string, string[]>
 	/** Each item's description for notes, by id: "Page 3: a text box". */
 	described: Map<string, string>
@@ -185,7 +185,8 @@ export async function planCopy(companion: Companion, options: CopyOptions, deps:
 			const mapped = await drawingItems(annotation, deps)
 			items.push(...mapped.items)
 			notes.push(...mapped.notes)
-			if (mapped.items.length) about.set(annotation.id, mapped.notes)
+			about.set(annotation.id, mapped.notes.filter((note) => note !== mapped.labelNote))
+			if (mapped.labelNote) about.set(labelId(annotation.id), [mapped.labelNote])
 			continue
 		}
 		// (A comment's highlight is drawn by the comments layer alone: never in a copy, `isCommentMark`.)
@@ -265,14 +266,9 @@ async function afterRedaction(plan: CopyPlan, { mode }: CopyOptions, { font }: C
 	const kept: ExportItem[] = []
 	for (const item of plan.items) {
 		const reason = why(item)
-		if (reason === null) {
-			kept.push(item)
-			continue
-		}
-		for (const note of plan.about.get(item.id) ?? []) plan.notes.splice(plan.notes.indexOf(note), 1)
-		plan.about.delete(item.id)
+		if (reason === null) kept.push(item)
 		// (A label left out with its shape: the shape's note says it.)
-		if (!labels.has(item.id)) {
+		else if (!labels.has(item.id)) {
 			const name = describeItem(item)
 			const key = `${name}\n${reason}`
 			said.set(key, { name, reason, count: (said.get(key)?.count ?? 0) + 1 })
@@ -357,10 +353,18 @@ export async function buildCopy(pdfBytes: Uint8Array, companion: Companion, opti
 			return refused()
 		}
 	}
-	const notes = [...plan.notes, ...exportNotes(exported, plan.described, options.outside)]
 	const written = new Set(items.map(({ id }) => id))
-	const leftOut = [...plan.items.map(({ id }) => id).filter((id) => !written.has(id)), ...exported.leftOut]
+	const leftOut = [...new Set([...plan.items.map(({ id }) => id).filter((id) => !written.has(id)), ...exported.leftOut])]
+	const unsaid = leftOut.flatMap((id) => plan.about.get(id) ?? [])
+	const notes = [...plan.notes, ...exportNotes(exported, plan.described, options.outside)].filter((note) => !takeOne(unsaid, note))
 	return { bytes: await applyPasswordChoice(pdfBytes, exported.bytes, encryption, choice), notes, leftOut, ...(redactionReport ? { redactionReport } : {}) }
+}
+
+/** Takes one `each` out of a list. (Two items may have the same note, and only one of them be left out.) */
+function takeOne(list: string[], each: string): boolean {
+	const at = list.indexOf(each)
+	if (at >= 0) list.splice(at, 1)
+	return at >= 0
 }
 
 /** The export's own findings, in words: what was left out, pictured or couldn't be shown, which pages grew. */

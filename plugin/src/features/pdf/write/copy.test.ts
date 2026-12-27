@@ -193,6 +193,10 @@ describe('editable and flattened', () => {
 		expect(leftSummary.view).toEqual([0, 0, 612, 792])
 		expect(left.notes).toEqual(["Page 1: a text box is left out: it lies outside its page, or its page isn't in the PDF"])
 		expect(printNotice(left.notes)).toContain(left.notes[0])
+		expect(left.leftOut).toEqual(['t9'])
+		// How it's written is said only when it is, and of the one that is.
+		const turned = await buildCopy(bytes, companion([{ ...beside, angle: 90 } as Annotation, { ...beside, id: 't8', x: 200, angle: 90 } as Annotation]), options(only('text'), { outside: 'leave' }), deps)
+		expect(turned.notes).toEqual(['Page 1: a text box is written upright', left.notes[0]])
 	})
 })
 

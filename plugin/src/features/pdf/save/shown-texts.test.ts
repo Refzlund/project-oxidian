@@ -65,6 +65,13 @@ let written: Uint8Array | undefined
 let noticesAtPrint = 0
 mock.module(printPath, () => ({ ...realPrint, printPages: async (bytes: Uint8Array) => void ((written = bytes), (noticesAtPrint = notices.length)) }))
 
+const copyPath = join(import.meta.dir, '../write/copy.ts')
+const realCopy = { ...(await import(copyPath)) }
+/** What the finished copy's check finds, instead of making one. */
+let foundLast: string[] | undefined
+const refusedCopy = () => ({ notes: ['No copy was written'], leftOut: [], redactionReport: { check: { passed: true, checks: [{ name: 'nothing-visible', status: 'passed', problems: [] }] }, finishProblems: foundLast } })
+mock.module(copyPath, () => ({ ...realCopy, buildCopy: async (...args: unknown[]) => (foundLast ? refusedCopy() : realCopy.buildCopy(...args)) }))
+
 let runes: CompiledRunes
 let dialog: typeof Dialog
 beforeAll(async () => {
@@ -76,6 +83,7 @@ afterAll(async () => {
 	mock.module(watchPath, () => realWatch)
 	mock.module(renderPath, () => realRender)
 	mock.module(printPath, () => realPrint)
+	mock.module(copyPath, () => realCopy)
 	runes.remove()
 	await renderer.close()
 })
@@ -264,7 +272,7 @@ describe('a copy with redactions', () => {
 
 	test('says of a text that isn’t in the copy only that', async () => {
 		const mark = { id: 'm', type: 'redaction', page: 1, map: 0, rects: [[60, 440, 300, 480]], text: 'Grey heron' } as Annotation
-		const pane = await view([mark, box('a', 'Sum {{Budget:A1}}, {{Budget$total}}', 450, { angle: 90 }), box('label', '', 1, { type: 'rectangle', autoSize: undefined, y: 445, x: 200, w: 60, h: 30, radius: 4, text: '{{Budget$total}}' }), box('label alone', '', 1, { type: 'rectangle', autoSize: undefined, y: 200, w: 200, h: 60, text: 'Grey heron, {{Budget$total}}' }), box('fine', 'By {{author}}', 300)])
+		const pane = await view([mark, box('a', 'Sum {{Budget:A1}}, {{Budget$total}}', 450, { angle: 90 }), box('label', '', 1, { type: 'rectangle', autoSize: undefined, y: 445, x: 200, w: 60, h: 30, radius: 4, text: '{{Budget$total}}' }), box('label alone', '', 1, { type: 'rectangle', autoSize: undefined, y: 200, w: 200, h: 60, angle: 30, text: 'Grey heron, {{Budget$total}}' }), box('fine', 'By {{author}}', 300)])
 		// (A sheet that is still being read when the wait is over.)
 		pane.service.cellReader = () => ({ error: sheetLoading })
 		await pane.arrive()
@@ -272,6 +280,15 @@ describe('a copy with redactions', () => {
 		expect(await read(bytes!)).toContain('By Ada')
 		expect(notes).toEqual(['Page 1: a text box is left out: it’s under or around a mark for redaction', 'Page 1: a shape is left out: it’s under or around a mark for redaction', 'Page 1: a text box is left out: its words repeat a redacted phrase'])
 	}, 60_000)
+})
+
+test('a copy that fails its last check is said to have failed it', async () => {
+	const { copy } = await view([box('a', 'By {{author}}')])
+	foundLast = ['Page 1: something']
+	const { bytes, failed, notes } = await copy('annotated').finally(() => (foundLast = undefined))
+	expect(bytes).toBeUndefined()
+	expect(failed).toEqual([{ title: 'The finished copy', problems: ['Page 1: something'] }])
+	expect(notes).toEqual(['No copy was written'])
 })
 
 describe('values that aren’t ready when a copy is made', () => {

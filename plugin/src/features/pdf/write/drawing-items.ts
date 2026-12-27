@@ -57,6 +57,8 @@ export type PlacedElement = DrawingElement & { page: PageNumber }
 export interface DrawingItems {
 	items: ExportItem[]
 	notes: string[]
+	/** The one of `notes` that is about a shape's label. */
+	labelNote?: string
 }
 
 /** The drawing editor's defaults for what an element leaves out. */
@@ -291,7 +293,7 @@ function sliceOutline(el: BoxElement): { shape: 'curve'; curve: CurvedOutline; p
 }
 
 /** A rectangle, ellipse or diamond, turned by its angle, with its label. */
-function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, notes: string[]): ExportItem[] {
+function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps, notes: string[]): DrawingItems {
 	const width = el.strokeWidth ?? defaults.strokeWidth
 	const fill = paint(el.fill, deps.fillColour ?? deps.colour)
 	if (el.type === 'rectangle' && el.radius) notes.push(`${describe(el)} has square corners in the copy`)
@@ -309,8 +311,9 @@ function shapeItems(el: BoxElement & { page: PageNumber }, deps: DrawingItemDeps
 		...lineOf(el, width)
 	}
 	const label = el.text ? textItem(el, deps, true) : undefined
-	if (label && el.angle) notes.push(`${describe(el)}'s text is written upright`)
-	return label ? [shape, label] : [shape]
+	if (!label) return { items: [shape], notes }
+	const labelNote = el.angle ? `${describe(el)}'s text is written upright` : undefined
+	return { items: [shape, label], notes: labelNote ? [...notes, labelNote] : notes, ...(labelNote ? { labelNote } : {}) }
 }
 
 /** A picture: its file, or a picture the caller draws of an element the copy can't draw itself. */
@@ -337,7 +340,7 @@ export async function drawingItems(el: PlacedElement, deps: DrawingItemDeps): Pr
 	else if (el.type === 'line' || el.type === 'arrow') items.push(pathItem(el as PathElement & { page: PageNumber }, deps, notes))
 	else {
 		const box = el as BoxElement & { page: PageNumber }
-		if (box.type === 'rectangle' || box.type === 'ellipse' || box.type === 'diamond') items.push(...shapeItems(box, deps, notes))
+		if (box.type === 'rectangle' || box.type === 'ellipse' || box.type === 'diamond') return shapeItems(box, deps, notes)
 		else if (box.type === 'text') {
 			if (box.angle) notes.push(`${describe(box)} is written upright`)
 			items.push(textItem(box, deps, false))
