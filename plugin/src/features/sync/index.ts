@@ -20,7 +20,7 @@ import {
 	type SocketLike,
 	type SyncProgress
 } from '@oxidian/sync-client'
-import { joinUrl, LIMITS, olderVersion, SERVER_VERSION, SyncError, type Device, type MobileDataSettings, type NetworkFile } from '@oxidian/protocol'
+import { joinUrl, LIMITS, olderVersion, SERVER_VERSION, SyncError, type Device, type MobileDataSettings, type NetworkFile, type RuleViews } from '@oxidian/protocol'
 import type OxidianPlugin from '../../main'
 import { engineOptions, loadDevice, newPairing, saveDevice, storeOf, type DeviceState } from './device-store'
 import { EditorBindings } from './editor-binding'
@@ -1165,7 +1165,7 @@ export class SyncController {
 	 * The paired phones' latest reminder reports, for "Only when my phone isn't reminding me".
 	 * Null when sync isn't set up or the server can't be reached, so the caller rings rather than stays quiet.
 	 */
-	async phoneReminderStatus(): Promise<{ phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number }[] } | null> {
+	async phoneReminderStatus(): Promise<{ phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number; ruleViews?: RuleViews }[] } | null> {
 		if (!this.engine) return null
 		try {
 			return { phones: await this.engine.api.reminderStatus() }

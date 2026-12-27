@@ -33,6 +33,7 @@ import {
 	type Person,
 	type PersonNotice,
 	type RuleInput,
+	type RuleViews,
 	type SharingTree,
 	type SubscriptionItem,
 	type SubscriptionSpec,
@@ -293,7 +294,7 @@ export class Api {
 
 	/** The caller's paired phones' latest "are my reminders working" reports, newest first. */
 	reminderStatus = () =>
-		this.authed<{ phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number }[] }>('reminder-status').then((r) => r.phones);
+		this.authed<{ phones: { deviceId: string; name: string; on: boolean; plannedUntil: number | null; at: number; ruleViews?: RuleViews }[] }>('reminder-status').then((r) => r.phones);
 
 	missing = (hashes: string[]) =>
 		this.authed<{ missing: string[] }>('chunks/missing', { method: 'POST', body: JSON.stringify({ hashes }) }).then((r) => r.missing);
