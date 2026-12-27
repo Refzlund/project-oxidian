@@ -380,8 +380,27 @@ export const WidgetCommandSchema = v.variant('t', [
 export type WidgetCommand = v.InferOutput<typeof WidgetCommandSchema>;
 export const WidgetRequest = v.object({ cmd: WidgetCommandSchema });
 
-/** The phone app's reminders: on or off, and the moment (ms) up to which they're planned (null: none planned). */
-export const ReminderStatusRequest = v.object({ on: v.boolean(), plannedUntil: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))) });
+/**
+ * The calendar views whose reminder rules a phone rings, each by its `.base` file's path and its name. Not said (an app
+ * before this), or not as it should be: unknown, and Obsidian then rings every rule's reminder itself.
+ */
+export const RuleViewsSchema = v.fallback(
+	v.optional(
+		v.pipe(
+			v.array(v.object({ base: v.pipe(v.string(), v.minLength(1), v.maxLength(1024)), view: v.pipe(v.string(), v.minLength(1), v.maxLength(500)) })),
+			v.maxLength(50)
+		)
+	),
+	undefined
+);
+export type RuleViews = NonNullable<v.InferOutput<typeof RuleViewsSchema>>;
+
+/** The phone app's reminders: on or off, the moment (ms) up to which they're planned (null: none planned), and whose rules' they include. */
+export const ReminderStatusRequest = v.object({
+	on: v.boolean(),
+	plannedUntil: v.nullable(v.pipe(v.number(), v.integer(), v.minValue(0))),
+	ruleViews: RuleViewsSchema
+});
 
 /** Messages a device sends over its socket, as JSON. */
 export const ClientMessage = v.variant('t', [

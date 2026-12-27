@@ -517,6 +517,29 @@
 							"type": "null"
 						}
 					]
+				},
+				"ruleViews": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"base": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1024
+							},
+							"view": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 500
+							}
+						},
+						"required": [
+							"base",
+							"view"
+						]
+					},
+					"maxItems": 50
 				}
 			},
 			"required": [
@@ -797,6 +820,29 @@
 							},
 							"at": {
 								"type": "number"
+							},
+							"ruleViews": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"properties": {
+										"base": {
+											"type": "string",
+											"minLength": 1,
+											"maxLength": 1024
+										},
+										"view": {
+											"type": "string",
+											"minLength": 1,
+											"maxLength": 500
+										}
+									},
+									"required": [
+										"base",
+										"view"
+									]
+								},
+								"maxItems": 50
 							}
 						},
 						"required": [

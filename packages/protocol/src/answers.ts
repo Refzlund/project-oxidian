@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { ERROR_MESSAGES } from './errors';
+import { RuleViewsSchema } from './schemas';
 
 /*
 	──────────────────────────────
@@ -145,9 +146,9 @@ export const NoteTextsAnswerSchema = v.object({
 });
 export type NoteTextsAnswer = v.InferOutput<typeof NoteTextsAnswerSchema>;
 
-/** `GET reminder-status`: each of the person's phones' latest report, newest first. */
+/** `GET reminder-status`: each of the person's phones' latest report, newest first; `ruleViews` only when the phone said. */
 export const ReminderStatusAnswerSchema = v.object({
-	phones: v.array(v.object({ deviceId: v.string(), name: v.string(), on: v.boolean(), plannedUntil: v.nullable(v.number()), at: v.number() }))
+	phones: v.array(v.object({ deviceId: v.string(), name: v.string(), on: v.boolean(), plannedUntil: v.nullable(v.number()), at: v.number(), ruleViews: RuleViewsSchema }))
 });
 
 /** Every refusal: `{ error }` with one of the codes; `changed` also carries the current values that differed. */

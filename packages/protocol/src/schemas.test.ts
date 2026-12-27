@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ERROR_MESSAGES, FindNotesAnswerSchema, InviteRequest, LIMITS, NoteTextsRequest, parse, ReminderStatusRequest, statusFor, SubscriptionAnswerSchema, SubscriptionSchema, WidgetCommandSchema } from './index';
+import { ERROR_MESSAGES, FindNotesAnswerSchema, InviteRequest, LIMITS, NoteTextsRequest, parse, ReminderStatusAnswerSchema, ReminderStatusRequest, statusFor, SubscriptionAnswerSchema, SubscriptionSchema, WidgetCommandSchema } from './index';
 import { protocolJsonSchema } from '../scripts/json-schema';
 
 const cmd = (value: unknown) => parse(WidgetCommandSchema, value);
@@ -52,6 +52,26 @@ test("a phone's invite with or without the folders older Obsidian sends; find-no
 	expect(parse(FindNotesAnswerSchema, { notes: [note], more: true })).toEqual({ notes: [note], more: true });
 	expect(parse(ReminderStatusRequest, { on: true, plannedUntil: null })).not.toBeNull();
 	expect(parse(ReminderStatusRequest, { on: true, plannedUntil: 1.5 })).toBeNull();
+});
+
+test("a phone's report names the calendar views whose reminder rules it rings; what isn't right there is unknown", () => {
+	const report = (ruleViews: unknown) => parse(ReminderStatusRequest, { on: true, plannedUntil: 5, ruleViews });
+	const views = [{ base: 'People/Family.base', view: 'Birthdays' }];
+	expect(report(views)).toEqual({ on: true, plannedUntil: 5, ruleViews: views });
+	expect(report([])).toEqual({ on: true, plannedUntil: 5, ruleViews: [] });
+	const longest = { base: 'x'.repeat(1024), view: 'x'.repeat(500) };
+	expect(report(Array.from({ length: 50 }, () => longest))?.ruleViews).toHaveLength(50);
+	// An app before this says nothing; a wrong list is as good as none, and the rest of the report still counts.
+	expect(parse(ReminderStatusRequest, { on: true, plannedUntil: 5 })?.ruleViews).toBeUndefined();
+	const wrong = [null, 'all', [{ base: 'a.base' }], [{ base: '', view: 'A' }], [{ base: 'a.base', view: '' }], [{ ...longest, base: 'x'.repeat(1025) }], [{ ...longest, view: 'x'.repeat(501) }], Array.from({ length: 51 }, () => longest)];
+	for (const list of wrong) {
+		const read = report(list);
+		expect(read).toMatchObject({ on: true, plannedUntil: 5 });
+		expect(read?.ruleViews).toBeUndefined();
+	}
+	// A server's answer about a phone that said, and about one that didn't.
+	const phone = { deviceId: 'p', name: 'Phone', on: true, plannedUntil: 5, at: 1 };
+	expect(parse(ReminderStatusAnswerSchema, { phones: [{ ...phone, ruleViews: views }, phone] })?.phones.map((p) => p.ruleViews)).toEqual([views, undefined]);
 });
 
 test('a subscription names at most 10 location properties, each 1 to 200 characters', () => {
