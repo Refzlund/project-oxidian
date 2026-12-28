@@ -1,5 +1,13 @@
 # @oxidian/metadata
 
+## 0.1.19
+
+### Patch Changes
+
+- Updated dependencies [df92d3d]
+- Updated dependencies [cb47659]
+  - @oxidian/protocol@0.7.8
+
 ## 0.1.18
 
 ### Patch Changes

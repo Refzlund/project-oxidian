@@ -1,5 +1,12 @@
 # @oxidian/protocol
 
+## 0.7.8
+
+### Patch Changes
+
+- df92d3d: A filter may be 500,000 characters long: thousands of files or folders. Until now one written as one text could be 4000, and one of groups had no end. The filters of all your sharing rules together may be 1,000,000. A longer one is refused when it's saved.
+- cb47659: What you draw, type or select in a PDF is shown live to those who have its annotations note, and your pointer to everybody who has the PDF. While you have something in hand, your pointer goes with it, to those who have the note. Before the PDF has a note, that is whoever would get a new one of yours there. When the note doesn't sync, the others see only your pointer, and only while you have nothing in hand.
+
 ## 0.7.7
 
 ### Patch Changes

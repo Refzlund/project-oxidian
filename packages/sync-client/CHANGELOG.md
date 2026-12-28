@@ -1,5 +1,25 @@
 # @oxidian/sync-client
 
+## 0.6.15
+
+### Patch Changes
+
+- df92d3d: A sharing rule saved earlier that is longer or more deeply nested than Oxidian now reads keeps its text. The rules in Oxidian's settings say which one it is, why, and that it counts as hiding all your files from those it's for until you change or delete it: no new ones reach them, and those they have go when they move or their properties change. Your own files stay on all your devices. A calendar view on the phone whose saved filter is over the limit says that the server refused it, instead of showing nothing.
+- 49bbef6: When one of Oxidian's own files goes missing on a device while Obsidian is open, sync puts it back in place as soon as it notices, usually within about a minute. Since 0.16.5 it could take up to a minute longer, and if Obsidian was closed in that time, Oxidian didn't start again. Files that went missing together are put back together, and a plugin's update no longer goes in without the one of its files that was saved here at that very moment.
+- afe8cc6: If the server should ever turn down the same open note over and over, Oxidian now pauses between its tries, a little longer each time. Opening the note yourself, or getting your connection back, never waits for that.
+- a3ac2b6: When a program adds a line to a log or another plain text file that this device keeps on demand and hasn't downloaded, that line no longer replaces the whole file for everybody. The line is moved to `.oxidian/unsaved` on this device, a notice says where, and the whole file is downloaded. On Windows this can wait until the program closes the file. When a program saves the whole file with a change in it, the change syncs as before. Canvases, SVG pictures and HTML pages also work as before; a JSON, XML or CSS file that is saved with something quite different in it is kept aside too.
+- 9d3c3df: When many files are missing on a device and you are asked what should happen to them, Oxidian's own files among them come back by themselves, without waiting for your answer.
+- bcc3014: When you may no longer change a note, what you wrote in it is kept in `.oxidian/unsaved/` before the note goes back to everyone's version. So it is also there when Obsidian closes at that moment, or before sync has got to it, when the disk is full for a while, when you rename the note just then, or when another program saves it once more.
+- b52fd96: When you change a file that you aren't allowed to change, or move or delete such a note, Oxidian now tells you once, and why: you may only read it, only an admin can change it, it would get too large, or you no longer have access to it. If your version was kept, it says where. Before, it said "Only an admin can change" of any such file, and again every minute for a note you had deleted.
+- Updated dependencies [6d1d321]
+- Updated dependencies [df92d3d]
+- Updated dependencies [cb47659]
+  - @oxidian/notes@0.1.19
+  - @oxidian/content@0.1.19
+  - @oxidian/protocol@0.7.8
+  - @oxidian/metadata@0.1.19
+  - @oxidian/paths@0.1.19
+
 ## 0.6.14
 
 ### Patch Changes

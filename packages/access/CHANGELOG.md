@@ -1,5 +1,20 @@
 # @oxidian/access
 
+## 0.1.19
+
+### Patch Changes
+
+- df92d3d: A filter may be 500,000 characters long: thousands of files or folders. Until now one written as one text could be 4000, and one of groups had no end. The filters of all your sharing rules together may be 1,000,000. A longer one is refused when it's saved.
+- Updated dependencies [bb0bc2a]
+- Updated dependencies [df92d3d]
+- Updated dependencies [1fb4eac]
+- Updated dependencies [6569439]
+- Updated dependencies [cb47659]
+  - @oxidian/filters@0.1.19
+  - @oxidian/protocol@0.7.8
+  - @oxidian/metadata@0.1.19
+  - @oxidian/paths@0.1.19
+
 ## 0.1.18
 
 ### Patch Changes

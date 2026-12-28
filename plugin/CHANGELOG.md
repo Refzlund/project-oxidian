@@ -1,5 +1,105 @@
 # @oxidian/plugin
 
+## 0.17.10
+
+### Patch Changes
+
+- c75211e: When somebody else, or another program, changes the same drawing or spreadsheet block in a note while you're editing it, both changes are now kept.
+  
+  - Before, the two were joined as plain text. That could put a value into the wrong cell, move the wrong shape, or lose one of the two.
+  - If you both changed the same shape or cell, the version that is in the note already stays, and the rest of yours is added. Oxidian tells you, and you can copy yours. It now does so for an embedded drawing or spreadsheet too.
+  - If somebody renames a tab, a formula you're typing meanwhile follows, also if they give two tabs each other's name. If you both rename one tab, or give two tabs the same name, their names stay and Oxidian tells you. If you both add a tab of the same name, yours is called "New (2)".
+  - If somebody deletes the tab you're typing in, it stays deleted. If you delete a tab that somebody else is typing in, it stays, with all that's on it. Oxidian tells you both times, and you can copy yours.
+  - If somebody deletes a tab and gives its name to another, or clears a cell that you only make bold, that stays so. A formula always reads the tab that was meant.
+  - If somebody takes off a filter, or takes out a chart, while you change it, it stays gone, and Oxidian tells you.
+  - If rows, columns or cells were moved meanwhile, or it looks that way, the two aren't joined. The note keeps the other version. Oxidian tells you, and you can copy yours. Rows that all read the same, such as counts of 0, can be filled in by both of you. This also holds for an embedded spreadsheet, which then shows the other version and goes on from there.
+  - Where a later try can't help either, Done tells you at once and lets you copy yours, instead of asking you to press it again.
+  - If you go on drawing in an embedded drawing while it's being saved, what others changed in it just before stays too.
+  - If you move a drawing or spreadsheet to a note of its own, or turn a spreadsheet into a table, what others changed in it just before comes along.
+  - If moving a drawing or spreadsheet to a note of its own fails, or turning a spreadsheet into a table does, it stays in the note with what you changed in it.
+- c75211e: With two drawing or spreadsheet blocks in a note that are alike, what you change in one no longer ends up in the other.
+  
+  - Before, that could happen while somebody else changed the other one, or wrote lines above them.
+  - It could also happen with nobody else there: with two empty ones just alike, you filled one, and what you put into the other went into the first.
+  - One inside a callout or a list still can't be edited there. Now Oxidian always says so, also where one just like it stands elsewhere in the note.
+  - Blocks made from one another, such as a list you copy every week, are told apart as well.
+  - Oxidian now goes by the heading or the line above a block too. So yours is still found if somebody moves the sections around it, or puts a copy above it.
+  - If Oxidian still can't tell which one is yours, it changes none of them. It tells you, and you can copy yours.
+- 9209cad: Drawings and PDFs with others at work in them: what you only open or hold no longer undoes what somebody else does to it.
+  
+  - A text, a label or a frame's name you open and leave as it was keeps what they wrote meanwhile, and stays deleted if they deleted it. So does a text that is only larger or smaller on your device because of its fonts. A frame you are naming as they delete it stays, with your name.
+  - What they bring to the front or send to the back stays there, whatever you have in hand. (Undo of something you did before that still puts back the order it had then.)
+  - A shape they colour while you drag it is where you drop it, in their colour. A text they rewrite meanwhile has the size of its new words. Undo takes back only your drag, also when they bent its arrow meanwhile.
+  - Undo no longer brings back an arrow or a mind map's idea they deleted, if all that you did was move the shape the arrow is on, or change something else in the map.
+  - In a PDF, the pages wait to move until you let go of what you drag, resize or erase, so it ends where you put it on its page.
+  - A drag, resize or turn that ends where it began is no change: nothing to undo, and redo stays. A shape you drag no longer lines up with the end of the arrow that is on it.
+- c75211e: When you have the same drawing or spreadsheet open in two panes, what somebody took out no longer comes back, and what they put back no longer disappears. Before, that could happen for everybody when one of the panes was slow to save, was just being closed, or couldn't read what another program had written.
+- 6d1d321: Drawings: several people can change a drawing with Windows line endings at the same moment without losing a shape.
+  
+  - Such a note was saved by another program on Windows. Two people who made their first change to it at once could lose a shape, seldom, and more often if the note had no texts yet or had line endings of both kinds.
+  - When a program saves an open drawing with Windows line endings, what somebody else changes at that moment stays.
+  - Everybody in the drawing needs this version for that. When two people make the very first change to such a note at once, one of the two changes may still not be shown.
+- df92d3d: A sharing rule saved earlier that is longer or more deeply nested than Oxidian now reads keeps its text. The rules in Oxidian's settings say which one it is, why, and that it counts as hiding all your files from those it's for until you change or delete it: no new ones reach them, and those they have go when they move or their properties change. Your own files stay on all your devices. A calendar view on the phone whose saved filter is over the limit says that the server refused it, instead of showing nothing.
+- 5ad3176: When you take the Private mark off folders that Oxidian lists under a new name, its question now also mentions Private marks inside them.
+- 71be905: A spreadsheet note whose lines end the Windows way keeps its line endings when you change the sheet. A note gets such endings from some programs on Windows; Oxidian's own notes don't have them. Until now the first change wrote the whole sheet with other line endings. When two people made their first change at the same moment, in different cells, what one of them had typed could disappear for everybody without a word.
+  
+  - A note with both kinds of line endings keeps both: only the lines that change are written.
+  - When another program wrote all of a note's line endings anew while you had unsaved changes, what you both changed around the sheet or drawing, such as properties, is now merged as in any other note.
+  - As long as somebody still has an earlier version of Oxidian, their first change in such a note writes the whole sheet anew as before, and can still cost what somebody else types at that very moment.
+- 291c6fb: Drawings: when two people wrote in one shape at the same moment, you are told once of the words that aren't shown.
+  
+  - Until now you could be told twice, or once in each pane.
+  - You are also told when you wrote them, closed the drawing and opened it again before the other's words arrived. That holds until Obsidian is restarted.
+  - You are told as well when words of yours are written over somebody else's that weren't here yet, as just after opening a drawing.
+  
+  A shape that somebody brings to the front no longer goes back because of an edit of yours that changed nothing.
+- cb47659: What you draw, type or select in a PDF is shown live to those who have its annotations note, and your pointer to everybody who has the PDF. While you have something in hand, your pointer goes with it, to those who have the note. Before the PDF has a note, that is whoever would get a new one of yours there. When the note doesn't sync, the others see only your pointer, and only while you have nothing in hand.
+- 49bbef6: When one of Oxidian's own files goes missing on a device while Obsidian is open, sync puts it back in place as soon as it notices, usually within about a minute. Since 0.16.5 it could take up to a minute longer, and if Obsidian was closed in that time, Oxidian didn't start again. Files that went missing together are put back together, and a plugin's update no longer goes in without the one of its files that was saved here at that very moment.
+- afe8cc6: If the server should ever turn down the same open note over and over, Oxidian now pauses between its tries, a little longer each time. Opening the note yourself, or getting your connection back, never waits for that.
+- a3ac2b6: When a program adds a line to a log or another plain text file that this device keeps on demand and hasn't downloaded, that line no longer replaces the whole file for everybody. The line is moved to `.oxidian/unsaved` on this device, a notice says where, and the whole file is downloaded. On Windows this can wait until the program closes the file. When a program saves the whole file with a change in it, the change syncs as before. Canvases, SVG pictures and HTML pages also work as before; a JSON, XML or CSS file that is saved with something quite different in it is kept aside too.
+- 9d3c3df: When many files are missing on a device and you are asked what should happen to them, Oxidian's own files among them come back by themselves, without waiting for your answer.
+- 136090b: When you close a drawing or spreadsheet, more of what was just done in it is safe.
+  
+  - With the same one open in several panes, closing them all at once no longer loses what you did last, brings back what you took out, or leaves a "(conflict …)" copy.
+  - If another program writes in it just before you close it, what it wrote is no longer written over.
+- b76fef9: A PDF embedded in a note, a drawing or a spreadsheet shows the values in its text boxes and shape labels: a `{{property}}`, a `{{$variable}}`, a `{{=TODAY()}}` or an answer after `=`. So do the pictures *PDF to images* makes with annotations, and the previews of the PDF tools. Text boxes there grow with a longer value, and keep their lines, blank lines and spaces as the page shows them. A cropped picture shows its cropped part there, in its own proportions.
+- f758b3c: Pictures on a PDF look in copies and prints as they do on the page: a cropped one shows its cropped part in the right proportions, and a photo is the right way up, also as a watermark. Tabs and special spaces in a watermark's text are ordinary spaces.
+- 256f92f: A PDF that is renamed or moved twice in quick succession keeps its marks. Its annotations note could stay behind at the first new name, and the PDF then showed none.
+- bcc3014: When you may no longer change a note, what you wrote in it is kept in `.oxidian/unsaved/` before the note goes back to everyone's version. So it is also there when Obsidian closes at that moment, or before sync has got to it, when the disk is full for a while, when you rename the note just then, or when another program saves it once more.
+- b52fd96: When you change a file that you aren't allowed to change, or move or delete such a note, Oxidian now tells you once, and why: you may only read it, only an admin can change it, it would get too large, or you no longer have access to it. If your version was kept, it says where. Before, it said "Only an admin can change" of any such file, and again every minute for a note you had deleted.
+- c75211e: A cell or a text you're still typing in an open spreadsheet or drawing is saved when Obsidian quits. Before, it was lost.
+- 76b5d29: You're told when others don't get a note of yours because it can't be read as a whole, and what to do about it: when one of its properties is there twice, say, when its properties aren't quite at its top, or when a link in it is too long. "Held back from others" lists such notes, and the Sharing view says why.
+  
+  After the update Oxidian reads all notes once more, and with them which pictures and other files they show, so the server has a little more to do for a while. You're told once when that changes who gets files of yours, and how many. What somebody else changed, or shows in a note of theirs, stays with them.
+- c75211e: When another program holds a note's file for a moment, so that Oxidian can't save your drawing or spreadsheet, quitting Obsidian right after no longer loses your changes.
+  
+  - They're saved as Obsidian quits, if the file is free again by then. This covers a block after you pressed Done, and a drawing or spreadsheet whose tab you just closed.
+  - Quitting waits for a save that is still under way, also the last one of a tab you just closed.
+  - If the file was replaced by another one meanwhile, or a program keeps writing it, Oxidian tells you that your changes aren't in the note, and you can copy them.
+- Updated dependencies [6d1d321]
+- Updated dependencies [bb0bc2a]
+- Updated dependencies [df92d3d]
+- Updated dependencies [1fb4eac]
+- Updated dependencies [6569439]
+- Updated dependencies [df92d3d]
+- Updated dependencies [cb47659]
+- Updated dependencies [49bbef6]
+- Updated dependencies [afe8cc6]
+- Updated dependencies [a3ac2b6]
+- Updated dependencies [9d3c3df]
+- Updated dependencies [bcc3014]
+- Updated dependencies [b52fd96]
+  - @oxidian/drawing@0.2.16
+  - @oxidian/notes@0.1.19
+  - @oxidian/content@0.1.19
+  - @oxidian/filters@0.1.19
+  - @oxidian/access@0.1.19
+  - @oxidian/protocol@0.7.8
+  - @oxidian/sync-client@0.6.15
+  - @oxidian/metadata@0.1.19
+  - @oxidian/paths@0.1.19
+  - @oxidian/calendar@0.1.19
+
 ## 0.17.9
 
 ### Patch Changes

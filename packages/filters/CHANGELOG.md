@@ -1,5 +1,17 @@
 # @oxidian/filters
 
+## 0.1.19
+
+### Patch Changes
+
+- bb0bc2a: A base with very many formulas that read one another is worked out much faster: all of them are looked through once, not again for every formula and file.
+- df92d3d: A filter may be 500,000 characters long: thousands of files or folders. Until now one written as one text could be 4000, and one of groups had no end. The filters of all your sharing rules together may be 1,000,000. A longer one is refused when it's saved.
+- 1fb4eac: A long row of parts in one filter or formula (`a || b || c`, of any length) is always read. Only what stands inside something else has an end: more than 500 groups (`and`, `or`, `not`), or several hundred brackets, lists or functions, one inside the other. A sharing rule with more is refused when you save it, and says so. In a calendar view, a filter with more groups is refused as a whole; a part with too many brackets, lists or functions is listed as skipped, and a base's formula has no value.
+- 6569439: In a calendar view's filter or a base's formula, a regular expression longer than 1000 characters, or with groups nested more than 100 deep, is taken as one that can't be read: that part of the filter is listed as skipped, and the formula has no value. All of them in one filter, or in one base's formulas, may take 10,000 characters together, and one with the `u` flag counts more for each `\p{…}`, `\W` and the like; those past that are skipped too.
+- Updated dependencies [df92d3d]
+- Updated dependencies [cb47659]
+  - @oxidian/protocol@0.7.8
+
 ## 0.1.18
 
 ### Patch Changes

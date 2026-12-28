@@ -1,5 +1,42 @@
 # @oxidian/server
 
+## 0.11.16
+
+### Patch Changes
+
+- df92d3d: A filter may be 500,000 characters long: thousands of files or folders. Until now one written as one text could be 4000, and one of groups had no end. The filters of all your sharing rules together may be 1,000,000. A longer one is refused when it's saved.
+- df92d3d: A sharing rule saved earlier that is longer or more deeply nested than Oxidian now reads keeps its text. The rules in Oxidian's settings say which one it is, why, and that it counts as hiding all your files from those it's for until you change or delete it: no new ones reach them, and those they have go when they move or their properties change. Your own files stay on all your devices. A calendar view on the phone whose saved filter is over the limit says that the server refused it, instead of showing nothing.
+- 5ad3176: When you take the Private mark off folders that Oxidian lists under a new name, its question now also mentions Private marks inside them.
+- cb47659: What you draw, type or select in a PDF is shown live to those who have its annotations note, and your pointer to everybody who has the PDF. While you have something in hand, your pointer goes with it, to those who have the note. Before the PDF has a note, that is whoever would get a new one of yours there. When the note doesn't sync, the others see only your pointer, and only while you have nothing in hand.
+- b2acc5d: Small corrections to what the server tells devices and AI accesses about files that were moved, renamed or deleted.
+- 76b5d29: You're told when others don't get a note of yours because it can't be read as a whole, and what to do about it: when one of its properties is there twice, say, when its properties aren't quite at its top, or when a link in it is too long. "Held back from others" lists such notes, and the Sharing view says why.
+  
+  After the update Oxidian reads all notes once more, and with them which pictures and other files they show, so the server has a little more to do for a while. You're told once when that changes who gets files of yours, and how many. What somebody else changed, or shows in a note of theirs, stays with them.
+- Updated dependencies [6d1d321]
+- Updated dependencies [bb0bc2a]
+- Updated dependencies [df92d3d]
+- Updated dependencies [1fb4eac]
+- Updated dependencies [6569439]
+- Updated dependencies [df92d3d]
+- Updated dependencies [cb47659]
+- Updated dependencies [49bbef6]
+- Updated dependencies [afe8cc6]
+- Updated dependencies [a3ac2b6]
+- Updated dependencies [9d3c3df]
+- Updated dependencies [bcc3014]
+- Updated dependencies [b52fd96]
+  - @oxidian/drawing@0.2.16
+  - @oxidian/notes@0.1.19
+  - @oxidian/content@0.1.19
+  - @oxidian/filters@0.1.19
+  - @oxidian/access@0.1.19
+  - @oxidian/protocol@0.7.8
+  - @oxidian/sync-client@0.6.15
+  - @oxidian/cli@0.5.17
+  - @oxidian/metadata@0.1.19
+  - @oxidian/paths@0.1.19
+  - @oxidian/calendar@0.1.19
+
 ## 0.11.15
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @oxidian/app
 
+## 0.5.5
+
+### Patch Changes
+
+- Updated dependencies [6d1d321]
+  - @oxidian/drawing@0.2.16
+  - @oxidian/calendar@0.1.19
+
 ## 0.5.4
 
 ### Patch Changes
