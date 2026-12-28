@@ -310,7 +310,8 @@ test('typing while a refused edit is being dealt with ends up in the unsaved cop
 	await until(() => kept().some((text) => text.includes('TYPED-DURING')), 5000);
 	expect(kept().some((text) => text.includes('SMALL'))).toBe(true);
 	notes.api.noteState = original;
-	expect(joinTexts(a.segments())).toBe(core().segments.text(id));
+	// (The copy is on the disk first, and the server's text comes into the note after it.)
+	await until(() => joinTexts(a.segments()) === core().segments.text(id), 5000);
 	a.close();
 	await world.settle();
 });

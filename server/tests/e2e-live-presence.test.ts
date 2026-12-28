@@ -97,6 +97,8 @@ describe("a PDF's presence", () => {
 		const [a, b] = [(await laptop.engine.openPresence('Drafts/Plan.pdf'))!, (await basia.engine.openPresence('Drafts/Plan.pdf'))!];
 		await until(() => a.answered && b.answered);
 		const stateOf = () => [...b.awareness.getStates().values()].find((s) => (s.user as { name?: string } | undefined)?.name === 'Arthur');
+		// (His first word of himself may come after the answers: it isn't one of those counted.)
+		await until(() => !!stateOf());
 		let updates = 0;
 		b.awareness.on('update', () => updates++);
 		/** Sets Arthur's pointer, with a text in hand or without, and waits for Basia to have both. */
