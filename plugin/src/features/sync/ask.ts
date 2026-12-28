@@ -13,6 +13,6 @@ export async function askSync(sync: Pick<SyncController, 'app' | 'engine'>, choi
 	const { engine } = sync
 	if (!engine) throw new Error('Sync is not set up on this device.')
 	if (!(await confirmChoice(sync.app, choice))) return false
-	if (sync.engine !== engine) throw new Error('it was stopped or started again before you answered, so nothing was changed.')
+	if (sync.engine !== engine) throw new Error('nothing was changed, as sync was stopped or started again before you answered.')
 	return true
 }

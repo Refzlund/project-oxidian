@@ -41,6 +41,7 @@ let released: string[]
 let refuses: string | null
 /** The file whose answer gets lost after it was shared, and whether the list can't be asked for either. */
 let loses: string | null
+let thenDown: boolean
 let unreachable: boolean
 /** What the questions said (title, text and the button that goes ahead), and what happens while one is on screen. */
 let asked: string[][]
@@ -68,7 +69,7 @@ beforeEach(async () => {
 	unread = []
 	released = []
 	refuses = loses = null
-	unreachable = false
+	thenDown = unreachable = false
 	asked = []
 	told.length = 0
 	whileAsked = () => {}
@@ -86,7 +87,9 @@ beforeEach(async () => {
 			released.push(id)
 			if (id === refuses) throw new Error('The server had a problem.')
 			held = held.filter((f) => f.fileId !== id)
-			if (id === loses) throw new SyncError('network')
+			if (id !== loses) return
+			if (thenDown) unreachable = true
+			throw new SyncError('network')
 		}
 	}
 	target = document.createElement('div')
@@ -155,7 +158,7 @@ test('an answer that gets lost: what the server lists afterwards is what is said
 
 test('and where the list can not be asked for either, nobody can say: the old list stays, less what is known to be shared', async () => {
 	loses = 'b.md'
-	whileAsked = () => void (unreachable = true)
+	thenDown = true
 	await press('Share all 3')
 	expect(text()).toMatch(/a\.md is shared as it is now\..* Nobody can say yet whether these were shared: b\.md and c\.md \(.+\)\. Take it that others get them\./)
 	expect(buttons('Share now')).toHaveLength(3)
@@ -269,6 +272,26 @@ test('of the folders asked about, those still on the list as they were are done 
 	expect([released, told]).toEqual([['Trip null'], [expect.stringMatching(/^Sync: /)]])
 })
 
+test('of the files asked about, one that was renamed or went meanwhile is left, and named', async () => {
+	whileAsked = () => void (held = [{ ...held[0], path: 'Other/a.md' }, held[2], held[3]])
+	await press('Share all 3')
+	expect(released).toEqual(['c.md'])
+	expect(told).toEqual(['Sync: a.md and b.md changed before you answered, so nothing was done there.', expect.stringContaining('c.md')])
+	// None is left as it was: nothing is shared, and the list shows what there is now.
+	held = [made('plan.csv')]
+	await press('Refresh')
+	;[released.length, told.length] = [0, 0]
+	whileAsked = () => void (held = [{ ...held[0], path: 'Other/plan.csv' }])
+	await press('Share now')
+	expect([released, told]).toEqual([[], ['Sync: plan.csv changed before you answered, so nothing was done there.']])
+	expect(text()).toContain('Other/plan.csv')
+	// Nobody can say what it is now: then nothing is done at all.
+	told.length = 0
+	whileAsked = () => void (unreachable = true)
+	await press('Share now')
+	expect([released, told]).toEqual([[], [expect.stringMatching(/^Sync: /)]])
+})
+
 test('sync has stopped by the time of the yes: nothing is shared, which is said', async () => {
 	folders = [{ folder: 'Journal', was: 'Diary' }]
 	await press('Refresh')
@@ -278,6 +301,6 @@ test('sync has stopped by the time of the yes: nothing is shared, which is said'
 		told.length = 0
 		whileAsked = () => void (sync.engine = null)
 		await press(label)
-		expect([released, told]).toEqual([[], ['Sync: it was stopped or started again before you answered, so nothing was changed.']])
+		expect([released, told]).toEqual([[], ['Sync: nothing was changed, as sync was stopped or started again before you answered.']])
 	}
 })

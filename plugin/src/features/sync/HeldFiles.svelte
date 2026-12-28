@@ -64,12 +64,27 @@
 			if (!(await load())) new Notice("Sync: the server couldn't be asked. The list may be out of date.")
 		})
 
-	/** Shares files as they were listed when it was pressed, and none that came since. What is said of it goes by the list fetched after. */
+	/** Says what was left as it is, since it isn't on the list any more as the question named it. */
+	const tellChanged = (names: string[]) => {
+		if (names.length) new Notice(`Sync: ${listed(names, 10)} changed before you answered, so nothing was done there.`, 0)
+	}
+
+	/**
+	 * Shares files as they were listed when it was pressed, and none that came since. What is said of it goes by the list fetched after.
+	 * → KEY: a yes is for the names that were asked about. Where one was asked, the list is fetched again: a file that has another name by then is left.
+	 */
 	const share = (seen: HeldFile[], question: ConfirmChoice | null) =>
 		run(async () => {
 			const api = sync.engine?.api
 			if (!api || (question && !(await askSync(sync, question)))) return
-			const tried = await shareAll(seen, api.release)
+			let those = seen
+			if (question) {
+				const { files: now } = await api.held()
+				those = seen.filter((f) => now.some((n) => n.fileId === f.fileId && n.path === f.path))
+				tellChanged(seen.filter((f) => !those.includes(f)).map((f) => f.path))
+				if (!those.length) return void (await load())
+			}
+			const tried = await shareAll(those, api.release)
 			const asked = await load()
 			const done = new Set(tried.done.map((f) => f.fileId))
 			if (!asked) files = files?.filter((f) => !done.has(f.fileId)) ?? null
@@ -96,8 +111,7 @@
 			try {
 				const { folders: now } = await api.held()
 				const isAsItWas = (f: MarkedFolder) => now.some((n) => n.folder === f.folder && n.was === f.was)
-				const changed = those.filter((f) => !isAsItWas(f))
-				if (changed.length) new Notice(`Sync: ${listed(changed.map((f) => f.folder), 10)} changed before you answered, so nothing was done there.`, 0)
+				tellChanged(those.filter((f) => !isAsItWas(f)).map((f) => f.folder))
 				for (const { folder } of those.filter(isAsItWas)) await api.setPathSetting('folder', folder, null)
 			} finally {
 				await load()

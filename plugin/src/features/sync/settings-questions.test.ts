@@ -211,7 +211,7 @@ describe('a yes that comes late', () => {
 			sync.engine = engine
 			dialogs[0].press(asked()[0][3]!)
 			await settle(20)
-			expect([did, told]).toEqual([[], [expect.stringContaining('it was stopped or started again before you answered, so nothing was changed.')]])
+			expect([did, told]).toEqual([[], [expect.stringContaining('nothing was changed, as sync was stopped or started again before you answered.')]])
 			close()
 		}
 	})
