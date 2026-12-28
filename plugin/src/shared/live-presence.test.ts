@@ -906,6 +906,68 @@ describe('sending: drafts', () => {
 		publisher.leave()
 	})
 
+	const between = ['with nothing before it', 'after the pointer', 'after another was put down'] as const
+	const quick = (['given up', 'put down'] as const).flatMap((how) => (['unsent', 'unread', null] as const).flatMap((wait) => between.map((before) => [how, wait, before] as const)))
+	test.each(quick)('begun and ended between two packets: its motion goes with it alone (%s, waiting for %s, %s)', (how, wait, before) => {
+		const { sent, source, clock, publisher, move } = publishing()
+		if (before === 'after another was put down') {
+			source.body = { x: 1 }
+			publisher.nudge()
+			clock.advance(packetMs)
+			source.body = null
+			publisher.drop({ x: 1 })
+			clock.advance(packetMs + 10)
+		}
+		source.waitsFor = wait
+		if (before !== 'with nothing before it') {
+			for (const x of [1, 2, 3, 4]) {
+				move([x, 1])
+				clock.advance(30)
+			}
+		}
+		// (Pressed, there is nothing in hand yet: a stroke of one point.)
+		publisher.nudge()
+		for (const x of [10, 11, 12]) {
+			source.body = { x }
+			move([x, 1])
+			clock.advance(16)
+		}
+		source.body = null
+		if (how === 'given up') publisher.cancel()
+		else publisher.drop({ x: 12 })
+		clock.advance(1000)
+		for (const x of [40, 41]) {
+			move([x, 1])
+			clock.advance(packetMs)
+		}
+		expect(alone(sent).filter((x) => x === 10 || x === 11)).toEqual([])
+		expect(alone(sent)).toContain(41)
+		publisher.leave()
+	})
+
+	test.each(['given up', 'put down'] as const)('ended while nobody else is there: nothing is sent (%s)', (how) => {
+		const { sent, source, clock, publisher, move, comes } = publishing({ others: false })
+		for (const x of [10, 20, 30]) {
+			source.body = { x }
+			publisher.nudge()
+			move([x, 1])
+			move([x + 1, 1])
+			clock.advance(30)
+			source.body = null
+			if (how === 'given up') publisher.cancel()
+			else publisher.drop({ x })
+			clock.advance(1000)
+		}
+		expect(sent).toEqual([])
+		// (Who comes is sent where the pointer is, and it goes on.)
+		comes()
+		move([40, 1])
+		clock.advance(packetMs)
+		expect(alone(sent).filter((x) => x < 31)).toEqual([])
+		expect(alone(sent)).toContain(40)
+		publisher.leave()
+	})
+
 	test('while it is withheld the pointer rests, and a run of its own begins after; with nothing in hand it goes on all the while', () => {
 		const { sent, source, clock, publisher, move } = publishing()
 		const across = (...way: number[]) => {

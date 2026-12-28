@@ -530,11 +530,15 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	}
 
 	const cancel = () => {
-		if (left || !open) return
-		// (One dropped has ended already: given up now, it is only let go of.)
+		if (left) return
+		// (Begun and ended before a packet looked at it: the motion that waits is of what was in hand all the same.)
+		if (!open) isWithheld = true
+		else if (open.state === 'dropped') isUnopened = true
+		// (Nobody was shown anything of it, and nobody is there: nothing goes.)
+		const isToldOf = open !== null || !alone()
 		endHeld()
 		letGo()
-		sendNow(false)
+		if (isToldOf) sendNow(false)
 	}
 
 	/** Whether nobody was there when anyone last came or went. */
