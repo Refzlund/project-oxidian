@@ -63,11 +63,13 @@ beforeAll(async () => {
 	Object.assign(globalThis, { Text: window.Text, Comment: window.Comment, HTMLTemplateElement: window.HTMLTemplateElement })
 	mock.module('obsidian', () => ({ ...obsidianStandIns, Notice, Platform, Modal: DialogStandIn }))
 	const { SharingFeature } = await import('./sharing/register')
+	const { OnDemand } = await import('./on-demand')
 
 	phone = newPhone()
 	obsidian = new PhoneObsidian(phone)
 	const { sync } = obsidian
 	sync.sharing = new SharingFeature(obsidian.plugin as never, sync)
+	sync.onDemand = new OnDemand(obsidian.plugin as never, sync)
 	const code = await ann.engine.api.invite('device')
 	await sync.join(`obsidian://oxidian-invite?${new URLSearchParams({ server: world.server.url, vault: world.vault, code })}`, "Ann's phone")
 	await obsidian.synced()
@@ -169,6 +171,58 @@ test('a file made in the folder that had not synced yet stays, and the list says
 	input.value = 'Bare'
 	input.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event)
 	await until(() => says().startsWith('No synced file is in Bare so far.'))
+})
+
+test('sync stopped while files are being downloaded: they are not said to be here', async () => {
+	const { sync } = obsidian
+	await sync.engine!.setDeviceMode('Photos', 'demand')
+	for (let i = 0; i < 5; i++) ann.fs.put(`Photos/${i}.jpg`, `picture ${i}`)
+	await everywhere()
+	unmount()
+	unmount = view.mount(target, { sync })
+	const { downloadNow } = sync.engine!
+	let asked = 0
+	sync.engine!.downloadNow = async function (path) {
+		if (asked++ === 2) {
+			obsidian.offline = true
+			await sync.stop()
+		}
+		return downloadNow.call(this, path)
+	}
+	await press('Download now')
+	await until(() => says().startsWith('Photos:') && !says().includes('downloading…'))
+	expect(says()).toStartWith('Photos: sync was stopped or started again meanwhile, so some of it may not be downloaded yet.')
+	obsidian.offline = false
+	await sync.start()
+	await obsidian.synced()
+	expect(sync.engine!.placeholdersIn('Photos').length).toBe(3)
+	await sync.engine!.setDeviceMode('Photos', 'keep')
+})
+
+test('without a connection, files of a folder are told of also where one inside it has a choice of its own', async () => {
+	const { engine } = obsidian.sync
+	for (const path of ['Work/Big/a.bin', 'Work/Big/b.bin', 'Work/one.txt', 'Work/two.txt', 'Deep/In/x.txt']) ann.fs.put(path, path)
+	await engine!.setDeviceMode('Work/Big', 'demand')
+	await everywhere()
+	await engine!.setDeviceMode('Deep', 'skip')
+	await engine!.setDeviceMode('Deep/In', 'keep')
+	await engine!.setDeviceMode('Deep', 'keep')
+	await everywhere()
+	unmount()
+	Object.defineProperty(engine, 'connected', { configurable: true, get: () => false })
+	unmount = view.mount(target, { sync: obsidian.sync })
+	const input = target.querySelector('input')!
+	const said: string[] = []
+	for (const place of ['Work', 'Deep']) {
+		input.value = place
+		input.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event)
+		await until(() => says().includes(` ${place}`))
+		said.push(says().split('. ')[0])
+	}
+	delete (engine as unknown as { connected?: boolean }).connected
+	expect([said, phone.disk.has('Deep/In/x.txt')]).toEqual([["In Work: 2 files on this device and 2 files that aren't downloaded", 'In Deep: 1 file on this device'], true])
+	await engine!.setDeviceMode('Work/Big', 'keep')
+	await engine!.setDeviceMode('Deep/In', null)
 })
 
 describe('chosen while sync is still at work', () => {

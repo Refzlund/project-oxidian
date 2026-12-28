@@ -93,7 +93,7 @@ function sync(): SyncController {
 		deviceModes: () => (starting ? [] : [...choices]),
 		onDevice: (path: string) => ({ files: inside(onDisk, path).length, bytes: 0, isCounted: counted }),
 		placeholders: () => empty,
-		placeholdersIn: (path: string) => inside(empty, path),
+		filesIn: (path: string) => ({ here: inside(onDisk, path).filter((p) => !empty.includes(p)).length, waiting: inside(empty, path).length, isCounted: counted }),
 		api: {
 			snapshot: async () => {
 				asked++
@@ -163,6 +163,7 @@ const press = async (el: HTMLElement | undefined) => {
 const PAUSE_MS = 400
 const LOOK_MS = 500
 const REST_MS = 600
+const LONG_MS = 3_000
 /** Does something, and waits until the page's next timer of that length has run and what came of it is shown. */
 async function after(ms: number, act: () => void) {
 	const before = ran.get(ms) ?? 0
@@ -475,6 +476,31 @@ test('what is typed while a choice is at work stays, and is told of beside what 
 	expect([choices, input().value, says().startsWith('Archive: on demand on this device. In Site/.cache: 2 files')]).toEqual([[{ path: 'Archive', mode: 'demand' }], 'Site/.cache', true])
 	await after(REST_MS, () => (button("Don't keep here")!.click(), goOn()))
 	expect([choices.length, input().value, says()]).toEqual([2, '', 'Site/.cache: not kept on this device.'])
+})
+
+test('a choice that takes long says why the other buttons rest, and no more than that', async () => {
+	choices = [{ path: 'Work', mode: 'skip' }]
+	await open()
+	const { chooseDeviceMode } = given.sharing!
+	let goOn = () => {}
+	given.sharing = { ...given.sharing, chooseDeviceMode: async (path: string, mode: DeviceMode) => (await new Promise<void>((resolve) => (goOn = resolve)), chooseDeviceMode(path, mode)) } as never
+	held = LONG_MS
+	button('Keep here', row('Work'))!.click()
+	await until(() => letRun !== nothing)
+	expect(says()).toBe('Work: working on it…')
+	await after(LONG_MS, letRun)
+	expect(says()).toBe('Work: working on it… Other folders can be changed once Work is done.')
+	// Also beside what is said of a folder that is typed meanwhile, whose buttons rest as well.
+	await type('Archive')
+	expect([button("Don't keep here")!.disabled, says()]).toEqual([true, expect.stringMatching(/^Other folders can be changed once Work is done\. .*Archive/)])
+	await after(REST_MS, () => goOn())
+	expect(says()).toStartWith('Work: kept on this device. ')
+
+	// One that is over sooner is only told of as done.
+	held = null
+	await after(REST_MS, () => (button("Don't keep here")!.click(), goOn()))
+	await settle((LONG_MS / SCALE) * 1.5)
+	expect(says()).toBe('Archive: not kept on this device.')
 })
 
 test('where sync does not run, that and why is said, and the list comes once it runs', async () => {

@@ -28,7 +28,7 @@ const engine = {
 	deviceModes: () => [{ path: 'Archive', mode: 'skip' }],
 	onDevice: () => ({ files: 0, bytes: 0, isCounted: true }),
 	placeholders: () => [],
-	placeholdersIn: () => [],
+	filesIn: () => ({ here: 0, waiting: 0, isCounted: true }),
 	api: { recovery: async () => ({ created: null }) }
 }
 const listeners = new Set<() => void>()

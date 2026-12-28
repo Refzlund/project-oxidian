@@ -53,6 +53,8 @@
 	const COUNT_AGAIN_MS = 15_000
 	/** How often it's looked at whether files are still here that aren't to be kept. */
 	const LEFT_EVERY_MS = 10_000
+	/** How long something may take until it's said why the other buttons rest. */
+	const LONG_MS = 3_000
 	/** How often what is said of a place is looked at again, as long as sync hasn't gone through all files here. */
 	const COUNTED_YET_MS = 2_000
 
@@ -171,11 +173,8 @@
 	function known(place: string): Known & { name: string } {
 		const { engine } = sync
 		const names = [shown(place), place.normalize('NFD')]
-		const name = names.find((n) => engine?.onDevice(n).files) ?? names[0]
-		const here = engine?.onDevice(name)
-		// (A file on demand has its name here before it's downloaded, and is among those.)
-		const waiting = engine?.placeholdersIn(name).length ?? 0
-		return { name, sizes, here: Math.max(0, (here?.files ?? 0) - waiting), waiting, isCounted: !!here?.isCounted, connected }
+		const at = names.map((name) => ({ name, ...(engine?.filesIn(name) ?? { here: 0, waiting: 0, isCounted: false }) }))
+		return { ...(at.find(({ here, waiting }) => here + waiting) ?? at[0]), sizes, connected }
 	}
 
 	const now = $derived(read(typed))
@@ -206,8 +205,10 @@
 	/** What came of the last choice, until something is typed, and what stood in the field as it was made. */
 	let said = $state.raw({ text: '', typed: '' })
 	const say = (text: string) => (said = { text, typed: said.typed })
+	/** The folder whose choice takes long, or '': all buttons rest meanwhile, also those of a folder that is typed then. */
+	let long = $state('')
 	/** All that is said at the field. What is typed while a choice is at work is told of beside what came of that. */
-	const says = $derived([said.text, awaited || (said.text && said.typed === typed ? '' : heard.text)].filter(Boolean).join(' '))
+	const says = $derived([said.text, long && `Other folders can be changed once ${long} is done.`, awaited || (said.text && said.typed === typed ? '' : heard.text)].filter(Boolean).join(' '))
 	let line = $state<HTMLElement>()
 	/** Each folder's group of buttons, to put the focus on. */
 	const groups = new Map<string, HTMLElement>()
@@ -227,9 +228,15 @@
 		said = { text: '', typed }
 		const hasGoneOn = watchPage()
 		const at = choices.findIndex(({ path }) => path === place)
+		// (Files may be on their way for minutes.)
+		const name = shown(place ?? now.place ?? '')
+		later('long', LONG_MS, () => (long = name))
 		try {
 			await action()
 		} finally {
+			window.clearTimeout(timers.get('long'))
+			timers.delete('long')
+			long = ''
 			look()
 			count(FRESH_MS)
 			countLeft()
@@ -300,6 +307,8 @@
 		say(`${shown(place)}: downloading…`)
 		await sync.onDemand?.downloadAll(place)
 		look()
+		// (Nothing is known to wait then, and that isn't all of it.)
+		if (isLoading) return void say(`${shown(place)}: sync was stopped or started again meanwhile, so some of it may not be downloaded yet.`)
 		say(downloadedText(shown(place), waiting.get(place) ?? 0))
 	}
 

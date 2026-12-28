@@ -6378,7 +6378,21 @@ export class SyncEngine {
 	onDevice(path: string): { files: number; bytes: number; isCounted: boolean } {
 		const after = withMode(this.modes, path, 'skip');
 		const recs = this.tree.all().filter((r) => within(r.path, path) && modeFor(r.path, after) === 'skip');
-		return { files: recs.length, bytes: recs.reduce((n, r) => n + r.size, 0), isCounted: !!this.tree.get(path) || (this.wentThroughAll && !this.queued && !this.burst.size) };
+		return { files: recs.length, bytes: recs.reduce((n, r) => n + r.size, 0), isCounted: this.isCountedAt(path) };
+	}
+
+	/**
+	 * How many synced files of a file's or folder's place are on this device, and how many more are there but not downloaded: all of them, also in
+	 * folders inside that have a choice of their own. `isCounted` as for `onDevice`.
+	 */
+	filesIn(path: string): { here: number; waiting: number; isCounted: boolean } {
+		const here = this.tree.all().filter((r) => within(r.path, path) && !r.placeholder).length;
+		return { here, waiting: this.placeholdersIn(path).length, isCounted: this.isCountedAt(path) };
+	}
+
+	/** Whether what is recorded below a path is all that is there. */
+	private isCountedAt(path: string): boolean {
+		return !!this.tree.get(path) || (this.wentThroughAll && !this.queued && !this.burst.size);
 	}
 
 	/**
