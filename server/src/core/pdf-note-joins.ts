@@ -108,8 +108,9 @@ export class PdfNotes {
 		if (here && (size === null || here.size === size)) return { path: plain, pdf: here };
 		if (size === null) return null;
 
+		// (A line for one person alone says how a file shows there now that another stands at its path: nothing moved.)
 		const [moved] = this.sql.all<FileRow>(
-			`SELECT f.* FROM log l JOIN files f ON f.file_id = l.file_id WHERE l.action = 'rename' AND l.from_path = ? AND f.deleted = 0
+			`SELECT f.* FROM log l JOIN files f ON f.file_id = l.file_id WHERE l.action = 'rename' AND l.person IS NULL AND l.from_path = ? AND f.deleted = 0
 			 AND l.seq > (SELECT MAX(seq) FROM log) - ? ORDER BY l.seq DESC LIMIT 1`,
 			pdfPath,
 			LINES_BACK

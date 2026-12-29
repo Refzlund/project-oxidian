@@ -363,6 +363,20 @@ describe('a PDF that moved or went', () => {
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['b1'], [note]: ['c1'] });
 	});
 
+	test('with two others in its place by then, one of them only its person’s: that one more stands there says nothing of where it went', async () => {
+		await arthur.fs.rename(pdf, 'Read/Paper.pdf');
+		arthur.engine.fileRenamed(pdf, 'Read/Paper.pdf');
+		await arthur.engine.syncNow();
+		await arthur.engine.api.setRules([{ id: 'r', filter: 'file.inFolder("Papers")', who: 'everyone', level: 'hidden' }]);
+		arthur.fs.put(pdf, 'only his');
+		await world.settle();
+		basia.fs.put(pdf, 'another');
+		await world.settle();
+		await sent(carl, note, madeFor(5, stroke('c1')));
+		await world.settle();
+		expect(notesOf(basia)).toEqual({ 'Read/Paper.pdf.annotations.md': ['c1'] });
+	});
+
 	test('one for a PDF that was deleted is kept', async () => {
 		await arthur.fs.remove(pdf, true);
 		arthur.engine.fileDeleted(pdf);
