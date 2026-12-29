@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { recordOf } from '@oxidian/notes'
+import { recordOf, setSegmentsText, writeNoteText } from '@oxidian/notes'
 import { LiveText, type LiveTextView } from '@oxidian/sync-client'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
@@ -243,3 +243,22 @@ if (process.env.OLDER)
 			const { wrong, doubled } = await days(Number(process.env.OLDER), people, older, endings)
 			console.log(people, older, endings, 'days with something gone or wrong', wrong.length, 'doubled', doubled, wrong[0])
 		})
+
+test.each([1, 9])('a note with Windows line endings: a first change made live and one that comes from a file, at once, are both in the drawing (%i)', (client) => {
+	const start = `---\noxidian-drawing: true\n---\n${drawingBlock({ version: 1, elements: [shape('first', 0), shape('n1', 0)] })}\n\nThe end\n`.replaceAll('\n', '\r\n')
+	const withOne = (id: string) => {
+		const { drawing } = readDrawingNote(start)
+		return writeDrawingNote(start, { ...drawing, elements: [...drawing.elements, shape(id, 0)] })
+	}
+	const [live, file] = [new Y.Doc(), new Y.Doc()]
+	live.getText('note').insert(0, start)
+	Y.applyUpdate(file, Y.encodeStateAsUpdate(live))
+	live.clientID = client
+	file.clientID = 5
+	// (As `LiveText` writes, and as sync puts a file's text into a note. By letters, the two together left lines that nobody could read.)
+	setSegmentsText([live.getText('note')], withOne('live'), 'live', true, recordOf)
+	writeNoteText([file.getText('note')], 'Sketch.md', withOne('file'), 'disk')
+	Y.applyUpdate(live, Y.encodeStateAsUpdate(file))
+	const ids = readDrawingNote(live.getText('note').toString()).drawing.elements.map(({ id }) => id)
+	expect([...new Set(ids)].sort()).toEqual(['file', 'first', 'live', 'n1'])
+})

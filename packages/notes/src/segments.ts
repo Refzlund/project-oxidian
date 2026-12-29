@@ -222,7 +222,8 @@ export type RecordOf = (line: string) => string | null;
  *   change, at that moment. A view that has this done leaves all lines of a record it didn't change where they are. A text from elsewhere
  *   doesn't say what was changed in it, and may lack a line that isn't shown for no other reason than that (`tidies`). There a record counts
  *   as changed only if the line that everybody sees, its first, says something else after. (By what it says: which of two alike goes is the
- *   diff's choice.) Nothing is put in for a line that is only tidied away, so several who do that at once can still take out every line.
+ *   diff's choice.) Nothing is put in for a line that is only tidied away, so several who do that at once can still take out every line. So can one
+ *   who does, and a sheet's own view that at that moment leaves only the line that wasn't shown, as somebody typed there what it says.
  * @param changes - in order, turning `from` into the new text, as the ones returned do
  * @param recordAt - the record of a line of `from` that starts at `at` and is `remove` long, or of one put in at `at` (`remove` is 0)
  * @param tidies - see `changesBetween`
