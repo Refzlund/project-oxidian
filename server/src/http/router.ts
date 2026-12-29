@@ -57,7 +57,7 @@ import {
 	type Principal
 } from '@oxidian/protocol';
 import { contentHash, sha256 } from '@oxidian/content';
-import { createFactsReader, isPrivate, storedFacts } from '@oxidian/metadata';
+import { createFactsReader, isPrivate, nestedTooDeep, storedFacts } from '@oxidian/metadata';
 import { classifyPath } from '@oxidian/paths';
 import type { ClosedAnswer, CommitOp, NewFileAnswer } from '@oxidian/protocol';
 import type { RpcMethod, RpcReply } from '../core/rpc';
@@ -551,8 +551,9 @@ function chunkBundle(platform: Platform, vaultId: string, hashes: string[], size
 	return bundleResponse((hash) => platform.blobs.body(`${vaultId}/${hash}`), hashes, plan);
 }
 
-/** A text as JSON; null when it isn't. */
+/** A text as JSON; null when it isn't, or goes deeper than anything Oxidian sends (refused before anything is done with it). */
 function jsonOf(text: string): unknown {
+	if (nestedTooDeep(text)) return null;
 	try {
 		return JSON.parse(text);
 	} catch {

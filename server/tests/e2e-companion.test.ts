@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { claimInvite, generateKeys, keysFrom, Api, type DeviceInfo } from '@oxidian/sync-client';
 import { parseInkDay } from '@oxidian/drawing/ink-day';
 import type { StrokeElement } from '@oxidian/drawing/model';
+import { parseFilter } from '@oxidian/filters';
 import { addressFingerprint } from '../src/core/locations';
 import { online, until, World, type TestDevice } from './harness';
 
@@ -186,6 +187,31 @@ test('ink: the first stroke makes the day note in the Ink Folder, two phones kee
 	expect(laptop.fs.text('Calendar/Handwriting/2026-12-11.md')).toBeFalsy();
 	// Removing from a day with no note changes nothing.
 	expect((await command({ t: 'ink', day: '2026-12-12', remove: ['zz'] })).body).toEqual({ fileId: null, path: 'Calendar/Handwriting/2026-12-12.md', deleted: false });
+});
+
+/** Lists in lists, `steps` of them. */
+const nested = (steps: number): unknown => JSON.parse('['.repeat(steps) + ']'.repeat(steps));
+
+// (mutants: the depth not looked at; brackets in a text counted; a limit that a deep filter doesn't pass)
+test('a request with lists in lists deeper than anything Oxidian sends is refused, and does nothing; brackets in a text are only text', async () => {
+	const day = '2026-12-14';
+	expect(await command({ t: 'ink', day, add: [{ ...stroke('abcd1234'), more: nested(5000) }] })).toEqual({ status: 400, body: { error: 'bad-request' } });
+	await world.settle();
+	expect(laptop.fs.text(`Calendar/Handwriting/${day}.md`)).toBeFalsy();
+	const body = `${'['.repeat(4000)}\n"${'{"'.repeat(4000)}\\`;
+	expect((await command({ t: 'add-note', folder: 'Lists', name: 'Brackets', body })).status).toBe(200);
+	await world.settle();
+	expect(laptop.fs.text('Lists/Brackets.md')).toContain(body);
+
+	// The deepest filter that is read (@oxidian/filters, `DEEPEST`): in a rule, and in what a device asks for.
+	const groups = (deep: number) => JSON.parse(`${'{"and":['.repeat(deep)}"file.inFolder(\\"Nowhere\\")"${']}'.repeat(deep)}`);
+	const filter = groups(500);
+	expect([500, 501].map((deep) => parseFilter(groups(deep), 'rule').ok)).toEqual([true, false]);
+	const { api } = basia.engine;
+	const before = (await raw(api, basia.info, 'rules')).body.rules;
+	expect(await post(api, basia.info, 'rules', { rules: [...before, { id: 'deep', filter, who: 'everyone', level: 'read' }] })).toEqual({ status: 200, body: { ok: true } });
+	expect((await post(api, basia.info, 'subscriptions', { sub: { id: 'deep', filter } })).status).toBe(200);
+	await api.setRules(before);
 });
 
 test('ink: an Ink Folder with a `..`, `.`, empty or hidden part is refused, even from a full device, and nothing is written', async () => {
