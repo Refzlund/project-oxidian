@@ -1,10 +1,10 @@
 import { dependsOnTime, formulaValues, matchesLenient, matchesOrError, parseFilter, skippedLeaves, WorkBudget, type EvalContext, type FilterAst, type FilterFile } from '@oxidian/filters';
-import { SyncError, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
+import { EMPTY_FACTS, SyncError, type Level, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
 import { PROP } from '@oxidian/calendar';
 import type { Reader } from './access';
-import { propIn, type Place } from './locations';
+import { aliasesOf, propIn, type LocationNote, type Place } from './locations';
 import { storedBaseFacts } from './base-facts';
-import { factsOf, lenientFactsOf, lenientFile, ReaderVault, VaultNames, type LenientFacts } from './filter-vault';
+import { factsOf, lastPart, lenientFactsOf, lenientFile, ReaderVault, storedNames, VaultNames, type LenientFacts } from './filter-vault';
 import { getFile, type FileRow } from './rows';
 import type { Sql } from './sql';
 import { textHash } from './text-hash';
@@ -29,6 +29,11 @@ export const REMOVED_KEEP = 2000;
  */
 export const BATCH_WORK = 5_000_000;
 /**
+ * What looking at one file counts for in `tick`, in the same units, by whatever filter: its row, its facts and who
+ * sees it cost time that no budget counts, and a strict filter has no budget. Measured: 25 µs, and a unit 0.1 µs.
+ */
+const LOOK_WORK = 250;
+/**
  * As BATCH_WORK, for the batch of one changed file (every edit anyone makes): one person's subscriptions together.
  * At the slowest unit measured, a quarter of a second for each person, at most, every time a file changes.
  */
@@ -44,6 +49,88 @@ export const TEXT_HASH_MAX = 1_000_000;
  * worked out again as they're next asked for.
  */
 const TEXT_HASHES_KEPT = 20_000;
+
+/**
+ * How long after a name a filter asked for changed its subscription is looked at again: names change in bursts
+ * (a folder moved, a vault sent for the first time), and each look reads the row of every file.
+ */
+export const NAMES_WAIT_MS = 60_000;
+/** As NAMES_WAIT_MS, for a subscription whose notes link to more names than are kept: any name's change may be one of them. */
+export const LINKS_WAIT_ALL_MS = 10 * 60_000;
+/** As LINKS_WAIT_ALL_MS, where the names come from elsewhere, so that every note must be worked out again. */
+export const NAMES_WAIT_ALL_MS = 60 * 60_000;
+/**
+ * How far apart the first looks of subscriptions from before names were kept are: the first name that changes after
+ * the server's update is news to all of them, and one after another would leave no time for anything else.
+ */
+export const FIRST_LOOKS_APART_MS = 5_000;
+/** Names of each kind kept for a subscription (`keepNames`), a row each. */
+export const NAMES_KEPT = 1000;
+/**
+ * Names that wait for a subscription's next look, a row each, written and deleted again; past it the look is at every
+ * note. Far fewer than NAMES_KEPT: ten rows written cost more than looking at ten thousand notes does.
+ */
+export const NAMES_DUE = 10;
+
+/*
+	──────────────────────────────
+	       What names lead to
+	──────────────────────────────
+	A link's answer changes when a file begins or ceases to go by its name, though the note holding the link stays
+	as it is. So what was asked for is kept beside the notes a place passed through, in `sub_deps`. On an item's
+	file id:
+
+	    place:<name>   its place link asked for it (a note's name, or an alias)
+
+	and on file id '', for the subscription as a whole, names in lower case:
+
+	    link:<name>    a note's own links or properties hold the name, and its filter or formulas followed it:
+	                   when it changes, only the notes that hold it are worked out again (`lookAtHolders`)
+	    name:<name>    asked for by a note that doesn't hold it (the filter's own `link("Family")`, a link in another
+	                   note): every note is worked out again
+	    link:*, name:* more than NAMES_KEPT of them: any name may be one
+	    names          they're kept: without this row, any name may be one of them
+	    due:<name>     it changed, and the look `recheck_at` waits for is at the notes that hold it
+	    due:*          … at every note
+
+	→ KEY: a save changes no name. It looks up the note's own aliases, and only when what it says of itself changed.
+	→ NOTE: an older server ignores these rows, and drops a subscription's when it registers it again. It doesn't add the
+	  names of what it works out: after a server was rolled back and brought forward, a note saved in between may keep its
+	  answer until it, or the view, changes, as every note did before.
+*/
+const PLACE = 'place:';
+const LINK = 'link:';
+const NAME = 'name:';
+const NAMES_KNOWN = 'names';
+const DUE = 'due:';
+const ANY = '*';
+
+/** What a place link's target is kept as: the name of the note it may lead to, and all of it, which may be an alias. */
+const placeKeys = (target: string): string[] => [PLACE + withoutMd(lastPart(target)), PLACE + target.toLowerCase()];
+/** A file's name in lower case, without a note's `.md`. */
+const withoutMd = (name: string) => name.toLowerCase().replace(/\.md$/, '');
+
+/**
+ * The file names a note's own links and properties may lead to, and its own, in lower case, as a filter asks for them
+ * (ReaderVault's `asked`). Any text counts, since `file(Group)` follows one that isn't written as a link. A way of
+ * writing a link that this misses costs work, not answers: its name is then kept as one the note doesn't hold.
+ */
+function namesHeld(row: FileRow): Set<string> {
+	// Its own name too: `file.asLink()` asks for it.
+	const held = new Set([lastPart(row.path).toLowerCase()]);
+	const facts = factsOf(row) ?? EMPTY_FACTS;
+	const add = (target: string) => {
+		const name = lastPart(target.split(/[#|]/, 1)[0].trim()).toLowerCase();
+		if (!name) return;
+		for (const stored of [...storedNames(name), ...storedNames(`${name}.md`)]) held.add(stored);
+	};
+	const visit = (value: unknown): void => {
+		if (typeof value === 'string') add(value.startsWith('[[') && value.endsWith(']]') ? value.slice(2, -2) : value);
+		else if (typeof value === 'object' && value !== null) Object.values(value).forEach(visit);
+	};
+	[facts.links, facts.embeds, facts.properties].forEach(visit);
+	return held;
+}
 
 /** A note's `textHash` as last worked out (`hashOf`). */
 interface KeptHash {
@@ -86,6 +173,10 @@ interface Compiled {
 	offsetAt: (instant: number) => number;
 	/** The file `spec.base` named when last looked up (null: none the subscriber may see), for `touched`. */
 	baseId: string | null;
+	/** What it asked for in this batch, as `sub_deps` keeps it (`link:<name>`, `name:<name>`), until `keepNames`. */
+	asked: Set<string>;
+	/** At most how many names were written down for its next look (`lookLater`), as far as this server knows. */
+	waiting: number;
 }
 
 export interface SubscriptionAnswer {
@@ -129,11 +220,18 @@ export interface SubscriptionPorts {
 	/** Where the person sees the file (its owner's name added after a name clash); its stored path if not given. */
 	path?(person: string, row: FileRow): string;
 	/**
-	 * Where a note's place link leads, for this person: the place (null when there's none they may read) and
-	 * the ids of the notes passed on the way, whose changes change the answer. `locationProps`: the
-	 * subscription's names for the place property (`Location` alone when absent).
+	 * Where a note's place link leads, for this person: the place (null when there's none they may read), the
+	 * ids of the notes passed on the way, whose changes change the answer, and the link targets followed (`asked`).
+	 * `locationProps`: the subscription's names for the place property (`Location` alone when absent). `found`:
+	 * what this batch's links led to so far, for the port to fill.
 	 */
-	linked?(person: string, row: FileRow, properties: Record<string, unknown>, locationProps?: readonly string[]): { place: Place | null; via: string[] };
+	linked?(
+		person: string,
+		row: FileRow,
+		properties: Record<string, unknown>,
+		locationProps: readonly string[] | undefined,
+		found: Map<string, LocationNote | null>
+	): { place: Place | null; via: string[]; asked: string[] };
 }
 
 /** Notes in `change` what became of one file in this request: its latest state alone, however often it changed. */
@@ -157,7 +255,8 @@ function latest(change: SubscriptionChange, what: 'added' | 'changed' | 'removed
  * the subscriber). Filters with `today()` are checked again at the subscriber's midnight.
  *
  * → NOTE: a lenient filter may read other files (a link's file, `file()`, its base). A change to its base works the
- *   subscription out again; a change to any other file it read is seen when the matched file itself changes, at
+ *   subscription out again, and so, a little later, does a change to which file a name it asked for leads to
+ *   (`renamed`). A change to what is IN any other file it read is seen when the matched file itself changes, at
  *   the next midnight recheck (a filter with a formula or `today()`), or when the device subscribes again.
  */
 export class Subscriptions {
@@ -180,11 +279,19 @@ export class Subscriptions {
 	private readonly hashes = new Map<string, string | null>();
 	/** The files lenient filters read in this batch, by file id and the path its reader sees (`lenientFileOf`). */
 	private readonly files = new Map<string, FilterFile>();
+	/** The notes place links led to in this batch (`SubscriptionPorts.linked`). */
+	private readonly places = new Map<string, LocationNote | null>();
+	/** Every live file, for a batch that works subscriptions out over the whole vault (`recheckAll`). */
+	private live: FileRow[] | null = null;
+	/** The file names asked for by the evaluation under way. */
+	private readonly asking = new Set<string>();
 	/** Whether the evaluations under way go over the whole vault (`batchWork`) or one changed file (`touchWork`). */
 	private wide = false;
 	/** The work one person's lenient subscriptions may do together in a batch (BATCH_WORK, TOUCH_WORK); a test may lower them. */
 	batchWork = BATCH_WORK;
 	touchWork = TOUCH_WORK;
+	/** Names of each kind kept per subscription (NAMES_KEPT); a test may lower it. */
+	namesKept = NAMES_KEPT;
 	/** The longest note text given a `textHash` (TEXT_HASH_MAX); a test may lower it. */
 	textHashMax = TEXT_HASH_MAX;
 	/** Each note's `textHash` as of its latest log entry, by file id: kept from batch to batch (`hashOf`). */
@@ -203,8 +310,7 @@ export class Subscriptions {
 		const existing = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM subscriptions WHERE device_id = ? AND sub_id != ?', device, spec.id)[0].n;
 		if (existing >= SUBS_PER_DEVICE) throw new SyncError('too-large');
 		if (spec.zone && zoneOffsetAt(spec.zone, 0) === null) throw new SyncError('bad-request', undefined, { error: `unknown time zone ${spec.zone}` });
-		// A formula may read the date too, in the filter or as a property.
-		const recheck = dependsOnTime(parsed.value) || formulaProps(spec).length ? midnightAfter(this.ports.now(), spec) : null;
+		const recheck = nextByDate(parsed.value, spec, this.ports.now());
 		this.sql.tx(() => {
 			const old = this.sql.all<{ version: number }>('SELECT version FROM subscriptions WHERE device_id = ? AND sub_id = ?', device, spec.id)[0];
 			this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ?', device, spec.id);
@@ -233,6 +339,7 @@ export class Subscriptions {
 					const found = this.evaluate(sub, row);
 					if (found) this.store(sub, row.file_id, found.item, found.via);
 				}
+				this.keepNames(sub, true);
 			} finally {
 				this.wide = false;
 			}
@@ -336,7 +443,7 @@ export class Subscriptions {
 		const row = getFile(this.sql, fileId);
 		for (const sub of this.all()) {
 			if (this.isBaseOf(sub, fileId, row)) this.recheckAll(sub);
-			else this.check(sub, fileId, row);
+			else this.look(sub, fileId, row);
 		}
 		const dependents = this.sql.all<{ device_id: string; sub_id: string; file_id: string }>(
 			'SELECT DISTINCT device_id, sub_id, file_id FROM sub_deps WHERE dep_id = ? AND file_id != ?',
@@ -345,22 +452,137 @@ export class Subscriptions {
 		);
 		for (const d of dependents) {
 			const sub = this.load(d.device_id, d.sub_id);
-			if (sub) this.check(sub, d.file_id, getFile(this.sql, d.file_id));
+			if (sub) this.look(sub, d.file_id, getFile(this.sql, d.file_id));
 		}
 	}
 
-	/** Filters with dates whose midnight has come: worked out again over every file. */
+	/**
+	 * Which file a name leads to changed: a file was made, moved, renamed or deleted, or somebody begins or ceases to
+	 * see it. Items whose place link asked for the name (or for one of the note's aliases) are looked at now; a
+	 * subscription whose filter asked for it a little later, once for all the names that changed until then
+	 * (`lookLater`).
+	 * → KEY (security): only for who sees the file, or did (`person`: they alone were told). To anyone else it must
+	 *   not even show that something was worked out again.
+	 * @param paths - where the file is and was; none when only its aliases, or what its place reads, changed
+	 * @param person - whom alone it changed for; null for all who see the file
+	 */
+	renamed(fileId: string, paths: readonly string[], person: string | null): void {
+		const row = getFile(this.sql, fileId);
+		if (!row) return;
+		const names = [...new Set(paths.map((path) => lastPart(path).toLowerCase()))];
+		const told = new Map<string, boolean>();
+		const tells = (sub: Compiled): boolean => {
+			const { person_id: who, device_id: device } = sub.row;
+			if (person !== null) return who === person;
+			const k = key(device, who);
+			if (!told.has(k)) told.set(k, this.ports.level(who, row, device) !== 'hidden');
+			return told.get(k)!;
+		};
+		const of = (d: { device_id: string; sub_id: string }): Compiled | null => {
+			const sub = this.load(d.device_id, d.sub_id);
+			return sub && tells(sub) ? sub : null;
+		};
+		const having = (dep: string) => this.sql.all<{ device_id: string; sub_id: string; file_id: string }>('SELECT device_id, sub_id, file_id FROM sub_deps WHERE dep_id = ?', dep);
+
+		// What places wait for is there at once.
+		this.freshBatch();
+		const aliases = aliasesOf(factsOf(row)?.properties ?? {}).map((alias) => alias.toLowerCase());
+		const items = new Map<string, { device_id: string; sub_id: string; file_id: string }>();
+		for (const place of new Set([...names.map(withoutMd), ...aliases])) for (const d of having(PLACE + place)) items.set(key(key(d.device_id, d.sub_id), d.file_id), d);
+		for (const d of items.values()) {
+			const sub = d.file_id === fileId ? null : of(d);
+			if (sub) this.look(sub, d.file_id, getFile(this.sql, d.file_id));
+		}
+
+		if (!names.length) return;
+		const later = (rows: { device_id: string; sub_id: string }[], due: string[], wait: number) => {
+			for (const d of rows) {
+				const sub = of(d);
+				if (sub) this.lookLater(sub, due, wait);
+			}
+		};
+		const unknown = this.sql.all<{ device_id: string; sub_id: string }>(
+			"SELECT device_id, sub_id FROM subscriptions s WHERE NOT EXISTS (SELECT 1 FROM sub_deps d WHERE d.device_id = s.device_id AND d.sub_id = s.sub_id AND d.file_id = '' AND d.dep_id = ?) ORDER BY rowid",
+			NAMES_KNOWN
+		);
+		// Always in the same order, so that the next name that changes moves none of them forward.
+		unknown.forEach((d, i) => later([d], [ANY], NAMES_WAIT_MS + i * FIRST_LOOKS_APART_MS));
+		later(names.flatMap((name) => having(NAME + name)), [ANY], NAMES_WAIT_MS);
+		// Whatever else the name is to one of these, it's a look at every note, and so waits the longest.
+		const any = having(NAME + ANY);
+		const every = new Set(any.map((d) => key(d.device_id, d.sub_id)));
+		const holding = (dep: string) => having(dep).filter((d) => !every.has(key(d.device_id, d.sub_id)));
+		later(any, [ANY], NAMES_WAIT_ALL_MS);
+		for (const name of names) later(holding(LINK + name), [name], NAMES_WAIT_MS);
+		later(holding(LINK + ANY), names, LINKS_WAIT_ALL_MS);
+	}
+
+	/**
+	 * Has a subscription looked at again within `wait`: at the notes that hold the names in `due`, or at every one
+	 * (ANY). The first change of a burst sets the time, and the others join it.
+	 */
+	private lookLater(sub: Compiled, due: string[], wait: number): void {
+		const { device_id: device, sub_id: subId } = sub.row;
+		for (const name of due) {
+			// Past so many it will be a look at every note anyway (`tick`): no more of them are written.
+			if (sub.waiting > NAMES_DUE && this.keeps(sub, DUE + ANY)) break;
+			const last = name === ANY || ++sub.waiting > NAMES_DUE;
+			if (last) sub.waiting = Number.POSITIVE_INFINITY;
+			this.sql.run("INSERT OR IGNORE INTO sub_deps (device_id, sub_id, file_id, dep_id) VALUES (?, ?, '', ?)", device, subId, DUE + (last ? ANY : name));
+		}
+		const at = this.ports.now() + wait;
+		this.sql.run('UPDATE subscriptions SET recheck_at = ? WHERE device_id = ? AND sub_id = ? AND (recheck_at IS NULL OR recheck_at > ?)', at, device, subId, at);
+	}
+
+	/**
+	 * Subscriptions whose time has come: the midnight of a filter with dates, or some time after a name changed (`lookLater`).
+	 * → KEY: every request waits for a tick, so one does no more than about `batchWork`, and at least one subscription.
+	 *   It's counted, not timed: a Durable Object's clock stands still while it works.
+	 */
 	tick(): void {
 		this.freshBatch();
 		const now = this.ports.now();
-		for (const r of this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE recheck_at IS NOT NULL AND recheck_at <= ?', now)) {
+		let spent = 0;
+		for (const r of this.sql.all<SubRow>('SELECT * FROM subscriptions WHERE recheck_at IS NOT NULL AND recheck_at <= ? ORDER BY recheck_at', now)) {
+			// The rest stay due, for the next tick, which `nextDue` asks for at once.
+			if (spent >= this.batchWork) break;
 			const sub = this.load(r.device_id, r.sub_id);
 			if (!sub) continue;
-			const next = midnightAfter(now, sub.spec);
+			// Each has the work a registration has. Sharing it, the last would run out and answer what a new one wouldn't.
+			this.budgets.clear();
+			sub.waiting = 0;
+			const next = nextByDate(sub.ast, sub.spec, now);
 			this.sql.run('UPDATE subscriptions SET recheck_at = ? WHERE device_id = ? AND sub_id = ?', next, r.device_id, r.sub_id);
 			sub.row.recheck_at = next;
-			this.recheckAll(sub);
+			const due = this.kept(sub).filter((dep) => dep.startsWith(DUE));
+			for (const dep of due) this.sql.run("DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = '' AND dep_id = ?", r.device_id, r.sub_id, dep);
+			// A midnight may be what it waited for, or have gone by meanwhile.
+			const midnight = nextByDate(sub.ast, sub.spec, r.recheck_at! - 1);
+			const whole = !due.length || due.length > NAMES_DUE || due.includes(DUE + ANY) || (midnight !== null && midnight <= now);
+			if (whole) this.recheckAll(sub);
+			else this.lookAtHolders(sub, new Set(due.map((dep) => dep.slice(DUE.length))));
+			// Either way it went through every file.
+			spent += this.everyFile().length * LOOK_WORK;
+			for (const { left } of this.budgets.values()) spent += this.batchWork - left;
 		}
+		this.live = null;
+	}
+
+	/** Checks the notes whose own links or properties hold one of `names` again. */
+	private lookAtHolders(sub: Compiled, names: ReadonlySet<string>): void {
+		this.wide = true;
+		try {
+			for (const row of this.everyFile()) {
+				if ([...namesHeld(row)].some((name) => names.has(name))) this.look(sub, row.file_id, row);
+			}
+		} finally {
+			this.wide = false;
+		}
+	}
+
+	/** Every live file's row, read once in a batch. */
+	private everyFile(): FileRow[] {
+		return (this.live ??= this.sql.all<FileRow>('SELECT * FROM files WHERE deleted = 0'));
 	}
 
 	/** A device now sees other folders: each of its subscriptions is worked out again, with changes sent as usual. */
@@ -374,17 +596,59 @@ export class Subscriptions {
 
 	/** Checks every file again against one subscription: those it holds, and every file there is. */
 	private recheckAll(sub: Compiled): void {
-		const ids = new Set([
-			...this.sql.all<{ file_id: string }>('SELECT file_id FROM sub_items WHERE device_id = ? AND sub_id = ?', sub.row.device_id, sub.row.sub_id).map((x) => x.file_id),
-			...this.sql.all<{ file_id: string }>('SELECT file_id FROM files WHERE deleted = 0').map((x) => x.file_id)
-		]);
+		const held = new Map(
+			this.sql
+				.all<{ file_id: string; sig: string }>('SELECT file_id, sig FROM sub_items WHERE device_id = ? AND sub_id = ?', sub.row.device_id, sub.row.sub_id)
+				.map((x) => [x.file_id, x.sig])
+		);
+		const live = new Map(this.everyFile().map((row) => [row.file_id, row]));
 		const was = this.wide;
 		this.wide = true;
 		try {
-			for (const id of ids) this.check(sub, id, getFile(this.sql, id));
+			for (const id of new Set([...held.keys(), ...live.keys()])) this.check(sub, id, live.get(id) ?? null, held.get(id) ?? null);
+			this.keepNames(sub, true);
 		} finally {
 			this.wide = was;
 		}
+	}
+
+	/** Whether one thing is among them (`kept`). */
+	private keeps(sub: Compiled, dep: string): boolean {
+		return this.sql.all("SELECT 1 FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = '' AND dep_id = ?", sub.row.device_id, sub.row.sub_id, dep).length > 0;
+	}
+
+	/** What `sub_deps` keeps for a subscription as a whole (see the section "What names lead to"). */
+	private kept(sub: Compiled): string[] {
+		return this.sql
+			.all<{ dep_id: string }>("SELECT dep_id FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = ''", sub.row.device_id, sub.row.sub_id)
+			.map((r) => r.dep_id);
+	}
+
+	/**
+	 * Writes down the names a subscription asked for in this batch (see the section "What names lead to").
+	 * @param whole - they come from a look at every file, so names kept before and not asked for now go
+	 */
+	private keepNames(sub: Compiled, whole: boolean): void {
+		const { device_id: device, sub_id: subId } = sub.row;
+		const asked = [...sub.asked];
+		sub.asked.clear();
+		if (!whole) {
+			const has = (dep: string) => this.keeps(sub, dep);
+			// Until it's looked at as a whole, any name may be one of its.
+			if (!has(NAMES_KNOWN) || asked.every((dep) => has(dep) || has(dep.slice(0, LINK.length) + ANY))) return;
+		}
+		const before = this.kept(sub);
+		// Files left out as the work ran out may have asked for what was kept before.
+		const partly = !whole || (this.budgets.get(this.budgetOf(sub))?.left ?? 0) < 0;
+		const wanted = new Set([NAMES_KNOWN, ...asked, ...before.filter((dep) => partly || dep.startsWith(DUE))]);
+		for (const kind of [LINK, NAME]) {
+			const names = [...wanted].filter((dep) => dep.startsWith(kind));
+			if (names.length <= this.namesKept && !wanted.has(kind + ANY)) continue;
+			for (const dep of names) wanted.delete(dep);
+			wanted.add(kind + ANY);
+		}
+		for (const dep of before) if (!wanted.has(dep)) this.sql.run("DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = '' AND dep_id = ?", device, subId, dep);
+		for (const dep of wanted) if (!before.includes(dep)) this.sql.run("INSERT INTO sub_deps (device_id, sub_id, file_id, dep_id) VALUES (?, ?, '', ?)", device, subId, dep);
 	}
 
 	nextDue(): number | null {
@@ -418,8 +682,20 @@ export class Subscriptions {
 
 	// ── Inside ──
 
-	private check(sub: Compiled, fileId: string, row: FileRow | null): void {
-		const before = this.sql.all<{ sig: string }>('SELECT sig FROM sub_items WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId)[0];
+	/** Checks one file against a subscription, and keeps the names it asked for. */
+	private look(sub: Compiled, fileId: string, row: FileRow | null): void {
+		this.check(sub, fileId, row);
+		if (sub.asked.size) this.keepNames(sub, false);
+	}
+
+	/** @param held - the signature of the item kept for the file, null for none; looked up when not given */
+	private check(sub: Compiled, fileId: string, row: FileRow | null, held?: string | null): void {
+		const before =
+			held === undefined
+				? this.sql.all<{ sig: string }>('SELECT sig FROM sub_items WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId)[0]
+				: held === null
+					? undefined
+					: { sig: held };
 		const found = row ? this.evaluate(sub, row) : null;
 		const item = found?.item ?? null;
 		if (!before && !item) return;
@@ -522,9 +798,19 @@ export class Subscriptions {
 
 	/**
 	 * The item a file contributes to a subscription, and the notes its linked location passed through; null when
-	 * it doesn't match or the subscriber can't read it.
+	 * it doesn't match or the subscriber can't read it. The names it asked for join `sub.asked`.
 	 */
 	private evaluate(sub: Compiled, row: FileRow): { item: SubscriptionItem; via: string[] } | null {
+		this.asking.clear();
+		const found = this.evaluated(sub, row);
+		if (this.asking.size) {
+			const held = namesHeld(row);
+			for (const name of this.asking) sub.asked.add((held.has(name) ? LINK : NAME) + name);
+		}
+		return found;
+	}
+
+	private evaluated(sub: Compiled, row: FileRow): { item: SubscriptionItem; via: string[] } | null {
 		if (row.deleted || this.ports.inLane?.(row)) return null;
 		if (this.ports.level(sub.row.person_id, row, sub.row.device_id) === 'hidden') return null;
 		// Lenient: a note whose facts can't be trusted is still matched, by its path (filter-vault.ts, lenientFactsOf).
@@ -563,9 +849,9 @@ export class Subscriptions {
 			const hash = this.hashOf(row.file_id, text);
 			if (hash !== null) item.textHash = hash;
 		}
-		const linked = this.ports.linked?.(sub.row.person_id, row, facts.properties, sub.spec.locationProps) ?? { place: null, via: [] };
+		const linked = this.ports.linked?.(sub.row.person_id, row, facts.properties, sub.spec.locationProps, this.places) ?? { place: null, via: [], asked: [] };
 		if (linked.place) item.linkedLocation = linked.place;
-		return { item, via: linked.via };
+		return { item, via: [...linked.via, ...linked.asked.flatMap(placeKeys)] };
 	}
 
 	/** Starts a batch of evaluations: what the last one learned of the vault may be out of date. */
@@ -576,6 +862,8 @@ export class Subscriptions {
 		this.budgets.clear();
 		this.hashes.clear();
 		this.files.clear();
+		this.places.clear();
+		this.live = null;
 	}
 
 	/**
@@ -636,12 +924,13 @@ export class Subscriptions {
 				this.names,
 				(row) => this.ports.level(person, row, device) !== 'hidden',
 				(row) => this.ports.path?.(person, row) ?? row.path,
-				(fileId) => this.ports.text(fileId)
+				(fileId) => this.ports.text(fileId),
+				(name) => this.asking.add(name)
 			);
 			this.vaults.set(key(device, person), vault);
 		}
 		// Shared by all of a person's subscriptions, on all their devices: many subscriptions get no more work than one.
-		const budget = key(person, this.wide ? 'vault' : 'file');
+		const budget = this.budgetOf(sub);
 		let work = this.budgets.get(budget);
 		if (!work) {
 			work = new WorkBudget(this.wide ? this.batchWork : this.touchWork);
@@ -657,6 +946,11 @@ export class Subscriptions {
 		if (!this.formulas.has(known)) this.formulas.set(known, formulasOf(base.row));
 		ctx.formulas = this.formulas.get(known);
 		return ctx;
+	}
+
+	/** The budget a subscription's work is taken from in this batch: its person's, for the whole vault or one file. */
+	private budgetOf(sub: Compiled): string {
+		return key(sub.row.person_id, this.wide ? 'vault' : 'file');
 	}
 
 	/**
@@ -705,7 +999,7 @@ export class Subscriptions {
 		this.sql.run('UPDATE subscriptions SET skipped = ? WHERE device_id = ? AND sub_id = ?', JSON.stringify(sub.skipped), sub.row.device_id, sub.row.sub_id);
 	}
 
-	/** Records which notes an item's linked location passed through (written only when they change). */
+	/** Records which notes an item's linked location passed through, and what it asked for (written only when they change). */
 	private setDeps(sub: Compiled, fileId: string, via: string[]): void {
 		const stored = this.sql
 			.all<{ dep_id: string }>('SELECT dep_id FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId)
@@ -779,7 +1073,7 @@ export class Subscriptions {
 		const parsed = parseFilter(spec.filter, 'subscription', { lenient });
 		const ast: FilterAst = parsed.ok ? parsed.value : { and: [] };
 		const skipped = lenient ? [...new Set([...skippedLeaves(ast), ...storedList(row.skipped)])] : [];
-		const c: Compiled = { row, spec, ast, unread: !parsed.ok, lenient, skipped, offsetAt: offsetsOf(spec), baseId: null };
+		const c: Compiled = { row, spec, ast, unread: !parsed.ok, lenient, skipped, offsetAt: offsetsOf(spec), baseId: null, asked: new Set(), waiting: 0 };
 		this.compiled.set(k, c);
 		return c;
 	}
@@ -797,6 +1091,12 @@ const signature = (item: SubscriptionItem) =>
 		...(item.linkedLocation ? [item.linkedLocation] : []),
 		...(item.textHash ? [{ textHash: item.textHash }] : [])
 	]);
+
+/** When a subscription is next worked out for the date's sake; null when it doesn't go by the date. */
+function nextByDate(ast: FilterAst, spec: SubscriptionSpec, now: number): number | null {
+	// A formula may read the date too, in the filter or as a property.
+	return dependsOnTime(ast) || formulaProps(spec).length ? midnightAfter(now, spec) : null;
+}
 
 /** A lenient subscription's properties named `formula.X`, worked out from its base's formulas (`formulaValues`). */
 const FORMULA = 'formula.';
@@ -927,12 +1227,14 @@ const offsetOf = (spec: SubscriptionSpec, at: number): number => (spec.zone ? (z
 
 /** The subscriber's next midnight: with a named zone, the offset at that midnight (it may differ from today's). */
 export function midnightAfter(now: number, spec: SubscriptionSpec): number {
-	let t = nextMidnight(now, offsetOf(spec, now));
-	if (spec.zone) {
-		// Across a daylight-saving change the offset at midnight differs from now's: settle on it.
-		for (let i = 0; i < 2; i++) t = nextMidnight(now, offsetOf(spec, t));
-	}
-	return t;
+	const offset = offsetOf(spec, now);
+	const midnight = nextMidnight(now, offset);
+	if (!spec.zone) return midnight;
+	// The clock may change before that midnight, which then comes an hour sooner or later.
+	const then = offsetOf(spec, midnight);
+	const moved = midnight + (offset - then) * 60_000;
+	// Unless it changes at midnight itself, to one o'clock: the day begins as it does.
+	return offsetOf(spec, moved) === then ? moved : midnight;
 }
 
 /** The next midnight in a time zone `zoneOffset` minutes ahead of UTC. */

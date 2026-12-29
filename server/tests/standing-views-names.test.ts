@@ -1,0 +1,608 @@
+import { expect, test } from 'bun:test';
+import { textOf, Y } from '@oxidian/notes';
+import { toBase64, type CommitOp, type CommitResult, type Principal, type SubscriptionSpec } from '@oxidian/protocol';
+import { FIRST_LOOKS_APART_MS, LINKS_WAIT_ALL_MS, NAMES_DUE, NAMES_KEPT, NAMES_WAIT_ALL_MS, NAMES_WAIT_MS } from '../src/core/subscriptions';
+import { VaultCore } from '../src/core/vault';
+import { bunSql } from '../src/local/bun-sql';
+
+/**
+ * A standing view whose filter follows links is looked at again when a name it asked for is made, moved, renamed, deleted, or
+ * begins or ends to be seen by who asks: within `NAMES_WAIT_MS`, once however many names changed, and never by a note
+ * whose name it didn't ask for. A place (`Location: [[Work]]`) is looked up again at once.
+ */
+function vault() {
+	const clock = { now: 1_800_000_000_000 };
+	const sql = bunSql();
+	const core = new VaultCore(sql, { conns: () => [], now: () => clock.now, noteLogMs: 0 });
+	const admin = core.setup('Anna', 'Laptop', 'AAAA');
+	const anna: Principal = { vault: 'v', person: admin.personId, device: admin.deviceId };
+	const claimed = core.claim(core.invite(anna, 'person'), 'Basia', 'Basia', 'BBBB');
+	const basia: Principal = { vault: 'v', person: claimed.personId, device: claimed.deviceId };
+	type Look = (sub: { row: { sub_id: string } }, names?: ReadonlySet<string>) => void;
+	const { subs } = core as unknown as { subs: Record<'recheckAll' | 'lookAtHolders', Look> };
+	const looks: string[] = [];
+	for (const [how, said] of [['recheckAll', 'every note'], ['lookAtHolders', 'holders']] as const) {
+		const look = subs[how].bind(subs);
+		subs[how] = (sub, names) => (looks.push(`${sub.row.sub_id}: ${said}`), look(sub, names));
+	}
+	const commit = (op: CommitOp, who = anna) => {
+		const [result] = core.commit(who, [op], [], null, false, true);
+		expect(result).toMatchObject({ ok: true });
+		return result as Extract<CommitResult, { ok: true }>;
+	};
+	return {
+		core,
+		sql,
+		anna,
+		basia,
+		commit,
+		/** The standing views looked at again since the last time this was asked, and at which notes. */
+		looks: () => looks.splice(0),
+		note: (path: string, text = '', who = anna) => commit(note(path, text), who),
+		move: (made: { fileId: string; version: number }, to: string) => commit({ op: 'rename', fileId: made.fileId, to, base: made.version }),
+		remove: (made: { fileId: string; version: number }) => commit({ op: 'delete', fileId: made.fileId, base: made.version }),
+		/** Lets the time go by after which what waits is looked at. */
+		wait: (ms = NAMES_WAIT_MS) => {
+			clock.now += ms;
+			core.tick();
+		},
+		/** The hold of new notes ends, which looks at each of them once more: whatever changes after is a name's doing. */
+		settle: () => {
+			clock.now += 3_600_000;
+			core.tick();
+		},
+		/** The standing answer's paths, and its version. */
+		stands: (id: string, who = anna) => {
+			const answer = core.subscription(who, id);
+			return { paths: answer.items.map((i) => i.path).sort(), version: answer.version };
+		},
+		/** Lets the time go by until then, and looks at what is due. */
+		waitUntil: (time: string) => {
+			clock.now = Date.parse(time);
+			core.tick();
+		},
+		due: () => sql.all<{ t: number | null }>('SELECT MIN(recheck_at) AS t FROM subscriptions')[0].t
+	};
+}
+
+const note = (path: string, text: string): CommitOp => {
+	const doc = new Y.Doc();
+	textOf(doc).insert(0, text);
+	const op: CommitOp = { op: 'note', path, update: toBase64(Y.encodeStateAsUpdate(doc)), mtime: 1 };
+	doc.destroy();
+	return op;
+};
+const group = (link: string) => `---\nGroup: "[[${link}]]"\n---\n`;
+const view = (filter: string, more: Partial<SubscriptionSpec> = {}): SubscriptionSpec => ({ id: 'view', filter, lenient: true, ...more });
+const FAMILY = view('Group == link("Family")');
+
+test('a link’s target made, moved, renamed and deleted: the view follows, though its notes never changed', () => {
+	const { core, anna, note, move, remove, wait, settle, stands } = vault();
+	note('People/Bo.md', group('Groups/Family'));
+	note('People/Cy.md', group('Friends'));
+	settle();
+	core.subscribe(anna, FAMILY);
+	expect(stands('view').paths).toEqual([]);
+
+	const family = note('Groups/Family.md');
+	wait();
+	expect(stands('view').paths).toEqual(['People/Bo.md']);
+	// Elsewhere, the filter's own link still finds it, and Bo's no longer does.
+	const moved = move(family, 'Old/Family.md');
+	wait();
+	expect(stands('view').paths).toEqual([]);
+	const back = move(moved, 'Groups/Family.md');
+	wait();
+	expect(stands('view').paths).toEqual(['People/Bo.md']);
+	const renamed = move(back, 'Groups/Kin.md');
+	wait();
+	expect(stands('view').paths).toEqual([]);
+	const again = move(renamed, 'Groups/Family.md');
+	wait();
+	remove(again);
+	wait();
+	expect(stands('view').paths).toEqual([]);
+});
+
+test('every other way a filter follows a link: hasLink, linksTo, asFile, file() and a base’s formula', () => {
+	const { core, anna, note, wait, settle, stands } = vault();
+	note('People/Bo.md', `${group('Groups/Family')}[[Groups/Family]]\n`);
+	settle();
+	const ways = {
+		hasLink: 'file.hasLink("Groups/Family") && file.folder == "People" && file("Family")',
+		asFile: 'Group.asFile().name == "Family"',
+		file: 'file(Group).folder == "Groups"',
+		linksTo: 'Group.linksTo(file("Groups/Family"))'
+	};
+	for (const [id, filter] of Object.entries(ways)) core.subscribe(anna, view(filter, { id }));
+	const before = Object.keys(ways).map((id) => stands(id).paths);
+	note('Groups/Family.md');
+	wait();
+	const after = Object.keys(ways).map((id) => stands(id).paths);
+	for (const id of Object.keys(ways)) core.subscribe(anna, view(ways[id as keyof typeof ways], { id: `${id}-new` }));
+	expect(after).toEqual(Object.keys(ways).map((id) => stands(`${id}-new`).paths));
+	expect(after).not.toEqual(before);
+});
+
+test('no other note makes it look, however many are saved, made or moved', () => {
+	const { core, anna, note, move, wait, looks, due } = vault();
+	note('People/Bo.md', group('Groups/Family'));
+	core.subscribe(anna, FAMILY);
+	core.subscribe(anna, view('Kind == "event"', { id: 'plain' }));
+	for (let i = 0; i < 20; i++) move(note(`Notes/${i}.md`, 'Kind: event'), `Other/${i}.md`);
+	const { fileId } = note('People/Di.md', group('Groups/Family'));
+	for (let i = 0; i < 20; i++) core.widgetCommand(anna, { t: 'set-properties', fileId, set: { Note: String(i) } });
+	expect(due()).toBeNull();
+	wait();
+	expect(looks()).toEqual([]);
+	// And one it did ask for makes the one view look, once.
+	const family = note('Groups/Family.md');
+	move(move(family, 'Family.md'), 'Groups/Family.md');
+	wait();
+	expect(looks()).toEqual(['view: holders']);
+	expect(due()).toBeNull();
+	wait();
+	expect(looks()).toEqual([]);
+});
+
+test('a name a note asks for only since it was saved counts too', () => {
+	const { core, anna, note, wait, settle, stands } = vault();
+	note('Groups/Family.md');
+	core.subscribe(anna, view('Group.asFile().name == "Kin"'));
+	note('People/Bo.md', group('Kin'));
+	settle();
+	note('Groups/Kin.md');
+	wait();
+	expect(stands('view').paths).toEqual(['People/Bo.md']);
+});
+
+test('what somebody may not see makes nobody look, and opening it up does', () => {
+	const { core, anna, basia, note, move, remove, wait, stands, looks, due } = vault();
+	core.setPathSetting(anna, 'folder', 'Closed', 'hidden');
+	note('People/Bo.md', group('Family'));
+	wait(3_600_000);
+	core.subscribe(basia, FAMILY);
+	const before = stands('view', basia);
+	expect(before.paths).toEqual(['People/Bo.md']);
+	core.subscribe(basia, view('Group.asFile()', { id: 'known' }));
+	const none = stands('known', basia);
+	expect(none.paths).toEqual([]);
+
+	const family = note('Closed/Family.md');
+	const moved = move(family, 'Closed/More/Family.md');
+	expect(due()).toBeNull();
+	remove(moved);
+	expect(due()).toBeNull();
+	note('Closed/Family.md');
+	wait(3_600_000);
+	expect(looks()).toEqual([]);
+	expect([stands('view', basia), stands('known', basia)]).toEqual([before, none]);
+
+	// Anna saw it all along: that Basia sees it now is no news to her view.
+	core.subscribe(anna, view('Group.asFile()', { id: 'annas' }));
+	core.setPathSetting(anna, 'folder', 'Closed', null);
+	wait(3_600_000);
+	wait();
+	expect(stands('known', basia).paths).toEqual(['People/Bo.md']);
+	expect(looks()).toEqual(['view: holders', 'known: holders']);
+	core.setPathSetting(anna, 'folder', 'Closed', 'hidden');
+	wait();
+	expect(stands('known', basia).paths).toEqual([]);
+});
+
+test('a view from before the names were kept looks once, and knows them from then on', () => {
+	const { core, sql, anna, note, wait, settle, stands, looks } = vault();
+	note('People/Bo.md', group('Groups/Family'));
+	settle();
+	core.subscribe(anna, FAMILY);
+	sql.run('DELETE FROM sub_deps');
+	note('Groups/Family.md');
+	wait();
+	expect(stands('view').paths).toEqual(['People/Bo.md']);
+	looks();
+	note('Notes/Else.md');
+	wait();
+	expect(looks()).toEqual([]);
+});
+
+test('a view that asks for more names than are kept looks at any name’s change, but seldom', () => {
+	const { core, sql, anna, note, wait, settle, stands, looks } = vault();
+	note('Hub.md');
+	note('Bo.md', group('N7'));
+	settle();
+	core.subscribe(anna, view('file.hasLink("Hub") || Group.asFile()'));
+	const each = 100;
+	for (let k = 0; k * each <= NAMES_KEPT; k++) note(`Index ${k}.md`, Array.from({ length: each }, (_, i) => `[[N${k * each + i}]]`).join(' '));
+	const kept = () => sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM sub_deps WHERE file_id = '' AND dep_id NOT LIKE 'due:%'")[0].n;
+	expect(kept()).toBeLessThan(5);
+	expect(stands('view').paths).toEqual([]);
+	note('Old/N7.md');
+	wait();
+	expect(looks()).toEqual([]);
+	wait(LINKS_WAIT_ALL_MS);
+	expect(looks()).toEqual(['view: holders']);
+	expect(stands('view').paths).toEqual(['Bo.md']);
+	expect(kept()).toBeLessThan(5);
+});
+
+test('… and so where the names come from elsewhere: then at every note', () => {
+	const { core, anna, note, wait, settle, stands, looks } = vault();
+	const { subs } = core as unknown as { subs: { namesKept: number } };
+	subs.namesKept = 2;
+	for (const name of ['Di', 'Ed', 'Flo']) {
+		note(`People/${name}.md`, `---\nBoss: "[[Boss of ${name}]]"\n---\n`);
+		note(`People/${name}'s friend.md`, group(name));
+	}
+	settle();
+	core.subscribe(anna, view('Group.asFile().properties.Boss.asFile()'));
+	note('People/Boss of Ed.md');
+	wait(LINKS_WAIT_ALL_MS);
+	expect(looks()).toEqual([]);
+	wait(NAMES_WAIT_ALL_MS);
+	expect(looks()).toEqual(['view: every note']);
+	expect(stands('view').paths).toEqual(["People/Ed's friend.md"]);
+});
+
+test('two people’s notes under one name: a link by the name one of them is shown with', () => {
+	const { core, anna, basia, note, wait, settle, stands } = vault();
+	core.setPathSetting(anna, 'folder', 'Groups', 'hidden');
+	note('Groups/Family.md');
+	note('People/Bo.md', group('Family (Basia)'));
+	settle();
+	core.subscribe(anna, view('Group.asFile()'));
+	expect(stands('view').paths).toEqual([]);
+	note('Groups/Family.md', '', basia);
+	settle();
+	wait();
+	expect(stands('view').paths).toEqual(['People/Bo.md']);
+});
+
+test('a filter that goes by the date keeps its midnight, and one that doesn’t gets none', () => {
+	const { core, anna, note, wait, due } = vault();
+	note('People/Bo.md', group('Groups/Family'));
+	core.subscribe(anna, view('Group == link("Family") && Due != today()'));
+	const midnight = due();
+	expect(midnight).not.toBeNull();
+	note('Groups/Family.md');
+	expect(due()!).toBeLessThan(midnight!);
+	wait();
+	expect(due()).toBe(midnight);
+	core.unsubscribe(anna, 'view');
+	core.subscribe(anna, FAMILY);
+	note('Elsewhere/Family.md');
+	expect(due()).not.toBeNull();
+	wait();
+	expect(due()).toBeNull();
+});
+
+test('a name that changes just before midnight doesn’t take the midnight’s look away', () => {
+	const { core, anna, note, wait, stands, looks, due } = vault();
+	core.subscribe(anna, view('Group.asFile() || Due == today()'));
+	const midnight = due()!;
+	const day = new Date(midnight).toISOString().slice(0, 10);
+	note('People/Cy.md', `---\nDue: ${day}\n---\n`);
+	note('People/Bo.md', group('Family'));
+	const until = midnight - 1_800_000_000_000;
+	wait(until - 1000);
+	expect(looks()).toEqual([]);
+	note('Family.md');
+	expect(due()).toBe(midnight);
+	wait(1000);
+	expect(stands('view').paths).toEqual(['People/Bo.md', 'People/Cy.md']);
+	expect(looks()).toEqual(['view: every note']);
+	expect(due()).toBe(midnight + 86_400_000);
+});
+
+test('a place: its note made, given another alias, or opened up, is there at once', () => {
+	const { core, anna, basia, note, wait } = vault();
+	note('Calendar/Standup.md', '---\nLocation: "[[Work]]"\n---\n');
+	note('Calendar/Visit.md', '---\nLocation: "[[Head Office]]"\n---\n');
+	core.setPathSetting(anna, 'folder', 'Closed', 'hidden');
+	wait(3_600_000);
+	const calendar: SubscriptionSpec = { id: 'cal', filter: 'file.inFolder("Calendar")' };
+	for (const who of [anna, basia]) core.subscribe(who, calendar);
+	const places = (who = anna) => core.subscription(who, 'cal').items.map((i) => (i as { linkedLocation?: { address: string } }).linkedLocation?.address ?? null);
+	const version = core.subscription(basia, 'cal').version;
+	expect(places()).toEqual([null, null]);
+	const work = note('Closed/Work.md', '---\nLocation: Vestergade 2\n---\n');
+	expect(places()).toEqual(['Vestergade 2', null]);
+	core.widgetCommand(anna, { t: 'set-properties', fileId: work.fileId, set: { aliases: 'Head Office' } });
+	expect(places()).toEqual(['Vestergade 2', 'Vestergade 2']);
+	expect([places(basia), core.subscription(basia, 'cal').version]).toEqual([[null, null], version]);
+	core.setPathSetting(anna, 'folder', 'Closed', null);
+	wait(3_600_000);
+	expect(places(basia)).toEqual(['Vestergade 2', 'Vestergade 2']);
+	core.setPathSetting(anna, 'folder', 'Closed', 'hidden');
+	expect(places(basia)).toEqual([null, null]);
+});
+
+test('only the notes that hold the name are looked at, unless a note asked for one it doesn’t hold', () => {
+	const { core, anna, note, wait, settle, looks, stands } = vault();
+	const boss = note('People/Ada.md', '---\nBoss: "[[Bo]]"\n---\n');
+	note('People/Cy.md', group('Ada'));
+	settle();
+	core.subscribe(anna, view('Group.asFile()', { id: 'own' }));
+	// Cy's answer goes by what Ada's note holds.
+	core.subscribe(anna, view('Group.asFile().properties.Boss.asFile()', { id: 'far' }));
+	looks();
+	note('People/Bo.md');
+	wait();
+	expect(looks()).toEqual(['far: every note']);
+	expect([stands('own').paths, stands('far').paths]).toEqual([['People/Cy.md'], ['People/Cy.md']]);
+	core.commit(anna, [{ op: 'delete', fileId: boss.fileId, base: boss.version }]);
+	wait();
+	expect(looks().sort()).toEqual(['far: holders', 'own: holders']);
+	expect([stands('own').paths, stands('far').paths]).toEqual([[], []]);
+});
+
+test('whatever happens to the notes, a standing view says in the end what a new one says', () => {
+	const FILTERS = [
+		'Group == link("Family")',
+		'Group != link("Groups/Family")',
+		'Group == Other',
+		'Group == file.asLink()',
+		'Group.asFile()',
+		'Group.asFile().properties.Group.asFile()',
+		'file(Other).folder == "Groups"',
+		'file.hasLink("Family")',
+		'file.hasLink(Group)',
+		'[Group, Other].contains(link("Kin"))'
+	];
+	const said = new Set<string>();
+	for (let seed = 1; seed <= 12; seed++) {
+		const { core, anna, basia, wait, stands } = vault();
+		let state = seed * 7919;
+		const pick = <T>(from: readonly T[]): T => from[(state = (state * 48271) % 2147483647) % from.length];
+		const NAMES = ['Family', 'Kin', 'Bo', 'Family (Basia)'];
+		const FOLDERS = ['Groups', 'People', 'Closed', 'Closed/Groups'];
+		const text = () => `---\nGroup: "[[${pick(['', 'Groups/'])}${pick(NAMES)}]]"\nOther: "${pick(['[[Kin]]', '[[Closed/Groups/Family|x]]', 'Family', '[[Bo#top]]'])}"\n---\n[[${pick(NAMES)}]]\n`;
+		core.setPathSetting(anna, 'folder', 'Closed', 'hidden');
+		for (const who of [anna, basia]) FILTERS.forEach((filter, i) => core.subscribe(who, view(filter, { id: `v${i}` })));
+		const live: { fileId: string; version: number; who: Principal }[] = [];
+		const attempt = (op: CommitOp, who: Principal) => {
+			const [result] = core.commit(who, [op], [], null, false, true);
+			return result.ok ? result : null;
+		};
+		for (let step = 0; step < 40; step++) {
+			const what = pick(['make', 'make', 'move', 'delete', 'edit', 'close', 'wait']);
+			const who = pick([anna, basia]);
+			const file = live.length ? pick(live) : null;
+			const at = `${pick(FOLDERS)}/${pick(NAMES)}.md`;
+			if (what === 'make') {
+				const made = attempt(note(at, text()), who);
+				if (made) live.push({ ...made, who });
+			} else if (what === 'close') core.setPathSetting(anna, 'folder', pick(FOLDERS), pick(['hidden', null]));
+			else if (what === 'wait') wait(pick([1000, NAMES_WAIT_MS, 600_000]));
+			else if (file && what === 'move') file.version = attempt({ op: 'rename', fileId: file.fileId, to: at, base: file.version }, file.who)?.version ?? file.version;
+			else if (file && what === 'edit') core.widgetCommand(file.who, { t: 'set-properties', fileId: file.fileId, set: { Group: `[[${pick(NAMES)}]]` } });
+			else if (file && attempt({ op: 'delete', fileId: file.fileId, base: file.version }, file.who)) live.splice(live.indexOf(file), 1);
+		}
+		// Holds end, then what waits is looked at.
+		for (let i = 0; i < 3; i++) wait(NAMES_WAIT_ALL_MS);
+		for (const who of [anna, basia])
+			for (const [i, filter] of FILTERS.entries()) {
+				const { paths } = stands(`v${i}`, who);
+				const fresh = core.subscribe(who, view(filter, { id: 'new' }));
+				said.add(`${filter}: ${fresh.items.length > 0}`);
+				expect({ seed, filter, paths }).toEqual({ seed, filter, paths: stands('new', who).paths });
+			}
+		expect(live.length).toBeGreaterThan(2);
+	}
+	// Each filter answered, and most of them both ways: with notes, and with none.
+	expect(said.size).toBeGreaterThan(FILTERS.length * 1.5);
+});
+
+test('views that are due together have as much work each as a new one, some of them a tick later', () => {
+	const { core, anna, note, settle, wait, stands, due } = vault();
+	const { subs } = core as unknown as { subs: { batchWork: number } };
+	for (const folder of ['A', 'B', 'C']) for (let i = 0; i < 20; i++) note(`${folder}/Note ${i}.md`, '[[Family]]\n');
+	settle();
+	const views = ['A', 'B', 'C'].map((folder) => view(`file.folder == "${folder}" && file("Family").name == "Kin.md"`, { id: folder }));
+	const enough = (work: number) => {
+		subs.batchWork = work;
+		return !core.subscribe(anna, views[0]).skipped!.length;
+	};
+	// As much as one of them needs, and not much more.
+	expect(enough(100_000)).toBe(true);
+	let work = 100;
+	while (!enough(work)) work = Math.ceil(work * 1.1);
+	subs.batchWork = Math.ceil(work * 1.3);
+	for (const one of views) core.subscribe(anna, one);
+	note('Family.md');
+	settle();
+	expect(due()).not.toBeNull();
+	for (let ticks = 0; due() !== null && ticks < 5; ticks++) wait(0);
+	expect(due()).toBeNull();
+	for (const { id } of views) expect([stands(id).paths, core.subscription(anna, id).skipped]).toEqual([[], []]);
+});
+
+test('a view that asks for each file’s own name looks at the new file alone', () => {
+	const { core, anna, note, commit, wait, settle, looks, stands } = vault();
+	note('People/Bo.md');
+	settle();
+	core.subscribe(anna, view('file.asLink() == link("Bo") || file.asLink() == link("Table.base")'));
+	looks();
+	note('People/Cy.md');
+	wait();
+	expect(looks()).toEqual(['view: holders']);
+	// One that isn't a note holds its own name too.
+	commit({ op: 'put', path: 'List.base', base: null, hash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', size: 0, mtime: 1, chunks: [] });
+	wait();
+	expect(looks()).toEqual(['view: holders']);
+	expect(stands('view').paths).toEqual(['People/Bo.md']);
+});
+
+test('a folder of very many new notes writes down only a few of their names', () => {
+	const { core, sql, anna, note, wait, looks } = vault();
+	const { subs } = core as unknown as { subs: { namesKept: number } };
+	subs.namesKept = 5;
+	for (let i = 0; i < 7; i++) note(`People/P${i}.md`, group(`G${i}`));
+	core.subscribe(anna, view('Group.asFile()'));
+	wait(LINKS_WAIT_ALL_MS * 10);
+	looks();
+	const due = () => sql.all<{ dep_id: string }>("SELECT dep_id FROM sub_deps WHERE dep_id LIKE 'due:%'").length;
+	for (let i = 0; i < NAMES_DUE * 3; i++) note(`New/N${i}.md`);
+	expect(due()).toBe(NAMES_DUE + 1);
+	wait(LINKS_WAIT_ALL_MS);
+	expect([looks(), due()]).toEqual([['view: every note'], 0]);
+	// Counted anew.
+	note('New/One more.md');
+	expect(due()).toBe(1);
+});
+
+test('a person is removed: others’ links to their note, by the name it was shown with', () => {
+	const { core, anna, basia, note, wait, settle, stands } = vault();
+	const { personId, deviceId } = core.claim(core.invite(anna, 'person'), 'Cy', 'Cy', 'CCCC');
+	const cy: Principal = { vault: 'v', person: personId, device: deviceId };
+	core.setPathSetting(anna, 'folder', 'Groups', 'hidden');
+	note('Groups/Family.md');
+	note('Groups/Family.md', '', basia);
+	note('People/Bo.md', group('Family (Basia)'), cy);
+	core.setPathSetting(anna, 'folder', 'Groups', null);
+	settle();
+	core.subscribe(cy, view('Group.asFile()'));
+	expect(stands('view', cy).paths).toEqual(['People/Bo.md']);
+	core.removePerson(anna, basia.person);
+	wait();
+	expect(stands('view', cy).paths).toEqual([]);
+});
+
+test('a tick goes through only so many files, whatever the filter, and the next goes on where it stopped', () => {
+	const { core, anna, note, wait, settle, looks, due } = vault();
+	const { subs } = core as unknown as { subs: { batchWork: number } };
+	for (let i = 0; i < 20; i++) note(`Notes/${i}.md`, i ? 'Words' : group('Family'));
+	settle();
+	const ids = ['a', 'b', 'c', 'd'];
+	for (const id of ids) core.subscribe(anna, { id, filter: 'Due == today()' });
+	const midnight = due()!;
+	looks();
+	// Less than one of them takes, so each tick is at one.
+	subs.batchWork = 4000;
+	const oneByOne = (said: string) => {
+		for (const id of ids) {
+			expect(looks()).toEqual([`${id}: ${said}`]);
+			wait(0);
+		}
+		expect(looks()).toEqual([]);
+	};
+	wait(midnight - 1_800_003_600_000);
+	expect(due()).toBe(midnight);
+	oneByOne('every note');
+	expect(due()).toBe(midnight + 86_400_000);
+
+	for (const id of ids) core.subscribe(anna, view('Group.asFile()', { id }));
+	note('Family.md');
+	wait();
+	oneByOne('holders');
+	expect(due()).toBeNull();
+	// With work enough, all of them at once.
+	subs.batchWork = 1_000_000;
+	note('Old/Family.md');
+	wait();
+	expect(looks()).toEqual(ids.map((id) => `${id}: holders`));
+});
+
+test('views from before the names were kept have their first look one after another, however many names change', () => {
+	const { core, sql, anna, note, wait, looks, due } = vault();
+	const ids = ['a', 'b', 'c', 'd'];
+	for (const id of ids) core.subscribe(anna, { id, filter: 'Kind == "event"' });
+	sql.run('DELETE FROM sub_deps');
+	note('Notes/One.md');
+	wait();
+	for (const id of ids) {
+		expect(looks()).toEqual([`${id}: every note`]);
+		note(`Notes/After ${id}.md`);
+		wait(FIRST_LOOKS_APART_MS);
+	}
+	expect(looks()).toEqual([]);
+	expect(due()).toBeNull();
+});
+
+test('a place is found for each view by who asks, the names it reads places from, and the folder of the link', () => {
+	const { core, anna, basia, note, wait } = vault();
+	const event = note('Calendar/Standup.md', '---\nLocation: "[[Work]]"\n---\n');
+	core.setPathSetting(anna, 'folder', 'Closed', 'hidden');
+	note('Closed/Work.md', '---\nLocation: Vestergade 2\n---\n');
+	wait(3_600_000);
+	const calendar: SubscriptionSpec = { id: 'cal', filter: 'file.inFolder("Calendar")' };
+	const place = (who: Principal, id = 'cal') => core.subscription(who, id).items.map((i) => (i as { linkedLocation?: { address: string } }).linkedLocation?.address ?? null);
+	for (const who of [anna, basia]) core.subscribe(who, calendar);
+	// One save, looked at for both.
+	core.widgetCommand(anna, { t: 'set-properties', fileId: event.fileId, set: { Note: 'x' } });
+	expect([place(anna), place(basia)]).toEqual([['Vestergade 2'], [null]]);
+
+	// Only a note with a place goes by its alias, and this one's is under another name.
+	note('Offices.md', '---\naliases: Head Office\nVenue: Nygade 1\n---\n');
+	core.subscribe(anna, { ...calendar, id: 'venues', locationProps: ['Venue'] });
+	core.widgetCommand(anna, { t: 'set-properties', fileId: event.fileId, set: { Location: '[[Head Office]]' } });
+	expect([place(anna, 'venues'), place(anna)]).toEqual([['Nygade 1'], [null]]);
+
+	// Of two notes of one name, the one beside the link.
+	for (const town of ['Aarhus', 'Odense']) {
+		note(`${town}/Station.md`, `---\nLocation: ${town} C\n---\n`);
+		note(`${town}/Trip.md`, '---\nLocation: "[[Station]]"\n---\n');
+	}
+	core.subscribe(anna, { id: 'trips', filter: 'file.name == "Trip.md" || file.name == "Trip"' });
+	expect(place(anna, 'trips').sort()).toEqual(['Aarhus C', 'Odense C']);
+});
+
+test('a place whose name has a capital outside A–Z is found, when it’s made and when the link is', () => {
+	const { core, anna, note } = vault();
+	note('Calendar/Visit.md', '---\nLocation: "[[Århus]]"\n---\n');
+	core.subscribe(anna, { id: 'cal', filter: 'file.inFolder("Calendar")' });
+	const places = () => core.subscription(anna, 'cal').items.map((i) => (i as { linkedLocation?: { address: string } }).linkedLocation?.address ?? null);
+	expect(places()).toEqual([null]);
+	note('Towns/Århus.md', '---\nLocation: Banegårdspladsen 1\n---\n');
+	expect(places()).toEqual(['Banegårdspladsen 1']);
+	note('Calendar/Again.md', '---\nLocation: "[[towns/århus]]"\n---\n');
+	expect(places()).toEqual(['Banegårdspladsen 1', 'Banegårdspladsen 1']);
+});
+
+test('a note that asks for another name leaves the names of the others kept', () => {
+	const { core, anna, note, wait, settle, stands } = vault();
+	note('People/Bo.md', group('Family'));
+	core.subscribe(anna, view('Group.asFile()'));
+	note('People/Cy.md', group('Kin'));
+	settle();
+	note('Family.md');
+	wait();
+	expect(stands('view').paths).toEqual(['People/Bo.md']);
+});
+
+test('a look that ran out of work keeps the names of the notes it didn’t get to', () => {
+	const { core, anna, note, wait, settle, looks, due } = vault();
+	const { subs } = core as unknown as { subs: { batchWork: number } };
+	for (let i = 0; i < 20; i++) note(`People/${i}.md`, group(`Group ${i}`));
+	settle();
+	core.subscribe(anna, view('Group.asFile() || Due == today()'));
+	const enough = subs.batchWork;
+	subs.batchWork = 1;
+	wait(due()! - 1_800_003_600_000);
+	expect(looks()).toEqual(['view: every note']);
+	subs.batchWork = enough;
+	for (const name of ['Group 0', 'Group 19']) {
+		note(`${name}.md`);
+		wait();
+		expect(looks()).toEqual(['view: holders']);
+	}
+});
+
+test('a name that changes just before a midnight at which the clock changes doesn’t take the day’s look away either', () => {
+	const { core, anna, note, waitUntil, stands, due } = vault();
+	// In Santiago the 5th of September begins at one o'clock.
+	waitUntil('2027-09-04T16:00:00Z');
+	core.subscribe(anna, view('Group.asFile() || Due == today()', { zone: 'America/Santiago' }));
+	note('People/Cy.md', '---\nDue: 2027-09-05\n---\n');
+	note('People/Bo.md', group('Family'));
+	const midnight = Date.parse('2027-09-05T04:00:00Z');
+	waitUntil('2027-09-05T03:30:00Z');
+	expect(due()).toBe(midnight);
+	note('Family.md');
+	waitUntil('2027-09-05T03:31:00Z');
+	expect([stands('view').paths, due()]).toEqual([['People/Bo.md'], midnight]);
+	waitUntil('2027-09-05T03:59:30Z');
+	note('Old/Family.md');
+	waitUntil('2027-09-05T04:00:00Z');
+	expect(stands('view').paths).toEqual(['People/Bo.md', 'People/Cy.md']);
+	expect(due()).toBe(Date.parse('2027-09-06T03:00:00Z'));
+});

@@ -337,15 +337,24 @@ export class VaultCore {
 				return reader ? this.files.shownPath(reader, row) : row.path;
 			},
 			// Only a place the person may read; only its address and coordinates leave it.
-			linked: (person, row, properties, locationProps) => {
+			linked: (person, row, properties, locationProps, found) => {
 				const names = locationNames(locationProps);
-				if (!linkTarget(locationIn(properties, names)?.value)) return { place: null, via: [] };
+				const asked: string[] = [];
+				if (!linkTarget(locationIn(properties, names)?.value)) return { place: null, via: [], asked };
 				const reader = this.people.readerFor(person);
-				if (!reader) return { place: null, via: [] };
-				return linkedLocation(properties, row.path, { find: (target, from) => this.linkedNote(reader, target, from, names) }, names);
+				if (!reader) return { place: null, via: [], asked };
+				const find = (target: string, from: string) => {
+					asked.push(target);
+					// Looked up once per batch and folder: each time reads the row of every file.
+					const k = JSON.stringify([person, names, target, from.slice(0, from.lastIndexOf('/') + 1)]);
+					if (!found.has(k)) found.set(k, this.linkedNote(reader, target, from, names));
+					return found.get(k)!;
+				};
+				return { ...linkedLocation(properties, row.path, { find }, names), asked };
 			}
 		});
 		this.files.onLog = (fileId) => this.subs.touched(fileId);
+		this.files.onNamed = (fileId, paths, person) => this.subs.renamed(fileId, paths, person);
 		const host: VaultHost = {
 			sql,
 			configDir: this.configDir,
@@ -1632,10 +1641,10 @@ export class VaultCore {
 	private linkedNote(reader: Reader, target: string, fromPath: string, names: readonly string[]): LocationNote | null {
 		const wanted = target.replace(/^\/+/, '').replace(/\.md$/i, '').toLowerCase() + '.md';
 		const folder = fromPath.includes('/') ? fromPath.slice(0, fromPath.lastIndexOf('/') + 1).toLowerCase() : '';
-		const like = '%' + wanted.replace(/[\\%_]/g, (c) => '\\' + c);
 		const readable = (r: FileRow) => this.sharing.level(reader, r) !== 'hidden';
+		// By `path_key`, which JavaScript lower-cased: SQLite's `lower` leaves every capital but A–Z as it is.
 		const named = this.sql
-			.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND kind = 'note' AND lower(path) LIKE ? ESCAPE '\\'", like)
+			.all<FileRow>("SELECT * FROM files WHERE deleted = 0 AND kind = 'note' AND instr(path_key, ?) > 0", wanted)
 			.filter((r) => {
 				const path = r.path.toLowerCase();
 				return (path === wanted || path.endsWith('/' + wanted)) && readable(r);
@@ -2060,6 +2069,8 @@ export class VaultCore {
 		this.sharing.handOverRules(personId, reader.person);
 		const shared = rows.filter((row) => row.scope !== 'person');
 		this.sharing.handOver(personId, shared.map((row) => row.file_id));
+		// Two files of one name are told apart by their owners' names: for everybody else they now go by the new one's.
+		for (const row of shared) this.subs.renamed(row.file_id, [row.path], null);
 		this.sharing.embedAccess.tookOver(reader.person, shared.filter((row) => row.kind !== 'note').map((row) => row.path), personId);
 	}
 
@@ -2310,6 +2321,8 @@ export class VaultCore {
 			if (editor !== REREAD || !sameBut(SHOWN, row.facts, facts.facts)) this.sharing.changed(row.file_id, editor);
 			if (embeds.join('\n') !== embedsBefore.join('\n') || added.length) this.sharing.setEmbeds(row.file_id, embeds, editor, added);
 		});
+		// Another alias, or a place of its own, may be what a place link waits for.
+		this.subs.renamed(row.file_id, [], null);
 	}
 
 	/**

@@ -468,27 +468,34 @@ export class Files {
 
 	/** Called for every file logged (what subscriptions watch): once for each at the end of a change made by `through`, else at each entry. */
 	onLog: ((fileId: string) => void) | null = null;
-	/** The files logged by the change under way (`through`). */
-	private logged: Set<string> | null = null;
+	/**
+	 * Called when a file began or ceased to go by a name: made, moved, deleted, or seen or no longer seen by `person`.
+	 * `paths`: where it is and was.
+	 */
+	onNamed: ((fileId: string, paths: string[], person: string | null) => void) | null = null;
+	/** What the change under way logged (`through`). */
+	private logged: { files: Set<string>; named: { fileId: string; paths: string[]; person: string | null }[] } | null = null;
 
 	/**
-	 * Makes a change, and calls `onLog` once it's through for each file it logged: a file is looked at once, as it is then for
-	 * everybody. Within another change, that one's end counts. One that throws calls nothing.
+	 * Makes a change, and calls `onLog` once it's through for each file it logged, then `onNamed`: a file is looked at once, as
+	 * it is then for everybody. Within another change, that one's end counts. One that throws calls nothing.
 	 */
 	through<T>(change: () => T): T {
 		if (this.logged) return change();
-		const logged = (this.logged = new Set<string>());
+		const logged: NonNullable<Files['logged']> = (this.logged = { files: new Set(), named: [] });
 		let result: T;
 		try {
 			result = change();
 		} finally {
 			this.logged = null;
 		}
-		for (const fileId of logged) this.onLog?.(fileId);
+		for (const fileId of logged.files) this.onLog?.(fileId);
+		for (const { fileId, paths, person } of logged.named) this.onNamed?.(fileId, paths, person);
 		return result;
 	}
 
-	log(fileId: string, action: string, path: string, from: string | null = null, person: string | null = null): void {
+	/** @param made - it's a file's first entry */
+	log(fileId: string, action: string, path: string, from: string | null = null, person: string | null = null, made = false): void {
 		// A note's log entry says "this note changed": only the latest one matters, so older ones are dropped.
 		if (action === 'note') this.sql.run("DELETE FROM log WHERE file_id = ? AND action = 'note' AND person IS ?", fileId, person);
 		this.sql.run(
@@ -502,8 +509,16 @@ export class Files {
 		);
 		// The same of any other file, but never past a move or a delete of it (log-repeats.ts).
 		if (action === 'put') this.repeats.written(fileId);
-		if (this.logged) this.logged.add(fileId);
-		else this.onLog?.(fileId);
+		// An ordinary save tells everybody that the file changed, and changes no name.
+		const saved = person === null && !made && (action === 'note' || action === 'put');
+		const paths = action !== 'rename' || from === null || from === path ? [path] : [path, from];
+		if (this.logged) {
+			this.logged.files.add(fileId);
+			if (!saved) this.logged.named.push({ fileId, paths, person });
+			return;
+		}
+		this.onLog?.(fileId);
+		if (!saved) this.onNamed?.(fileId, paths, person);
 	}
 
 	private hold: Hold | null = null;
@@ -850,7 +865,7 @@ export class Files {
 			this.sql.run('INSERT INTO file_chunks (file_id, version, ord, hash, size) VALUES (?, ?, ?, ?, ?)', fileId, version, ord, c.hash, c.size)
 		);
 		const stored = getFile(this.sql, fileId)!;
-		this.log(fileId, 'put', stored.path);
+		this.log(fileId, 'put', stored.path, null, null, !op.fileId);
 		if (!op.fileId) this.tellWitnesses(fileId, stored.path, this.clashWitnesses(stored, stored.path_key));
 		this.afterWrite(reader, stored, 'put', !op.fileId, op);
 		return { ok: true, fileId, version };
@@ -908,7 +923,7 @@ export class Files {
 		if (passes) facts.facts = JSON.stringify({ ...JSON.parse(facts.facts), embeds: [], shows: undefined });
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 		this.sharing.lastShown.lettingGo(getFile(this.sql, fileId)!, facts.facts, editorOf(reader));
-		this.log(fileId, 'note', op.path);
+		this.log(fileId, 'note', op.path, null, null, true);
 		this.tellWitnesses(fileId, op.path, this.clashWitnesses(getFile(this.sql, fileId)!, key));
 		// Made empty, as its device says, or empty as it arrived: typed after, so held while it's typed.
 		this.holdNew(fileId, scope, facts.empty || op.madeEmpty ? 'empty-note' : 'note', reader.person, { looked: !!op.mayBe || !!reader.agent, copyOf: op.copyOf, atOnce });

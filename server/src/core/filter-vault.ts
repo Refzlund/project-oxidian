@@ -104,7 +104,8 @@ export function lenientFile(row: FileRow, path: string, read: LenientFacts, text
 	return file;
 }
 
-const lastPart = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+/** A path's or link's last part: the file's name. */
+export const lastPart = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /**
  * Every live file's id by its stored name in lower case (the end of its `path_key`), read in one pass the first
@@ -134,6 +135,12 @@ export class VaultNames {
 	}
 }
 
+/** The names a file shown as `name` (lower case) may be stored under: that, and without the owner's name a clash adds. */
+export function storedNames(name: string): string[] {
+	const clash = /^(.*) \([^()]*\)(\.[^./]*)?$/.exec(name);
+	return clash ? [name, clash[1] + (clash[2] ?? '')] : [name];
+}
+
 /** The vault as one reader sees it (see the section above). */
 export class ReaderVault implements FilterVault {
 	private readonly byName = new Map<string, Seen[]>();
@@ -143,13 +150,15 @@ export class ReaderVault implements FilterVault {
 	 * @param visible - whether the reader may see a live file (anything but `hidden`)
 	 * @param shown - the path the reader sees a file at (its owner's name added after a clash)
 	 * @param text - a note's text, by file id (read only when a filter asks about the note's links)
+	 * @param asked - told each stored name (lower case) an answer goes by, whether or not a file has it
 	 */
 	constructor(
 		private readonly sql: Sql,
 		private readonly names: VaultNames,
 		private readonly visible: (row: FileRow) => boolean,
 		private readonly shown: (row: FileRow) => string,
-		private readonly text: (fileId: string) => string
+		private readonly text: (fileId: string) => string,
+		private readonly asked: (name: string) => void = () => {}
 	) {}
 
 	named(name: string): readonly string[] {
@@ -170,11 +179,11 @@ export class ReaderVault implements FilterVault {
 	 * stored name, and by the stored name of a clash-renamed one (`Plan (Basia).md` is stored as `Plan.md`).
 	 */
 	private seen(name: string): Seen[] {
+		const stored = storedNames(name);
+		// Also of one known already: each subscription is told on its own.
+		stored.forEach(this.asked);
 		const known = this.byName.get(name);
 		if (known) return known;
-		const stored = new Set([name]);
-		const clash = /^(.*) \([^()]*\)(\.[^./]*)?$/.exec(name);
-		if (clash) stored.add(clash[1] + (clash[2] ?? ''));
 		const found: Seen[] = [];
 		for (const storedName of stored) {
 			for (const id of this.names.ids(storedName)) {
