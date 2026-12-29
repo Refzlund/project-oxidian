@@ -32,6 +32,21 @@ const join = (chunks: Uint8Array[]) => {
 };
 
 describe('FastCDC chunker', () => {
+	test('cuts as every device always has, however large a chunk becomes', () => {
+		let s = 7;
+		const data = new Uint8Array(12_000_000).map(() => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) >>> 24);
+		const cuts = (bytes: Uint8Array, piece: number) => {
+			const chunker = createChunker();
+			const chunks: Uint8Array[] = [];
+			for (let i = 0; i < bytes.length; i += piece) chunks.push(...chunker.push(bytes.subarray(i, i + piece)));
+			chunks.push(...chunker.end());
+			expect(Buffer.compare(Buffer.concat(chunks), bytes)).toBe(0);
+			return chunks.map((chunk) => chunk.length);
+		};
+		for (const piece of [100_001, 12_000_000]) expect(cuts(data, piece)).toEqual([2162636, 2423890, 2100335, 909696, 2881298, 1522145]);
+		expect(cuts(new Uint8Array(40_000_000), 1 << 20)).toEqual([16777216, 16777216, 6445568]);
+	});
+
 	const data = random(100_000);
 
 	test('chunks join back to the input, within the size limits', () => {
