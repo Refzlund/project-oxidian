@@ -71,6 +71,12 @@ class BlockWidget extends WidgetType {
 	}
 }
 
+/** Obsidian's `EditorPosition`. */
+interface Position {
+	line: number
+	ch: number
+}
+
 /** Obsidian's `MarkdownView`, always in Live Preview. */
 export class MarkdownPane extends TextFileViewStandIn {
 	/** How Obsidian merges what is typed and not saved into the changed file (by letters, really: see the class). */
@@ -81,7 +87,13 @@ export class MarkdownPane extends TextFileViewStandIn {
 	}
 	readonly containerEl = createDiv()
 	readonly cm: EditorView
-	readonly editor: { cm: EditorView; getValue(): string; offsetToPos(offset: number): { line: number; ch: number }; replaceRange(insert: string, from: { line: number; ch: number }, to?: { line: number; ch: number }): void }
+	readonly editor: {
+		cm: EditorView
+		getValue(): string
+		offsetToPos(offset: number): Position
+		replaceRange(insert: string, from: Position, to?: Position): void
+		transaction(change: { changes: { from: Position; to?: Position; text: string }[] }): void
+	}
 	/** As Obsidian's `Component`: false from the moment it is unloaded. */
 	_loaded = true
 	#blocks: BlockWidget[] = []
@@ -103,7 +115,7 @@ export class MarkdownPane extends TextFileViewStandIn {
 			provide: (field) => EditorView.decorations.from(field)
 		})
 		const cm = (this.cm = new EditorView({ state: this.#fresh(''), parent: document.body.appendChild(this.containerEl) }))
-		const offsetAt = ({ line, ch }: { line: number; ch: number }) => cm.state.doc.line(line + 1).from + ch
+		const offsetAt = ({ line, ch }: Position) => cm.state.doc.line(line + 1).from + ch
 		this.editor = {
 			cm,
 			getValue: () => cm.state.doc.toString(),
@@ -111,7 +123,8 @@ export class MarkdownPane extends TextFileViewStandIn {
 				const line = cm.state.doc.lineAt(offset)
 				return { line: line.number - 1, ch: offset - line.from }
 			},
-			replaceRange: (insert, from, to = from) => cm.dispatch({ changes: { from: offsetAt(from), to: offsetAt(to), insert } })
+			replaceRange: (insert, from, to = from) => cm.dispatch({ changes: { from: offsetAt(from), to: offsetAt(to), insert } }),
+			transaction: ({ changes }) => cm.dispatch({ changes: changes.map(({ from, to = from, text }) => ({ from: offsetAt(from), to: offsetAt(to), insert: text })) })
 		}
 	}
 	getMode() {

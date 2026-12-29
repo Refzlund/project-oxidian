@@ -19,12 +19,12 @@ import { joinTexts, setSegmentsText, type RecordOf, type TextChange } from './se
 	  lines are left. By letters, both changes are in the one line. If one writes it whole and the other by letters, the
 	  letters stay when the old line goes, in front of the next line, and nobody can read that one any more.
 	→ KEY: so it depends on who else writes there. A note that is a drawing, a spreadsheet or a PDF's annotations itself
-	  is open in its own view, which writes whole lines (`LiveText`): so does what a program saved (`ownRecordLinesOf`). A
-	  block among prose is edited in place, through the note's text editor, by letters (the plugin's `BlockNote`).
-	→ GOTCHA: such a note can be open as Markdown too. What is typed there, or drawn in its block in place, goes in by
-	  letters, beside its own view's whole lines and a program's. The server writes by letters, whatever the note is (an
-	  earlier version restored, an agent's text). And edits moved onto a note's new segments go in whole in a block among
-	  prose, too (`recordLinesOf`). There a line can still be left that nobody can read.
+	  is open in its own view, which writes whole lines (`LiveText`): so does whoever else writes it (`ownRecordLinesOf`), a
+	  program's save, the server, and its block edited in place where it is open as Markdown (the plugin's `BlockNote`). A
+	  block among prose is edited in place by letters, as the note's text editor writes.
+	→ GOTCHA: letters typed into such a line, in a note open as Markdown, stay letters, and so does the change of a block that
+	  goes with a comment there. And edits moved onto a note's new segments go in whole in a block among prose, too
+	  (`recordLinesOf`). There a line can still be left that nobody can read.
 	→ KEY: only the blocks' and sections' lines are records. Frontmatter, a sheet's generated values section, a
 	  drawing's text section and prose around them stay letters, in the same note.
 	→ NOTE: the fence scan is the one `findDrawingBlocks` (`@oxidian/drawing`) and the plugin's `findSheetBlocks`
@@ -69,10 +69,11 @@ export function ownRecordLinesOf(path: string, text: string): ((change: TextChan
 }
 
 /**
- * @description Makes a note's document read `text`, which somebody wrote elsewhere: a program that saved its file, or
- *   Oxidian where the note isn't open (a drawing changed where another note shows it). Letter by letter, so that what two
- *   people change in one line both stays; the lines of a drawing, a spreadsheet or a PDF's annotations whole
- *   (`ownRecordLinesOf`), as their own views write them.
+ * @description Makes a note's document read `text`, which somebody wrote elsewhere: a program that saved its file, Oxidian
+ *   where the note isn't open (a drawing changed where another note shows it), or the server (an earlier version brought
+ *   back, an agent's edit, handwriting from a phone). Letter by letter, so that what two people change in one line both
+ *   stays; the lines of a drawing, a spreadsheet or a PDF's annotations whole (`ownRecordLinesOf`), as their own views
+ *   write them.
  * @param texts - the texts of the note's segments, in order
  * @param path - the note's path
  * @param origin - who does it, for whoever listens to the documents

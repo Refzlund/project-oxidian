@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { joinTexts, recordOf } from '@oxidian/notes';
-import { LiveText, type LiveTextView } from '@oxidian/sync-client';
+import { joinAgent, makeAgent, rawAs, type AgentDevice } from './agent-harness';
 import { offline, online, until, World, type TestDevice } from './harness';
+import { inItsView, written, type RecordView } from './record-view';
 
 /**
- * A program on Arthur's computer saves the file of a drawing, a spreadsheet or a PDF's annotations, while Basia changes the same shape, cell or
- * mark in its own view. Both put a whole line in the place of the old one (`ownRecordLinesOf`): one of the two is shown, the same one for
+ * A program on Arthur's computer saves the file of a drawing, a spreadsheet or a PDF's annotations, or the server writes it (an earlier version
+ * brought back, say), while Basia changes the same shape, cell or mark in its own view. Both put a whole line in the place of the old one (`ownRecordLinesOf`): one of the two is shown, the same one for
  * everybody, and every line can be read.
  *
  * All other text goes letter by letter, so that two changes in one line both stay. A block of shapes or cells in an ordinary note is such text,
@@ -13,47 +14,6 @@ import { offline, online, until, World, type TestDevice } from './harness';
  */
 // Well past what each takes, for a busy computer.
 setDefaultTimeout(30_000);
-
-/** Basia's view: it shows each record by its first line that can be read, and writes a line of one whole, in the place of all it had (as drawings do). */
-class RecordView implements LiveTextView {
-	live!: LiveText;
-	readonly recordOf = recordOf;
-	#data = '';
-	readonly #unsent = new Map<string, string>();
-
-	/** Her change of one record. */
-	write(line: string): void {
-		this.#unsent.set(recordOf(line)!, line);
-		this.#data = written(this.#data, line);
-		this.live.changed();
-	}
-	/** The line she sees a record by. */
-	shows(of: string): string | undefined {
-		return this.#data.split('\n').find((line) => recordOf(line) === recordOf(of));
-	}
-	text(): string {
-		return this.#data;
-	}
-	incoming(text: string): boolean {
-		this.#data = [...this.#unsent.values()].reduce(written, text);
-		return this.#data !== text;
-	}
-	sent(): void {
-		this.#unsent.clear();
-	}
-}
-
-/** `text` with `line` in the place of every line its record has. The last one of the block, if it has none. */
-function written(text: string, line: string): string {
-	const lines = text.split('\n');
-	const at = lines.findIndex((one) => recordOf(one) === recordOf(line));
-	if (at < 0) {
-		lines.splice(lines.lastIndexOf('```'), 0, line);
-		return lines.join('\n');
-	}
-	const others = lines.filter((one, i) => i === at || recordOf(one) !== recordOf(line));
-	return others.map((one, i) => (i === at ? line : one)).join('\n');
-}
 
 /** A kind of note, with a record that both change: as it is, as the program has it, as she does; and one that she changes before that. */
 interface Kind {
@@ -114,6 +74,8 @@ let world: World;
 let arthur: TestDevice;
 let basia: TestDevice;
 let celina: TestDevice;
+/** An agent that may change every note. */
+let helper: AgentDevice;
 let count = 0;
 
 beforeAll(async () => {
@@ -124,6 +86,7 @@ beforeAll(async () => {
 	await online(basia);
 	celina = await world.join(await arthur.engine.api.invite('person'), 'Celina', "Celina's laptop", 'Celina');
 	await online(celina);
+	helper = await joinAgent(world, await makeAgent(arthur, 'Helper', [{ path: '', level: 'edit' }]));
 	await until(() => [arthur, basia, celina].every(({ engine }) => engine.connected));
 });
 afterAll(() => world.stop());
@@ -137,15 +100,6 @@ async function open(kind: Kind, lines: string[]) {
 	arthur.fs.put(path, noteOf(kind, lines));
 	await world.settle();
 	return { path, ...(await inItsView(basia, path)) };
-}
-
-/** The note at `path` open on `device` in the view it is made for. */
-async function inItsView(device: TestDevice, path: string) {
-	const view = new RecordView();
-	const note = (await device.engine.openNote(path))!;
-	view.live = new LiveText(note, view);
-	await until(() => note.answered === true);
-	return { view, note };
 }
 
 /** The lines of its block, below the opening one. */
@@ -244,6 +198,45 @@ describe.each(kinds)('$name: a program and Basia change the same line of it at t
 		await until(() => arthur.engine.connected);
 		await expectWhole(kind, path, view);
 		view.live.close();
+	});
+});
+
+describe('the server writes a line of it while Basia, who has no connection for a while, changes the same one', () => {
+	/** Hers is made without the server's, and comes in after it. */
+	async function meanwhile(kind: Kind, path: string, view: RecordView, server: () => Promise<unknown>): Promise<void> {
+		await offline(basia);
+		await server();
+		await until(() => arthur.fs.text(path)!.includes(kind.program));
+		view.write(kind.hers);
+		await online(basia);
+		await until(() => basia.engine.connected);
+		await expectWhole(kind, path, view);
+		view.live.close();
+	}
+
+	test.each(kinds)('$name: an earlier version is brought back', async (kind) => {
+		const { path, view, note } = await open(kind, [kind.program, kind.other]);
+		arthur.fs.put(path, noteOf(kind, [kind.is, kind.other]));
+		await world.settle();
+		const [earlier] = (await arthur.engine.api.noteVersions(note.fileId)).versions;
+		await meanwhile(kind, path, view, () => arthur.engine.api.restoreNote(note.fileId, earlier.n));
+	});
+
+	test.each(kinds)('$name: an agent changes it', async (kind) => {
+		const { path, view } = await open(kind, [kind.is, kind.other]);
+		await meanwhile(kind, path, view, () => helper.calls.tool('edit', { path, find: kind.is, replace: kind.program }));
+	});
+
+	test('a day of handwriting: a stroke is moved on a phone', async () => {
+		const stroke = { id: 'a', type: 'stroke', x: 10, y: 20, w: 20, h: 5, points: [[0, 0, 0.5], [20, 5, 0.5]], size: 2 };
+		const write = (one: object) => rawAs(world, arthur, 'POST', 'widget', { cmd: { t: 'ink', day: '2026-12-11', add: [one] } });
+		const { path } = (await write(stroke)).body as { path: string };
+		await write({ ...stroke, id: 'b' });
+		await world.settle();
+		const is = arthur.fs.text(path)!.split('\n').find((line) => line.includes('"id":"a"'))!;
+		const kind = { ...kinds[0], is, program: is.replace('"x":10', '"x":70'), hers: is.replace('"y":20', '"y":90') };
+		const { view } = await inItsView(basia, path);
+		await meanwhile(kind, path, view, () => write({ ...stroke, x: 70 }));
 	});
 });
 

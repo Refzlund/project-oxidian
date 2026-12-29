@@ -17,11 +17,15 @@
 	  anew) or its pane lets the note go: what it still has is written a moment later, into an editor that has the note
 	  open then, else into the file. Into the file while the note is open, it would meet what others changed there as
 	  Obsidian merges the two: by letters, which has put a value into the cell below, or a move on another shape.
+	→ KEY: into the editor it goes by letters, as others type there. In a note that is a drawing or spreadsheet itself, shown as
+	  Markdown, the lines of its own block go in whole: its own view writes them so, and what a program saves of it does
+	  (`ownRecordLinesOf`). Letters put into a line that others replace meanwhile stay when it goes, and break the next one.
 */
 
 import { EditorView } from '@codemirror/view'
 import { MarkdownView, type App, type MarkdownPostProcessorContext, type TFile } from 'obsidian'
 import { changedRange, lineOffset } from '@oxidian/drawing/format'
+import { changesBetween, ownRecordLinesOf, recordOf } from '@oxidian/notes'
 import { lostInNote, otherStands, whichIsnt } from './not-saved'
 import { saveOnQuit } from './quit-saves'
 import { followed, standing, type Kin, type Standing } from './same-block'
@@ -423,11 +427,19 @@ export class BlockNote<T> {
 }
 
 /** Changes the note in `pane`'s editor (`BlockNote.change`). */
-function changeIn({ editor }: MarkdownView, transform: (text: string) => string | null): boolean {
+function changeIn({ editor, file }: MarkdownView, transform: (text: string) => string | null): boolean {
 	const text = editor.getValue()
 	const next = transform(text)
 	if (next === null) return false
 	// Only what changed is replaced, so the editor keeps its cursor and undo history.
+	const own = ownRecordLinesOf(file?.path ?? '', text)
+	if (own) {
+		// (One edit, so that one undo takes all of it back.)
+		editor.transaction({
+			changes: changesBetween(text, next, own, recordOf).map(({ at, remove, insert }) => ({ from: editor.offsetToPos(at), to: editor.offsetToPos(at + remove), text: insert }))
+		})
+		return true
+	}
 	const { from, to, insert } = changedRange(text, next)
 	editor.replaceRange(insert, editor.offsetToPos(from), editor.offsetToPos(to))
 	return true

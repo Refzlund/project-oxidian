@@ -106,7 +106,7 @@ import { RulesAgain } from './rules-again';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { PdfNotes } from './pdf-note-joins';
 import { pdfOfNote, type JoinedPdfNotes } from '@oxidian/notes/pdf-notes';
-import { applyChange, changeBetween, fileOfKey, joinTexts, setSegmentsText } from '@oxidian/notes';
+import { applyChange, changeBetween, fileOfKey, joinTexts, writeNoteText } from '@oxidian/notes';
 import { namesInEdit, namesInFacts, PUT_ASIDE } from './last-shown';
 import { isPhoneNotice, People, type Joined } from './people';
 import { checkPhoneInvite, lateStepUpKey, presyncReader, storedFolders } from './phone-links';
@@ -488,8 +488,8 @@ export class VaultCore {
 
 	/**
 	 * Brings a note back to an earlier text. The text now is kept as a version first, then the change is made as
-	 * an ordinary live edit (the smallest one between the two texts), so open editors show it at once and every
-	 * device gets it.
+	 * an ordinary live edit (of what differs between the two texts: `writeNoteText`), so open editors show it at once
+	 * and every device gets it.
 	 */
 	restoreNote(p: Principal, fileId: string, n: number): { kept: number | null } {
 		const reader = this.people.authorize(p);
@@ -508,7 +508,7 @@ export class VaultCore {
 			if (now === old) return { kept: null };
 			const updates = new Map<string, Uint8Array>();
 			docs.forEach((d, i) => d.on('update', (u: Uint8Array) => updates.set(keys[i], u)));
-			setSegmentsText(texts, old, 'restore');
+			writeNoteText(texts, getFile(this.sql, fileId)!.path, old, 'restore');
 			try {
 				this.applyNoteUpdates(reader, fileId, [...updates], null, null);
 				this.history.takenOver(fileId, editorOf(reader));
@@ -1364,7 +1364,7 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		if (this.readable(reader, fileId) !== 'edit') throw new SyncError('forbidden');
 		try {
-			this.editSegments(`widget:${p.device}`, reader, fileId, (texts) => setSegmentsText(texts, text, 'widget'));
+			this.editSegments(`widget:${p.device}`, reader, fileId, (texts) => writeNoteText(texts, getFile(this.sql, fileId)!.path, text, 'widget'));
 		} catch (e) {
 			if (!(e instanceof SyncError && e.code === 'too-large')) throw e;
 			this.folderState.beforeWrite(reader, p.device, getFile(this.sql, fileId)!.path, 'edit');
@@ -1629,7 +1629,7 @@ export class VaultCore {
 		}
 		const after = writeInkDay(before, ink);
 		if (!fitsInkLimit(after)) throw new SyncError('too-large');
-		if (after !== before) this.editSegments(`widget:${p.device}`, reader, row.file_id, (texts) => setSegmentsText(texts, after, 'widget'));
+		if (after !== before) this.editSegments(`widget:${p.device}`, reader, row.file_id, (texts) => writeNoteText(texts, row.path, after, 'widget'));
 		return { fileId: row.file_id, path, deleted: false };
 	}
 
