@@ -1094,9 +1094,9 @@ onceTimesAreKept('a file has a sign to be known by only once it was left alone f
 	await fs.mkdir(join(vault, 'Folder'))
 	expect(await sign('Folder')).toBeNull()
 
-	for (const name of ['Cafe\u0301.md', 'Caf\u00e9.md', 'a\u00a0b.md']) await fs.writeFile(join(vault, name), 'one')
+	for (const name of ['Cafe\u0301.md', 'Caf\u00e9.md', 'a\u00a0b.md', 'a\u202fb.md']) await fs.writeFile(join(vault, name), 'one')
 	later = Date.now() - began + 5000
-	expect([await sign('Cafe\u0301.md'), typeof (await sign('Caf\u00e9.md')), await sign('a\u00a0b.md')]).toEqual([null, 'string', null])
+	expect([await sign('Cafe\u0301.md'), typeof (await sign('Caf\u00e9.md')), await sign('a\u00a0b.md'), await sign('a\u202fb.md')]).toEqual([null, 'string', null, null])
 })
 
 test('a large file that settled rests before it is read for the next question', async () => {

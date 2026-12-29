@@ -292,6 +292,24 @@ test('of the files asked about, one that was renamed or went meanwhile is left, 
 	expect([released, told]).toEqual([[], [expect.stringMatching(/^Sync: /)]])
 })
 
+test('another file that has the name by the time of the yes is not the one that was asked about', async () => {
+	whileAsked = () => void (held = [{ ...held[0], path: 'Other/a.md' }, { ...made('a.md'), fileId: 'new' }, held[1], held[2]])
+	await press('Share all 3')
+	expect(released).toEqual(['b.md', 'c.md'])
+	expect(told[0]).toBe('Sync: a.md changed before you answered, so nothing was done there.')
+})
+
+test('what was said of a refused file goes once that file is no longer there as it was asked about', async () => {
+	held = [made('plan.csv')]
+	refuses = 'plan.csv'
+	await press('Refresh')
+	await press('Share now')
+	expect(text()).toContain('Still held back: plan.csv')
+	whileAsked = () => void (held = [])
+	await press('Share now')
+	expect(text()).not.toContain('Still held back: plan.csv')
+})
+
 test('sync has stopped by the time of the yes: nothing is shared, which is said', async () => {
 	folders = [{ folder: 'Journal', was: 'Diary' }]
 	await press('Refresh')

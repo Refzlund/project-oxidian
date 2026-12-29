@@ -82,7 +82,8 @@
 				const { files: now } = await api.held()
 				those = seen.filter((f) => now.some((n) => n.fileId === f.fileId && n.path === f.path))
 				tellChanged(seen.filter((f) => !those.includes(f)).map((f) => f.path))
-				if (!those.length) return void (await load())
+				// (What was said of an earlier press may be about just these.)
+				if (!those.length) return void ((said = ''), await load())
 			}
 			const tried = await shareAll(those, api.release)
 			const asked = await load()
