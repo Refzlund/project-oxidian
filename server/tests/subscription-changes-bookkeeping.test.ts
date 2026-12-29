@@ -233,9 +233,13 @@ describe('a look at many files of one view', () => {
 		inside.sql.run("UPDATE files SET facts = replace(facts, '2026-12-01', '2026-11-01') WHERE path LIKE 'Calendar/e%'");
 		const { subs } = inside as unknown as { subs: { evaluate: (...args: unknown[]) => unknown; recheckDevice(device: string): void } };
 		const real = subs.evaluate.bind(subs);
+		// (Files come in no set order: one that the answer has is among those looked at before.)
+		const answered = new Set(had.items.map(({ fileId }) => fileId));
 		let looked = 0;
+		let changed = false;
 		subs.evaluate = (...args) => {
-			if (++looked === 12) throw new Error('half-way');
+			if (++looked >= 12 && changed) throw new Error('half-way');
+			changed ||= answered.has((args[1] as { file_id: string }).file_id);
 			return real(...args);
 		};
 		expect(() => subs.recheckDevice(p.device)).toThrow('half-way');
