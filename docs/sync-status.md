@@ -17,7 +17,7 @@ Ask only if the vault has `.oxidian/paired.json`: it's there while this computer
 
 - `<name>` is 1 to 64 letters, digits, `_` or `-`. Take a new one for each question, or you may read the answer to the last one.
 - Paths start at the vault's folder, with `/` between, spelled exactly as on the disk. Name files: a folder only tells you who would see or get a file in it (below). A question holds up to 1,000 paths and 1 MB.
-- Ask once for many files, not once for each: many paths in one question cost no more than one. If you ask often, an answer may take a few seconds longer; who asks all the time is answered later and later.
+- Ask once for many files, not once for each: many paths in one question cost hardly more than one. If you wait for one of them more than for the rest, ask about that one by itself as well: a small question doesn't wait until all files of a large one are read. (A large file that was only just read for another question is read again after a while.) If you ask often, an answer may take a few seconds longer; who asks all the time is answered later and later.
 
 If any of the files isn't on the server yet, Oxidian looks through the whole vault at once and sends what's new, as it does every minute. If all of them have settled, a look for another question that's at most 20 seconds old will do, unless one of the files was written since. A file you change after asking needs a new question. So does one that isn't there after 10 minutes, such as a large film: questions are kept no longer.
 
@@ -30,6 +30,7 @@ If any of the files isn't on the server yet, Oxidian looks through the whole vau
 	"version": 1,
 	"at": 1766480000000,
 	"done": false,
+	"checked": 2,
 	"files": {
 		"Notes/Plan.md": { "state": "synced", "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
 		".scratch/run/out.json": { "state": "waiting" }
@@ -39,13 +40,14 @@ If any of the files isn't on the server yet, Oxidian looks through the whole vau
 
 - `at` is when it was written, in milliseconds since 1970.
 - `done` says that nothing more will come. Until then the answer is written again at least every 5 seconds or so, with a new `at`.
+- `checked` says how many of the paths have been looked at so far, in an answer that isn't `done`. Files have to be read for that, which takes a while when there are many or large ones, and what was found is told as it goes. While `checked` is less than the number of paths you asked about, `waiting` may also mean that a file's turn hasn't come. (An older Oxidian doesn't say it.) A small file that hasn't changed since it was read for a question often isn't read again for the next few minutes, but the server is asked about it each time.
 - `looked: true` stands in an answer that isn't `done`, once Oxidian has looked through the vault for it and asked the server about each path, and only something else on this computer still waits (see `others` below). Don't wait any longer if what it says will do.
 - `error: "bad-ask"` stands in place of `files` when the question can't be read or is too large.
 
 | `state` | Meaning |
 | --- | --- |
 | `synced` | The server has exactly the content `hash` names: the SHA-256 of the file's bytes, in lower-case hex. It said so itself, for this question. |
-| `waiting` | Not yet: it still has to be sent, or something newer is still on its way here. |
+| `waiting` | Not yet: it still has to be sent, something newer is still on its way here, or it hasn't been looked at (see `checked`). |
 | `missing` | There's no such file, here or on the server. A file deleted here is `waiting` until the server knows. |
 | `folder` | That's a folder. Only files are looked at. |
 | `refused` | It won't get there as things are. `reason` says why. |
@@ -77,7 +79,7 @@ There may be more reasons later. Go by the `state` for one you don't know.
 
 **Three things to hold to:**
 
-1. **Compare the hash** with the content you mean. The file may have changed between your writing it and the answer. And each file is as it was when the server was asked about it: once it's `synced`, it isn't looked at again for this question.
+1. **Compare the hash** with the content you mean. The file may have changed between your writing it and the answer. And each file is as it was when it was read for the answer, shortly before the server was asked about it: once it's `synced`, it isn't looked at again for this question.
 2. **No answer after 90 seconds** means it can't be told: Obsidian is closed, or its Oxidian is older than this. (Right after Obsidian was opened, the first answer can take up to a minute on a busy computer.) So does an answer that isn't `done` and whose `at` is over 15 seconds old: Obsidian was closed meanwhile.
 3. **Delete your question** when you're finished. Oxidian then removes the answer. Questions older than 10 minutes are removed with their answers.
 

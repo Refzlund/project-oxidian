@@ -4,7 +4,7 @@ import { clearOwnCopies, isOwnCode, ownCodeDir, OwnUpdates, runsOxidian } from '
 import { PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, foldPath, isText, pluginCodeDir, syncs } from '@oxidian/paths';
 import { AgentApi } from './agent-api';
-import { atServer, type AtServer, type ByteHash } from './at-server';
+import { atServer, type AskedAlong, type AtServer, type ByteHash, type InTheWay } from './at-server';
 import { Api } from './api';
 import { diskState, sameAsSynced, standsForText, syncBlob, uploadTogether } from './blob-sync';
 import { Connection, type ConnectionHandlers } from './connection';
@@ -1714,11 +1714,12 @@ export class SyncEngine {
 	 * @description Whether the server has exactly what the files at `paths` hold, by its own word for this question (at-server.ts), or
 	 *   why not as far as the looks so far know: `flush` has them looked at and sent.
 	 * @param sha256 - what to take a file's SHA-256 with; made anew for each that is read, right before
+	 * @param along - for whoever asks about many files, often, or for several at a time
 	 */
-	async atServer(paths: readonly string[], sha256: (path: string) => ByteHash): Promise<Map<string, AtServer>> {
+	async atServer(paths: readonly string[], sha256: (path: string) => ByteHash, along?: AskedAlong): Promise<Map<string, AtServer>> {
 		if (!(await this.loaded())) return new Map(paths.map((path) => [path, { state: 'unknown', reason: 'sync-off' }]));
 		const forbidden = new Set(this.leaving.list().flatMap((f) => (f.kind === 'forbidden' ? [f.path] : [])));
-		return atServer(this.ctx, this.api, paths, sha256, (path) => {
+		const way = (path: string): InTheWay => {
 			const { stopped, whole } = this.lastPass;
 			const offline = stopped === 'offline' || (!this.conn.connected && !whole);
 			return {
@@ -1729,7 +1730,8 @@ export class SyncEngine {
 				conflictLimit: !!this.progressOf.conflictCap?.paths.includes(path),
 				failed: this.progressOf.failed.get(path)
 			};
-		});
+		};
+		return atServer(this.ctx, this.api, paths, sha256, way, along);
 	}
 
 	/**

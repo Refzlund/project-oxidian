@@ -59,13 +59,13 @@ export class Transfers {
 
 	/**
 	 * Hashes a file without uploading it.
-	 * @param each - also given its bytes, a chunk at a time in order: for somebody who needs them of this very read
+	 * @param each - also given its bytes, a chunk at a time in order: for somebody who needs them of this very read. The next are read once it's done
 	 */
-	async hashFile(path: string, each?: (bytes: Uint8Array) => void): Promise<Uploaded> {
+	async hashFile(path: string, each?: (bytes: Uint8Array) => void | Promise<void>): Promise<Uploaded> {
 		const chunks: ChunkRef[] = [];
 		for await (const c of chunkStream(this.fs.read(path), this.chunking)) {
 			chunks.push({ hash: c.hash, size: c.size });
-			each?.(c.bytes);
+			if (each) await each(c.bytes);
 		}
 		return { hash: await contentHash(chunks), size: chunks.reduce((n, c) => n + c.size, 0), chunks };
 	}

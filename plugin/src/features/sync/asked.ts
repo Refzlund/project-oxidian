@@ -14,13 +14,15 @@
 	  the asker's own words in it. So no link is followed in here: not the folder's, nor one that lies where an answer goes.
 	→ KEY: nothing is written, and no folder made, until somebody asks. Until then this lists one folder that isn't there,
 	  once a second.
+	→ KEY: questions take turns (`Turns`): a large one is held after each half second of reading for whoever has had less, so one file is answered in
+	  a moment also while a thousand are being read.
 	→ `.oxidian/` never syncs, so questions and answers stay on this computer.
 	→ NOTE: looked at by a timer, not by watching the folder: a watch needs the folder to be there, and misses changes on
 	  some network drives. Obsidian's timers keep going when it's minimised (it says so to Chromium).
 */
 
 import type { AgentsGet, OthersSee } from '@oxidian/protocol'
-import type { AskedPath, AtServer, ByteHash, SyncEngine } from '@oxidian/sync-client'
+import type { AskedAlong, AskedPath, AtServer, ByteHash, Read, SyncEngine } from '@oxidian/sync-client'
 
 /** Where questions and answers lie, in the vault. */
 export const ASK_FOLDER = '.oxidian/sync-status'
@@ -46,6 +48,30 @@ const LOOK_HOLDS_MS = 20_000
 /** A file's time may be this much before it was written, by the clock that looks go by. */
 const FILE_TIME_MS = 100
 
+/** So long one question reads before another has its turn. A file that is read in less is a quick one. */
+const PORTION_MS = 500
+/** Whoever has waited this long for a turn is next, however much it had. (Longer than it takes until each of `MAX_ASKS` had one.) */
+const OVERDUE_MS = 15_000
+/** What was found so far is told after a second, then two more, and so on up to this: each time the server is asked. */
+const TELL_AT_MOST_MS = 8_000
+/** A file that was written this lately may be written again without its times telling. */
+const JUST_WRITTEN_MS = 3_000
+/**
+ * Only of files up to this size is it kept what was read. Programs that change a file without its times telling are those that hold a large one open (a
+ * database) or put all of its times back (an encrypted container, none of which is this small); and reading a small one costs nearly as much as looking for it.
+ */
+const KNOWN_AT_MOST = 256 * 1024
+/** Linux: the kinds of disk (`statfs`) that keep a time of their own for good. Others make one up from the time that programs set: at once, or later. */
+const KEEP_TIMES: ReadonlySet<number> = new Set([
+	0xef53, // ext4
+	0x9123683e, // btrfs
+	0x58465342, // xfs
+	0xf2f52010, // f2fs
+	0x2fc12fc1, // zfs
+	0x01021994, // tmpfs
+	0x794c7630 // overlay
+])
+
 /** What an answer file holds. */
 export interface Answer {
 	version: 1
@@ -55,6 +81,8 @@ export interface Answer {
 	done: boolean
 	/** Of one that isn't the last: all is said but for what something else on this device waits for. */
 	looked?: true
+	/** Of one that isn't the last: so many of the files were looked at. While it's fewer than all, `waiting` may also mean that a file's turn is still to come. */
+	checked?: number
 	/** Each path as it was asked. */
 	files?: Record<string, FileAnswer & { others?: OthersSee } & AgentsSay>
 	/** The question can't be read, or asks for too much. */
@@ -76,6 +104,11 @@ export interface AskDisk {
 	list(folder: string): Promise<string[]>
 	/** Of a plain file: null when there is none, or something else (a folder, a link, a pipe). `id`: another when it was made anew. */
 	stat(path: string): Promise<{ size: number; mtime: number; id: string } | null>
+	/**
+	 * `stat`, with when anything about the file last changed by the disk's own clock, which a program that puts back `mtime` doesn't set. null also where the
+	 * disk isn't known to keep such a time.
+	 */
+	times(path: string): Promise<{ size: number; mtime: number; id: string; changed: number } | null>
 	/** Whether there is a folder at a path of the vault (a link to one counts, as it does for Obsidian). */
 	isFolder(path: string): Promise<boolean>
 	/** Whether a path of the vault is the place it names, spelled as on the disk and as Obsidian has it: no link on the way, no other name. */
@@ -108,11 +141,17 @@ interface Look {
 
 /** A question being answered. */
 interface Asked {
+	/** What it had of the disk so far. */
+	turns: Turn
+	/** Being worked on, or waiting for its turn. */
+	busy: boolean
 	/** Which file it was read from: a new one of the same name is another question. */
 	from: string
 	paths: string[]
 	/** What is known of its paths so far. */
 	files: Map<string, FileAnswer>
+	/** Those of them that were looked at. */
+	checked: Set<string>
 	/** Whether anybody else sees them: that somebody does as soon as a file has settled, that nobody does once all have; null: not asked. */
 	others: Map<string, OthersSee> | null
 	/** The paths that the server was asked about for that already, before all had settled. */
@@ -131,7 +170,7 @@ interface Asked {
 	tries: number
 	next: number
 	/** What its answer says, and nothing more will come. */
-	says: Pick<Answer, 'files' | 'looked' | 'error'>
+	says: Pick<Answer, 'files' | 'looked' | 'checked' | 'error'>
 	last: boolean
 	/** What was written last, as text without its time, and when. */
 	written: string
@@ -174,6 +213,61 @@ class Pace {
 	}
 }
 
+/** What a question had of the disk: how long it read, and how long it waited for others meanwhile. */
+export interface Turn {
+	had: number
+	waited: number
+}
+
+/**
+ * Has one question at a time at work. The next is who has had least, so a small one goes before a large one, unless somebody has waited too long: then
+ * they are.
+ */
+export class Turns {
+	private at: Turn | null = null
+	private since = 0
+	private waiting: { turn: Turn; from: number; go(): void }[] = []
+
+	constructor(private readonly now: () => number) {}
+
+	/** Waits until it's this one's turn. `end` must follow. */
+	async begin(turn: Turn): Promise<void> {
+		if (this.at) await new Promise<void>((go) => this.waiting.push({ turn, from: this.now(), go }))
+		else this.start(turn)
+	}
+
+	end(): void {
+		if (this.at) this.at.had += Math.abs(this.now() - this.since)
+		this.at = null
+		const next = this.next()
+		if (!next) return
+		this.waiting = this.waiting.filter((one) => one !== next)
+		this.start(next.turn)
+		next.go()
+	}
+
+	/** Lets somebody else go first, once this one has had its portion. */
+	async pause(turn: Turn): Promise<void> {
+		// (Either way: a clock that was set back would have it go on for good.)
+		if (!this.waiting.length || Math.abs(this.now() - this.since) < PORTION_MS) return
+		const from = this.now()
+		this.end()
+		await this.begin(turn)
+		turn.waited += this.now() - from
+	}
+
+	private start(turn: Turn): void {
+		this.at = turn
+		this.since = this.now()
+	}
+
+	private next() {
+		const [first] = this.waiting
+		if (!first || this.now() - first.from >= OVERDUE_MS) return first
+		return this.waiting.reduce((least, one) => (one.turn.had < least.turn.had ? one : least))
+	}
+}
+
 /** Answers other programs' questions, one look at the folder after the other. */
 export class Asks {
 	private readonly asked = new Map<string, Asked>()
@@ -186,38 +280,57 @@ export class Asks {
 	private readonly looks = new Pace(2_000, 2, 10_000, 20)
 	/**
 	 * ...and to the server: some 750 times an hour for the first answer to a question, and as often for all that is asked again. (Whether a folder is closed
-	 * takes four requests, so programs that ask all day long use most of the 100,000 that are free.)
+	 * takes four requests, so programs that ask all day long use most of the 100,000 that are free.) What a long reading has found so far is asked about besides
+	 * (`TELL_AT_MOST_MS`): that takes at least a second of reading each time, and what is read again rests.
 	 * → KEY: never one for both. Files that aren't there yet are asked about again and again, and a few programs that wait for some used up what there was: a
 	 *   new question, answered at once by itself, then waited for minutes.
 	 */
 	private readonly requests = { first: new Pace(250, 20, 3_000, 120), again: new Pace(250, 20, 3_000, 120) }
-	/** By path: when a file was last read for a question, and how long that took (`rests`). */
+	/** By path, of files that wait or take long to read: when one was last read, and how long that took (`rested`). */
 	private readonly reads = new Map<string, { at: number; took: number }>()
+	/** What was read, for files that needn't be read again while they are as they were; and since when: nothing in it is older than `FORGOTTEN_MS`. */
+	private readonly known = new Map<string, Read>()
+	private knownSince = 0
+	private readonly turns: Turns
 	/** Answers are written one after the other: never an older one over a newer. */
 	private writes: Promise<void> = Promise.resolve()
 	/** What failed last, so it's told once and not every second. */
 	private told = ''
 
-	constructor(private readonly ports: AskPorts) {}
+	constructor(private readonly ports: AskPorts) {
+		this.turns = new Turns(ports.now)
+	}
 
-	/** Looks for questions, and answers what can be answered. Never throws. While the last look is still at it, it only keeps answers fresh. */
+	/**
+	 * Looks for questions, and answers what can be answered. Never throws. Those that an earlier look is still at are only kept fresh.
+	 * @returns once it's through with those it took up itself
+	 */
 	async tick(): Promise<void> {
 		for (const [id, asked] of this.asked) void this.write(id, asked)
 		if (this.running) return this.writes
 		this.running = true
 		try {
-			await this.round()
+			await this.takeIn()
 		} catch (e) {
 			this.failed('looking for questions', e)
 		} finally {
 			this.running = false
 		}
+		const free = [...this.asked].filter(([, asked]) => !asked.busy)
+		await Promise.all(free.map(([id, asked]) => this.alone(id, () => this.answer(id, asked))))
+		this.lookNow()
+		await this.writes
 	}
 
-	private async round(): Promise<void> {
+	/** Takes in new questions, and lets go of those that nobody waits for. */
+	private async takeIn(): Promise<void> {
 		const { disk, now } = this.ports
 		// (Either way: a clock that was set back would have a file rest for good.)
 		for (const [path, { at }] of this.reads) if (Math.abs(now() - at) > FORGOTTEN_MS) this.reads.delete(path)
+		if (Math.abs(now() - this.knownSince) > FORGOTTEN_MS) {
+			this.known.clear()
+			this.knownSince = now()
+		}
 		const names = await disk.list(ASK_FOLDER)
 		if (!names.length && !this.asked.size) return
 		const there = new Set(names.flatMap((name) => ASK.exec(name)?.[1] ?? []))
@@ -230,8 +343,6 @@ export class Asks {
 		}
 
 		for (const id of there) await this.alone(id, () => this.take(id))
-		for (const [id, asked] of this.asked) await this.alone(id, () => this.answer(id, asked))
-		this.lookNow()
 	}
 
 	/** Does one step for one question: what fails in it is told, and stops none of the others. */
@@ -279,7 +390,8 @@ export class Asks {
 		const others = ask?.others ? new Map<string, OthersSee>() : null
 		const agents = ask?.agents ? new Map<string, AgentsGet>() : null
 		const says: Asked['says'] = ask ? { files: shown({ files, others, agents }) } : { error: 'bad-ask' }
-		this.asked.set(id, { from, paths, files, others, sought: new Set(), agents, look: null, waits: false, mayBeClosed: true, looked: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
+		if (ask) says.checked = 0
+		this.asked.set(id, { turns: { had: 0, waited: 0 }, busy: false, from, paths, files, checked: new Set(), others, sought: new Set(), agents, look: null, waits: false, mayBeClosed: true, looked: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
 	}
 
 	/**
@@ -307,36 +419,83 @@ export class Asks {
 			.finally(() => (this.looking = false))
 	}
 
+	/** One step for a question, when there is one to do and it's its turn. */
 	private async answer(id: string, asked: Asked): Promise<void> {
-		const { now } = this.ports
-		const open = asked.last ? [] : asked.paths.filter((path) => !isLast(asked.files.get(path)!))
-		// (Once for all of this answer: what comes out of it makes it one that is asked again, and what it took would count there.)
-		const pace = asked.tries || asked.look ? this.requests.again : this.requests.first
-		if (!asked.last && now() >= asked.next && !this.rests(open) && pace.mayGo(now())) {
-			const { look } = asked
-			const found = await this.find(open, pace)
-			const lookedMeanwhile = asked.look !== look
-			const by = look ?? (await this.recentLook(found))
-			for (const [path, is] of found) asked.files.set(path, by || isSure(path, is) ? is : { state: 'waiting' })
-			asked.look ??= by
-			const next = await this.see(asked, pace)
-			if (next === 'look' && !lookedMeanwhile) asked.look = null
-			asked.looked ||= next === 'device'
-			asked.last = next === 'nothing'
-			asked.says = { ...(asked.looked && !asked.last ? { looked: true } : {}), files: shown(asked) }
-			// (Looked meanwhile: asked about at once.)
-			if (!lookedMeanwhile) asked.next = now() + Math.min(1000 * 2 ** asked.tries++, AGAIN_AT_MOST_MS)
+		if (this.isDue(asked)) {
+			asked.busy = true
+			await this.turns.begin(asked.turns)
+			try {
+				// (Others had their turn meanwhile.)
+				if (this.asked.get(id) === asked && this.isDue(asked)) await this.step(id, asked)
+			} finally {
+				asked.busy = false
+				this.turns.end()
+			}
 		}
 		await this.write(id, asked)
 	}
 
+	/** (Once for all of a step: what comes out of it makes it one that is asked again, and what it took would count there.) */
+	private paceOf(asked: Asked): Pace {
+		return asked.tries || asked.look ? this.requests.again : this.requests.first
+	}
+
+	private isDue(asked: Asked): boolean {
+		const now = this.ports.now()
+		if (asked.last || now < asked.next) return false
+		const open = openOf(asked)
+		return (!open.length || this.rested(open).length > 0) && this.paceOf(asked).mayGo(now)
+	}
+
+	private async step(id: string, asked: Asked): Promise<void> {
+		const { now } = this.ports
+		const pace = this.paceOf(asked)
+		const open = openOf(asked)
+		const some = this.rested(open)
+		const { look } = asked
+		/** (Of now: one that ends later says nothing of what was found before.) */
+		const { lastLook } = this
+
+		const found = await this.find(some, asked, pace, {
+			goOn: async () => {
+				if (this.asked.get(id) === asked) await this.turns.pause(asked.turns)
+				return this.asked.get(id) === asked
+			},
+			soFar: (answers) => {
+				this.note(asked, answers, look)
+				asked.says = { checked: asked.checked.size, files: shown(asked) }
+			}
+		})
+		if (this.asked.get(id) !== asked) return
+		const lookedMeanwhile = asked.look !== look
+		const by = look ?? (some.length === open.length ? await this.recentLook(found, lastLook) : null)
+		this.note(asked, found, by)
+		asked.look ??= by
+		const next = await this.see(asked, pace)
+		if (next === 'look' && !lookedMeanwhile) asked.look = null
+		asked.looked ||= next === 'device'
+		asked.last = next === 'nothing'
+		asked.says = { ...(asked.last ? {} : { ...(asked.looked ? { looked: true } : {}), checked: asked.checked.size }), files: shown(asked) }
+		// (Looked meanwhile: asked about at once.)
+		if (!lookedMeanwhile) asked.next = now() + Math.min(1000 * 2 ** asked.tries++, AGAIN_AT_MOST_MS)
+	}
+
+	/** Notes what was found, as far as it counts by that look, or without one. */
+	private note(asked: Asked, found: ReadonlyMap<string, FileAnswer>, by: Look | null): void {
+		// (While Obsidian is only just starting, nothing was looked at.)
+		const isLooked = !!this.ports.engine()
+		for (const [path, is] of found) {
+			asked.files.set(path, by || isSure(path, is) ? is : { state: 'waiting' })
+			if (isLooked) asked.checked.add(path)
+		}
+	}
+
 	/**
-	 * The last look, if it's a recent one and says all there is to say of a question that was put since: each of its files has settled by it, and none was
+	 * That look, if it's a recent one and says all there is to say of a question that was put since: each of its files has settled by it, and none was
 	 * written after it.
 	 */
-	private async recentLook(found: ReadonlyMap<string, FileAnswer>): Promise<Look | null> {
+	private async recentLook(found: ReadonlyMap<string, FileAnswer>, look: Look | null): Promise<Look | null> {
 		const { disk, now } = this.ports
-		const look = this.lastLook
 		if (!look || now() - look.ended > LOOK_HOLDS_MS) return null
 		for (const [path, is] of found) {
 			if (!isLast(is)) return null
@@ -347,25 +506,48 @@ export class Asks {
 	}
 
 	/**
-	 * Whether it's too soon to read these files again: that waits five times as long as reading them took last time, so a large one
-	 * that isn't there yet, or that is asked about all the time, doesn't keep the disk busy.
-	 * → KEY: only what would be read AGAIN rests. A pause after every round held up all questions, for minutes on a busy computer, also
-	 *   those with nothing to read; and the look they had waited for was too old by then (`LOOK_HOLDS_MS`), so it was made once more.
+	 * Those of some files that may be read now. What would be read again rests first, for five times as long as reading it all took last time, so a large
+	 * file that isn't there yet, or that is asked about all the time, doesn't keep the disk busy.
+	 * → KEY: only what would be read AGAIN rests (`reads`), and never what is asked about for the first time beside it. A pause after every round held up all
+	 *   questions, for minutes on a busy computer, also those with nothing to read; and the look they had waited for was too old by then (`LOOK_HOLDS_MS`),
+	 *   so it was made once more.
 	 */
-	private rests(paths: string[]): boolean {
-		const before = paths.flatMap((path) => this.reads.get(path) ?? [])
+	private rested(paths: string[]): string[] {
+		const resting = new Set(paths.filter((path) => this.reads.has(path) && !this.known.has(path)))
+		const before = [...resting].map((path) => this.reads.get(path)!)
 		const took = before.reduce((sum, read) => sum + read.took, 0)
-		return before.some(({ at }) => this.ports.now() < at + 5 * took)
+		const last = Math.max(...before.map(({ at }) => at))
+		return this.ports.now() < last + 5 * took ? paths.filter((path) => !resting.has(path)) : paths
 	}
 
-	/** Takes a file's SHA-256, and notes how long reading it takes: at each piece, as one that fails halfway was read too. */
-	private timed(path: string): ByteHash {
+	/** Has none of those rest that settled and were quick to read. */
+	private restNone(found: ReadonlyMap<string, FileAnswer>): void {
+		for (const [path, is] of found) if (isLast(is) && (this.reads.get(path)?.took ?? 0) < PORTION_MS) this.reads.delete(path)
+	}
+
+	/**
+	 * What a file is like now, for `AskedAlong.sign`.
+	 * → KEY: the size and the time that programs see aren't enough: some set the old time again after they wrote. So the disk's own time counts too, and where it
+	 *   keeps none the file is read each time. And a time may stand for a while of up to two seconds, so nothing is said of a file that was only just written.
+	 * → GOTCHA: a program that holds a small file open and writes the same size into it may have the disk tell the new time only later (through a memory map, say).
+	 *   The answer then names the hash of what was there before, for ten minutes at most: whoever compares it, as docs/sync-status.md says, notices.
+	 */
+	private async sign(path: string): Promise<string | null> {
+		// Obsidian reads these under another spelling: a file of that name may lie beside this one.
+		if (path !== path.normalize('NFC') || /[\u00A0\u202F]/.test(path)) return null
+		const file = await this.ports.disk.times(path)
+		if (!file || file.size > KNOWN_AT_MOST || this.ports.now() - Math.max(file.mtime, file.changed) < JUST_WRITTEN_MS) return null
+		return `${file.id} ${file.size} ${file.mtime} ${file.changed}`
+	}
+
+	/** Takes a file's SHA-256, and notes how long reading it takes, without what others had of that: at each piece, as one that fails halfway was read too. */
+	private timed(path: string, turn: Turn): ByteHash {
 		const { now, sha256 } = this.ports
 		const hash = sha256()
-		const began = now()
+		const began = now() - turn.waited
 		return {
 			update: (bytes) => {
-				this.reads.set(path, { at: now(), took: now() - began })
+				this.reads.set(path, { at: now(), took: now() - turn.waited - began })
 				hash.update(bytes)
 			},
 			digest: () => hash.digest()
@@ -373,7 +555,7 @@ export class Asks {
 	}
 
 	/** What the answers for some paths are now. */
-	private async find(paths: string[], pace: Pace): Promise<Map<string, FileAnswer>> {
+	private async find(paths: string[], asked: Asked, pace: Pace, along: Pick<AskedAlong, 'goOn' | 'soFar'>): Promise<Map<string, FileAnswer>> {
 		const { disk, engine, now, starting } = this.ports
 		const files = new Map(paths.map((path): [string, FileAnswer] => [path, { state: 'refused', reason: 'bad-path' }]))
 		const inside = paths.filter((path) => isInside(path.replace(/\/$/, '')))
@@ -391,7 +573,19 @@ export class Asks {
 		}
 		if (!names.length) return files
 		pace.went(now())
-		for (const [path, found] of await sync.atServer(names, (path) => this.timed(path))) files.set(path, found)
+		// (By its own reading, not by what others had of the disk meanwhile: many large questions at once would ask at nearly every turn.)
+		const own = () => now() - asked.turns.waited
+		let told = own()
+		let wait = 1000
+		const isDue = () => {
+			if (own() - told < wait) return false
+			told = own()
+			wait = Math.min(wait * 2, TELL_AT_MOST_MS)
+			return true
+		}
+		const found = await sync.atServer(names, (path) => this.timed(path, asked.turns), { ...along, isDue, reads: this.known, sign: (path) => this.sign(path) })
+		this.restNone(found)
+		for (const [path, is] of found) files.set(path, is)
 		return files
 	}
 
@@ -515,6 +709,9 @@ const SURE_AT_ONCE: ReadonlySet<FileAnswer['state']> = new Set<FileAnswer['state
 /** Whether an answer needs no look: also of a path that can only be a folder, or that is none in the vault. */
 const isSure = (path: string, is: FileAnswer): boolean => SURE_AT_ONCE.has(is.state) || path.endsWith('/') || (is.state === 'refused' && is.reason === 'bad-path')
 
+/** The paths that a question still has to know more of. */
+const openOf = ({ paths, files }: Asked): string[] => paths.filter((path) => !isLast(files.get(path)!))
+
 /** Whether nothing will change an answer by itself. */
 function isLast(answer: FileAnswer): boolean {
 	return (
@@ -561,6 +758,33 @@ export function askDisk(node: typeof import('node:fs').promises, base: string): 
 			throw e
 		}
 	const remove = (path: string) => node.unlink(full(path)).catch(unlessGone(undefined))
+	let withTimes: Promise<number | null> | null = null
+	/**
+	 * The number of the vault's disk, when it keeps a time of its own; else null. Tried out with a file of our own, given an old time, as Windows doesn't say which
+	 * kind of disk it is, and tells some time also of one that keeps none.
+	 * → On a Mac it's always null: nothing here was tried on one.
+	 */
+	const diskWithTimes = () =>
+		(withTimes ??= tryTimes().catch(() => {
+			// RECOVER: files are read each time; tried again with the next one.
+			withTimes = null
+			return null
+		}))
+	const tryTimes = async () => {
+		if (process.platform === 'linux' ? !KEEP_TIMES.has((await node.statfs(base)).type) : process.platform !== 'win32') return null
+		const file = `${ASK_FOLDER}/times.part`
+		await remove(file)
+		try {
+			await node.writeFile(full(file), '', { flag: 'wx' })
+			const old = new Date(Date.now() - 24 * 60 * 60_000)
+			await node.utimes(full(file), old, old)
+			const at = await node.lstat(full(file))
+			// (Its old time too: another Obsidian on this folder may just have made one of its own there. Some disks tell time to two seconds.)
+			return Math.abs(at.mtimeMs - old.getTime()) <= 2_000 && Math.abs(at.ctimeMs - Date.now()) < 60_000 ? at.dev : null
+		} finally {
+			await remove(file)
+		}
+	}
 	const slashed = (path: string) => path.replace(/\\/g, '/').replace(/\/$/, '')
 	return {
 		list: async (folder) => {
@@ -574,6 +798,11 @@ export function askDisk(node: typeof import('node:fs').promises, base: string): 
 		stat: async (path) => {
 			const at = await node.lstat(full(path)).catch(unlessGone(null))
 			return at?.isFile() ? { size: at.size, mtime: at.mtimeMs, id: String(at.ino) } : null
+		},
+		times: async (path) => {
+			const disk = await diskWithTimes()
+			const at = disk === null ? null : await node.lstat(full(path)).catch(unlessGone(null))
+			return at?.isFile() && at.dev === disk ? { size: at.size, mtime: at.mtimeMs, id: String(at.ino), changed: at.ctimeMs } : null
 		},
 		isFolder: (path) =>
 			node.stat(full(path)).then(

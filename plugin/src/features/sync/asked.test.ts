@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, type Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentsGet, OthersSee } from '@oxidian/protocol'
-import type { AskedPath, AtServer, ByteHash } from '@oxidian/sync-client'
-import { ASK_FOLDER, askDisk, Asks, type Answer, type AskPorts } from './asked'
+import type { AskedAlong, AskedPath, AtServer, ByteHash } from '@oxidian/sync-client'
+import { ASK_FOLDER, askDisk, Asks, Turns, type Answer, type AskPorts } from './asked'
 
 // (As in controller.test.ts: ./index only after the stub.)
 await import('../../testing/no-sharing-view')
@@ -42,6 +42,11 @@ let gets: (asked: AskedPath) => AgentsGet | undefined
 let askedOfAgents: AskedPath[][]
 /** Both asked for in one request. */
 let askedOfBoth: AskedPath[][]
+/** What each question handed the engine to ask along with, and what a reading waits for, when a test holds it. */
+let alongs: AskedAlong[]
+/** What was read is kept, as of files that are as they were. */
+let keeps: boolean
+let reading: (path: string) => Promise<void> | void
 
 /** 100 names of files. */
 const HUNDRED = Array.from({ length: 100 }, (_, i) => `Work/${i}.md`)
@@ -65,21 +70,33 @@ beforeEach(async () => {
 	gets = () => true
 	askedOfAgents = []
 	askedOfBoth = []
+	alongs = []
+	keeps = false
+	reading = () => {}
 	asks = new Asks(ports())
 })
 afterEach(() => fs.rm(vault, { recursive: true, force: true }))
 
 function ports(): AskPorts {
 	const engine = {
-		atServer: async (paths: string[], sha256: (path: string) => ByteHash) => {
-			for (const path of paths) {
-				if (!readTakes(path)) continue
+		atServer: async (paths: string[], sha256: (path: string) => ByteHash, along: AskedAlong) => {
+			alongs.push(along)
+			const found = async (some: string[]) => new Map(await Promise.all(some.map(async (path) => [path, await at(path)] as const)))
+			let told = 0
+			for (const [i, path] of paths.entries()) {
+				if (!(await along.goOn())) return new Map<string, AtServer>()
+				if (along.isDue()) along.soFar(await found(paths.slice(told, (told = i))))
+				if (!readTakes(path) || along.reads.has(path)) continue
+				if (keeps) along.reads.set(path, { sign: '', content: '', bytes: '' })
 				const hash = sha256(path)
 				later += readTakes(path)
+				await reading(path)
+				hash.update(new Uint8Array(1))
+				await along.goOn()
 				hash.update(new Uint8Array(1))
 				reads.push(path)
 			}
-			return new Map(await Promise.all(paths.map(async (path) => [path, await at(path)] as const)))
+			return found(paths)
 		},
 		othersSee: async (asked: AskedPath[]) => {
 			seen.push(asked)
@@ -318,12 +335,15 @@ test('an answer that is not the last is renewed, also while a large file is bein
 	await until(async () => (await answer('q1'))!.done)
 })
 
+/** On a Mac no file has a sign (`askDisk`). */
+const onceTimesAreKept = test.skipIf(process.platform === 'darwin')
+
 test('sync off, and Obsidian only just starting', async () => {
 	on = false
 	starting = true
 	await ask('q1', { paths: ['a.md'] })
 	await tick()
-	expect((await answer('q1'))!).toMatchObject({ done: false, files: { 'a.md': { state: 'waiting' } } })
+	expect((await answer('q1'))!).toMatchObject({ done: false, checked: 0, files: { 'a.md': { state: 'waiting' } } })
 	starting = false
 	await tick()
 	expect((await answer('q1'))!).toMatchObject({ done: true, files: { 'a.md': { state: 'unknown', reason: 'sync-off' } } })
@@ -899,4 +919,344 @@ test('that somebody sees a folder is never said on a look older than 20 seconds,
 	expect([reads.length, looks]).toEqual([100, 2])
 	// (The last time that the server was asked. Before that it was to say who does see them.)
 	expect(ages.at(-1)).toBeLessThanOrEqual(20_000)
+})
+
+/** Holds the reading of a file until it's let go. */
+function holdAt(held: string): { reached: Promise<void>; go(): void } {
+	let reach!: () => void
+	let go!: () => void
+	const reached = new Promise<void>((resolve) => (reach = resolve))
+	const gone = new Promise<void>((resolve) => (go = resolve))
+	reading = (path) => (path === held ? (reach(), gone) : undefined)
+	return { reached, go }
+}
+
+test('a question about one file does not wait until a large one is through', async () => {
+	at = () => synced()
+	readTakes = () => 300
+	const hold = holdAt(HUNDRED[10])
+	await ask('many', { paths: HUNDRED })
+	const large = tick()
+	await hold.reached
+	await ask('one', { paths: ['a.md'] })
+	const small = tick()
+	await until(async () => (await answer('one')) || asksOf('one'))
+	hold.go()
+	await small
+	expect((await answer('one'))!.done).toBe(true)
+	expect(reads.indexOf('a.md')).toBeLessThanOrEqual(13)
+	await large
+	expect((await answer('many'))!.done).toBe(true)
+	expect(reads.length).toBe(101)
+})
+
+/** Whether a question was taken in. */
+const asksOf = (id: string) => (asks as unknown as { asked: Map<string, unknown> }).asked.has(id)
+
+test('two large questions share the disk, and neither is held up for good by smaller ones', async () => {
+	at = () => synced()
+	readTakes = () => 300
+	const hold = holdAt('Work/0.md')
+	await ask('q1', { paths: HUNDRED })
+	const first = tick()
+	await hold.reached
+	await ask('q2', { paths: HUNDRED.map((path) => path.replace('Work', 'Other')) })
+	const second = tick()
+	await until(() => asksOf('q2'))
+	hold.go()
+	await Promise.all([first, second])
+	// One after the other by portions of two files, and not by whole questions.
+	const half = reads.slice(0, 100)
+	expect(half.filter((path) => path.startsWith('Work/')).length).toBeGreaterThan(40)
+	expect(half.filter((path) => path.startsWith('Other/')).length).toBeGreaterThan(40)
+})
+
+test('a long reading says how many files it has looked at, and what it found of them so far, in few requests', async () => {
+	await ask('before', { paths: ['a.md'] })
+	await tick()
+	expect(looks).toBe(1)
+	await fs.rm(join(folder(), 'before.ask.json'))
+	at = (path) => (path === HUNDRED[1] ? { state: 'waiting' } : path === HUNDRED[2] ? { state: 'refused', reason: 'too-large' } : synced())
+	readTakes = () => 300
+	const hold = holdAt(HUNDRED[50])
+	await ask('q1', { paths: HUNDRED })
+	const large = tick()
+	await hold.reached
+	await tick(0)
+	const said = (await answer('q1'))!
+	expect(said.done).toBe(false)
+	// (Asked after some 1, 3 and 7 s of reading: with 300 ms each, 25 or so by then.)
+	expect(said.checked).toBeGreaterThan(15)
+	expect(said.checked).toBeLessThan(50)
+	expect(Object.values(said.files!).filter((file) => file.state === 'synced').length).toBe(said.checked! - 2)
+	// Not yet: that it's refused may be from before a look at everything.
+	expect([said.files![HUNDRED[1]].state, said.files![HUNDRED[2]].state, said.files![HUNDRED[99]].state]).toEqual(['waiting', 'waiting', 'waiting'])
+	hold.go()
+	await large
+	expect((await answer('q1'))!).toMatchObject({ done: false, checked: 100 })
+	at = () => synced()
+	await untilDone('q1')
+	expect((await answer('q1'))!.checked).toBeUndefined()
+})
+
+test('a question taken back is not read for any more', async () => {
+	at = () => synced()
+	readTakes = () => 300
+	const hold = holdAt(HUNDRED[10])
+	await ask('q1', { paths: HUNDRED })
+	const large = tick()
+	await hold.reached
+	await fs.rm(join(folder(), 'q1.ask.json'))
+	await tick(0)
+	hold.go()
+	await large
+	expect(reads.length).toBe(11)
+	expect(await answer('q1')).toBeNull()
+})
+
+test('files that settled and were quick to read are read at once for the next question; and one that waits holds up none that was never read', async () => {
+	at = (path) => (path === 'film.mp4' ? { state: 'waiting' } : synced())
+	readTakes = (path) => (path === 'film.mp4' ? 20_000 : 40)
+	await ask('q1', { paths: HUNDRED })
+	await untilDone('q1')
+	await ask('q2', { paths: HUNDRED })
+	expect(await untilDone('q2')).toBeLessThan(1000 + 100 * 40 + 1000)
+	expect(reads.length).toBe(200)
+
+	await ask('film', { paths: ['film.mp4'] })
+	await tick()
+	const from = later
+	await ask('q3', { paths: ['film.mp4', 'new.md'] })
+	await tick()
+	expect((await answer('q3'))!).toMatchObject({ done: false, checked: 1, files: { 'film.mp4': { state: 'waiting' }, 'new.md': synced() } })
+	expect(later - from).toBeLessThan(3000)
+	expect(reads.filter((path) => path === 'film.mp4').length).toBe(1)
+})
+
+test('what was found before a look had ended does not count by that look', async () => {
+	let done!: () => void
+	held = new Promise((resolve) => (done = resolve))
+	await written('b.mp4')
+	await ask('q1', { paths: ['a.md'] })
+	await tick()
+	expect(looks).toBe(1)
+	// Refused when it was looked at; by the time the look is over it's another matter.
+	let say!: (is: AtServer) => void
+	at = (path) => (path === 'b.mp4' ? new Promise((resolve) => (say = resolve)) : { state: 'waiting' })
+	await ask('q2', { paths: ['b.mp4'] })
+	const turn = tick()
+	await until(() => say)
+	const refuse = say
+	done()
+	await until(() => lookEnded > 0)
+	at = () => ({ state: 'refused', reason: 'too-large' })
+	later += 1
+	refuse({ state: 'refused', reason: 'too-large' })
+	await turn
+	expect((await answer('q2'))!).toMatchObject({ done: false, files: { 'b.mp4': { state: 'waiting' } } })
+})
+
+onceTimesAreKept('a file has a sign to be known by only once it was left alone for a while, and another one after each write, also with its old time and size', async () => {
+	await ask('q1', { paths: ['a.md'] })
+	await tick()
+	const { sign } = alongs[0]
+	const file = join(vault, 'a.md')
+	expect(await sign('a.md')).toBeNull()
+	await fs.writeFile(file, 'one')
+	// (In whole milliseconds, so that it can be set again.)
+	const mtime = new Date(began - 60_000)
+	await fs.utimes(file, mtime, mtime)
+	later = Date.now() - began
+	expect(await sign('a.md')).toBeNull()
+	later += 5000
+	const before = await sign('a.md')
+	expect(before).toBeString()
+	expect(await sign('a.md')).toBe(before)
+
+	await Bun.sleep(20)
+	await fs.writeFile(file, 'two')
+	await fs.utimes(file, mtime, mtime)
+	// Its time is an old one, and it was only just written.
+	later = Date.now() - began
+	expect(await sign('a.md')).toBeNull()
+	later += 5000
+	const after = await sign('a.md')
+	expect(after).toBeString()
+	expect(after).not.toBe(before)
+
+	// Another file under its name, and a clock that runs behind the file's.
+	await fs.writeFile(join(vault, 'b.md'), 'two')
+	await fs.utimes(join(vault, 'b.md'), mtime, mtime)
+	await fs.rename(join(vault, 'b.md'), file)
+	expect(await sign('a.md')).not.toBe(after)
+	later -= 60_000
+	expect(await sign('a.md')).toBeNull()
+	await fs.mkdir(join(vault, 'Folder'))
+	expect(await sign('Folder')).toBeNull()
+
+	for (const name of ['Cafe\u0301.md', 'Caf\u00e9.md', 'a\u00a0b.md']) await fs.writeFile(join(vault, name), 'one')
+	later = Date.now() - began + 5000
+	expect([await sign('Cafe\u0301.md'), typeof (await sign('Caf\u00e9.md')), await sign('a\u00a0b.md')]).toEqual([null, 'string', null])
+})
+
+test('a large file that settled rests before it is read for the next question', async () => {
+	at = () => synced()
+	readTakes = () => 20_000
+	await ask('q1', { paths: ['film.mp4'] })
+	await untilDone('q1')
+	await ask('q2', { paths: ['film.mp4'] })
+	for (let i = 0; i < 6; i++) await tick(15_000)
+	expect(reads.length).toBe(1)
+	await tick(15_000)
+	expect([reads.length, (await answer('q2'))!.done]).toEqual([2, true])
+})
+
+/** The disk through a node whose files have the times this gives them, on a disk of that kind. `other`: a file on another one. */
+function diskWith(times: (at: Stats) => number, kind = 0xef53, other = '') {
+	const lstat = async (path: string) => {
+		const at = await fs.lstat(path)
+		return new Proxy(at, { get: (of, key) => (key === 'ctimeMs' ? times(at) : key === 'dev' && other && path.endsWith(other) ? at.dev + 1 : typeof of[key as keyof Stats] === 'function' ? (of[key as keyof Stats] as () => unknown).bind(of) : of[key as keyof Stats]) })
+	}
+	return askDisk({ ...fs, lstat, statfs: async () => ({ type: kind }) } as unknown as typeof fs, vault)
+}
+
+onceTimesAreKept('a disk that keeps no time of its own gives none, however it tells it; and a try of it leaves nothing behind', async () => {
+	await fs.mkdir(folder(), { recursive: true })
+	await fs.writeFile(join(vault, 'a.md'), 'one')
+	// One that tells the time programs set, and one that always tells the same.
+	expect(await diskWith((at) => at.mtimeMs).times('a.md')).toBeNull()
+	expect(await diskWith(() => 1_240_428_288_000).times('a.md')).toBeNull()
+	expect(await diskWith(() => 0).times('a.md')).toBeNull()
+	const at = await fs.stat(join(vault, 'a.md'))
+	expect(await diskWith((at) => at.ctimeMs).times('a.md')).toEqual({ size: 3, mtime: at.mtimeMs, changed: at.ctimeMs, id: String(at.ino) })
+	expect(await diskWith((at) => at.ctimeMs, undefined, 'a.md').times('a.md')).toBeNull()
+	// Another Obsidian makes its own file there just then: that one is new.
+	const racing = askDisk({ ...fs, statfs: async () => ({ type: 0xef53 }), utimes: async () => {} } as unknown as typeof fs, vault)
+	expect(await racing.times('a.md')).toBeNull()
+	// One that keeps its own time only until it's read from the disk again.
+	if (process.platform === 'linux') expect(await diskWith((at) => at.ctimeMs, 0x2011bab0).times('a.md')).toBeNull()
+	expect(await fs.readdir(folder())).toEqual([])
+})
+
+onceTimesAreKept('a large file has no sign', async () => {
+	await ask('q1', { paths: ['a.md'] })
+	await tick()
+	for (const [name, size] of [
+		['small.bin', 256 * 1024],
+		['large.bin', 256 * 1024 + 1]
+	] as const)
+		await fs.writeFile(join(vault, name), new Uint8Array(size))
+	later = Date.now() - began + 5000
+	expect([typeof (await alongs[0].sign('small.bin')), await alongs[0].sign('large.bin')]).toEqual(['string', null])
+})
+
+test('what is known needs no rest, also in the middle of a long reading, and is forgotten after ten minutes', async () => {
+	readTakes = () => 300
+	keeps = true
+	await ask('q1', { paths: HUNDRED })
+	await tick()
+	const from = later
+	at = () => synced()
+	expect(await untilDone('q1')).toBeLessThan(5000)
+	expect([reads.length, later - from < 5000]).toEqual([100, true])
+
+	const hold = holdAt('b/20.md')
+	at = () => ({ state: 'waiting' })
+	readTakes = (path) => (path === 'b/0.md' ? 60_000 : 300)
+	await ask('q2', { paths: Array.from({ length: 100 }, (_, i) => `b/${i}.md`) })
+	const large = tick()
+	await hold.reached
+	await ask('one', { paths: ['b/0.md'] })
+	let read: number | undefined
+	at = (path) => {
+		if (path === 'b/0.md') read ??= reads.length
+		return synced()
+	}
+	const small = tick()
+	await until(() => asksOf('one'))
+	hold.go()
+	await small
+	expect((await answer('one'))!.done).toBe(true)
+	expect(read).toBeLessThan(100 + 30)
+	await large
+
+	await tick(11 * 60_000)
+	expect(alongs[0].reads.size).toBe(0)
+})
+
+test('one that fails gives the disk back', async () => {
+	at = (path) => {
+		if (path === 'bad.md') throw new Error('made up')
+		return synced()
+	}
+	await ask('bad', { paths: ['bad.md'] })
+	await ask('good', { paths: ['good.md'] })
+	await tick()
+	expect((await answer('good'))!.done).toBe(true)
+})
+
+test('many large questions at once ask the server no more than their own reading takes', async () => {
+	at = () => synced()
+	readTakes = () => 300
+	let requests = 0
+	const real = ports()
+	const engine = real.engine()!
+	const counted: typeof engine.atServer = (paths, sha256, along) => (requests++, engine.atServer(paths, sha256, { ...along!, soFar: (is) => (requests++, along!.soFar(is)) }))
+	asks = new Asks({ ...real, engine: () => ({ ...engine, atServer: counted }) })
+	for (let i = 0; i < 10; i++) await ask(`q${i}`, { paths: HUNDRED.map((path) => `${i}/${path}`) })
+	await tick()
+	expect(reads.length).toBe(1000)
+	// (30 s each: after 1, 3, 7, 15 and 23 s, and at the end.)
+	expect(requests).toBeLessThanOrEqual(60)
+})
+
+test('while one of its files rests, a question does not go by a look that was before it', async () => {
+	at = () => ({ state: 'waiting' })
+	readTakes = (path) => (path === 'film.mp4' ? 20_000 : 0)
+	await written('b.mp4')
+	await ask('film', { paths: ['film.mp4'] })
+	await tick()
+	expect(looks).toBe(1)
+	at = () => ({ state: 'refused', reason: 'too-large' })
+	await ask('q1', { paths: ['film.mp4', 'b.mp4'] })
+	await tick()
+	expect((await answer('q1'))!.files).toEqual({ 'film.mp4': { state: 'waiting' }, 'b.mp4': { state: 'waiting' } })
+})
+
+test('a file rests by how long reading it took, not by how long others had their turn meanwhile', async () => {
+	readTakes = (path) => (path === 'film.mp4' ? 10_000 : 100_000)
+	await ask('q1', { paths: ['film.mp4'] })
+	await ask('q2', { paths: ['longer.mp4'] })
+	await tick()
+	expect(reads.sort()).toEqual(['film.mp4', 'longer.mp4'])
+	for (let i = 0; i < 6; i++) await tick(15_000)
+	expect(reads.filter((path) => path === 'film.mp4').length).toBe(2)
+})
+
+test('who has had least of the disk is next, but for one who has waited too long', async () => {
+	let now = 0
+	const turns = new Turns(() => now)
+	const order: string[] = []
+	const turn = (had: number) => ({ had, waited: 0 })
+	const go = (name: string, had: number) => turns.begin(turn(had)).then(() => order.push(name))
+	const holder = turn(0)
+	await turns.begin(holder)
+	const all = [go('much', 9000), go('some', 500), go('none', 0)]
+	// Not yet: it has had no whole portion.
+	now = 400
+	await turns.pause(holder)
+	expect(order).toEqual([])
+	now = 600
+	turns.end()
+	await Bun.sleep(1)
+	expect([order, holder.had]).toEqual([['none'], 600])
+	now = 16_000
+	turns.end()
+	await Bun.sleep(1)
+	expect(order).toEqual(['none', 'much'])
+	turns.end()
+	await Promise.all(all)
+	turns.end()
+	// Nobody waits: the next one has its turn at once.
+	await turns.begin(holder)
 })

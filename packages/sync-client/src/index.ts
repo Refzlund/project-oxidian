@@ -1,6 +1,6 @@
 export { FolderReplaced, StoreOfAnotherDevice, SyncEngine, type DeviceModeResult, type FlushOptions, type FlushReport, type UnsentReport } from './engine';
 export type { AskedPath } from './others-see';
-export type { AtServer, ByteHash, WhyNot, WhyUnknown } from './at-server';
+export type { AskedAlong, AtServer, ByteHash, Read, WhyNot, WhyUnknown } from './at-server';
 export type { HeldFileHere, HeldKind } from './outgoing';
 export type { HeldFolderMove } from './owed-moves';
 export { AgentApi, joinWorkspace, workspaceSessions, type Machine, type WorkspaceLogin } from './agent-api';

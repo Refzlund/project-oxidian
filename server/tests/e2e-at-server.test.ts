@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { SyncEngine, type Ports, type SocketLike } from '@oxidian/sync-client';
+import { SyncEngine, type AskedAlong, type AtServer, type Ports, type SocketLike } from '@oxidian/sync-client';
 import { online, offline, randomBytes, until, World, type TestDevice } from './harness';
 
 /**
@@ -404,4 +404,121 @@ test('files/at: as the caller sees them, in any letter case, and long notes in s
 	});
 	for (const path of longs) expect(answers.get(path)).toEqual({ state: 'synced', hash: sha256(long) });
 	expect(answers.get('Longest.md')).toEqual({ state: 'unknown', reason: 'large-note' });
+});
+
+/** For `atServer`: signs that a test sets, how often files were read, and what was told before the end. */
+function along(sign: (path: string) => string | null, more: Partial<AskedAlong> = {}) {
+	const told: ReadonlyMap<string, AtServer>[] = [];
+	const read: string[] = [];
+	const asked: AskedAlong = { reads: new Map(), sign: async (path) => sign(path), goOn: async () => true, isDue: () => false, soFar: (answers) => void told.push(answers), ...more };
+	const find = (...paths: string[]) =>
+		pc.engine.atServer(
+			paths,
+			(path) => {
+				read.push(path);
+				const hash = createHash('sha256');
+				return { update: (bytes) => hash.update(bytes), digest: () => hash.digest('hex') };
+			},
+			asked
+		);
+	return { asked, told, read, find };
+}
+
+test('a file that is as it was is not read again, and the server is asked about it all the same', async () => {
+	const signs: Record<string, string | null> = { 'Plan.md': 'a', 'out.json': 'a', 'New.md': null };
+	for (const path in signs) pc.fs.put(path, `one ${path}`);
+	const paths = Object.keys(signs);
+	await until(async () => (await Promise.all(paths.map(looked))).every((is) => is.state === 'synced'));
+	const { find, read } = along((path) => signs[path]);
+	const synced = new Map(paths.map((path) => [path, { state: 'synced', hash: sha256(`one ${path}`) } as AtServer]));
+	expect(await find(...paths)).toEqual(synced);
+	expect(await find(...paths)).toEqual(synced);
+	// (Of the third nothing is known but by reading it.)
+	expect(read).toEqual([...paths, 'New.md']);
+
+	// Out of reach: what was read says nothing of the server.
+	refuse = (url) => (url.endsWith('/files/at') ? 0 : null);
+	expect([...(await find(...paths)).values()].map((is) => is.state)).toEqual(['unknown', 'unknown', 'unknown']);
+	refuse = () => null;
+
+	// Written again: read again, and not yet there.
+	for (const path of paths) pc.fs.put(path, `two ${path}`);
+	signs['Plan.md'] = signs['out.json'] = 'b';
+	read.length = 0;
+	expect([...(await find(...paths)).values()]).toEqual([{ state: 'waiting' }, { state: 'waiting' }, { state: 'waiting' }]);
+	expect(read).toEqual(paths);
+});
+
+test('changed elsewhere: a file that is as it was here is not called synced', async () => {
+	pc.fs.put('out.json', 'one');
+	await until(async () => (await looked('out.json')).state === 'synced');
+	await world.settle();
+	const { find } = along(() => 'a');
+	expect((await find('out.json')).get('out.json')!.state).toBe('synced');
+	// It never comes here.
+	refuse = (url) => (/\/files\/(?!at$)|\/changes|\/chunks/.test(url) ? 500 : null);
+	dead = true;
+	laptop.fs.put('out.json', 'two');
+	await laptop.engine.flush({ waitMs: 0 });
+	expect((await ask('out.json', laptop)).state).toBe('synced');
+	expect((await find('out.json')).get('out.json')!.state).toBe('waiting');
+	dead = false;
+});
+
+test('written while it was read: that reading is kept for nobody', async () => {
+	pc.fs.put('out.json', 'one');
+	await until(async () => (await looked('out.json')).state === 'synced');
+	let times = 0;
+	const { asked, find, read } = along(() => String(times++));
+	await find('out.json');
+	expect(asked.reads.size).toBe(0);
+	await find('out.json');
+	expect(read.length).toBe(2);
+	// Nor is an earlier one, once the file is no longer as it was.
+	asked.reads.set('out.json', { sign: 'x', content: 'x', bytes: 'x' });
+	await find('out.json');
+	expect(asked.reads.size).toBe(0);
+});
+
+test('written while it was read: what was read of it is no content it had', async () => {
+	const [one, two] = [randomBytes(300_000, 1), randomBytes(300_000, 2)];
+	pc.fs.put('film.mp4', one);
+	await until(async () => (await looked('film.mp4')).state === 'synced');
+	pc.fs.files.get('film.mp4')!.mtime -= 5000;
+	let pieces = 0;
+	const answers = await pc.engine.atServer(['film.mp4'], () => ({ update: () => void (pieces++ === 0 && pc.fs.put('film.mp4', two)), digest: () => '' }));
+	expect(answers.get('film.mp4')).toEqual({ state: 'waiting' });
+});
+
+test('a large file is not read on while others have their turn, nor for nobody', async () => {
+	pc.fs.put('film.mp4', randomBytes(300_000, 7));
+	await until(async () => (await looked('film.mp4')).state === 'synced');
+	let turns = 0;
+	let pieces = 0;
+	const { asked } = along(() => null, { goOn: async () => (await Bun.sleep(5), ++turns < 4) });
+	const answers = await pc.engine.atServer(['film.mp4'], () => ({ update: () => pieces++, digest: () => '' }), asked);
+	expect([pieces, answers.size]).toEqual([3, 1]);
+	expect(answers.get('film.mp4')!.state).toBe('unknown');
+});
+
+test('what was found so far is told when it is due, but not over and over while the server cannot be reached; and nothing is read for nobody', async () => {
+	const paths = ['a.json', 'b.json', 'c.json', 'd.json'];
+	for (const path of paths) pc.fs.put(path, path);
+	await until(async () => (await Promise.all(paths.map(looked))).every((is) => is.state === 'synced'));
+	let requests = 0;
+	refuse = (url) => (url.endsWith('/files/at') && requests++, null);
+	const { told, find } = along(() => null, { isDue: () => true });
+	expect((await find(...paths)).size).toBe(4);
+	expect(told.flatMap((answers) => [...answers.keys()])).toEqual(paths.slice(0, 3));
+	expect(told.flatMap((answers) => [...answers.values()].map((is) => is.state))).toEqual(['synced', 'synced', 'synced']);
+	const before = requests;
+	refuse = (url) => (url.endsWith('/files/at') ? (requests++, 0) : null);
+	expect([...(await find(...paths)).values()].map((is) => is.state)).toEqual(['unknown', 'unknown', 'unknown', 'unknown']);
+	expect(requests - before).toBeLessThanOrEqual(2);
+	refuse = () => null;
+
+	let wanted = 2;
+	const left = along(() => null, { goOn: async () => wanted-- > 0 });
+	await left.find(...paths);
+	expect(left.read.length).toBeLessThanOrEqual(1);
 });
