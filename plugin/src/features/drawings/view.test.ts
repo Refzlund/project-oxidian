@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import { compileRunes } from '../../testing/rune-modules'
 import { heldTimers, throwingPlaces, throwingView, until } from '../../testing/throwing-view'
+import { lastHere } from '../../shared/disk-seen'
 import { toldAfter } from '../../shared/not-saved'
 import type { CommentsStore as Store } from '../comments/store.svelte'
 import { defaultSettings } from '../../settings/settings'
@@ -993,6 +994,19 @@ describe('two people in one drawing, live', () => {
 		view.liveAttach(link('two'))
 		expect(view.liveIncoming(noteText([start[0], { ...start[1], x: 5 }]))).toBe(true)
 		expect(session.drawing.elements).toMatchObject([{ text: 'Mine' }, { x: 5 }])
+	})
+
+	test('a program’s save with other line endings alone is known to be in the note', async () => {
+		const text = noteText([rect])
+		const { vault, view } = await openView({ Breaks: text }, 'Breaks')
+		const awareness = new Awareness(new Y.Doc())
+		view.liveAttach({ changed() {}, awareness, readOnly: false })
+		expect(lastHere(awareness)).toBe(text)
+		const its = text.replaceAll('\n', '\r\n')
+		vault.outside('Breaks', its)
+		await settle()
+		expect(lastHere(awareness)).toBe(its)
+		expect(view.liveText()).toBe(text)
 	})
 
 	test('words of one’s own over the ones that both had are nobody’s loss', async () => {
