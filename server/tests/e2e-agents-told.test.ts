@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { LIMITS, type AgentFolder, type CommitOp } from '@oxidian/protocol';
+import { AgentApi } from '@oxidian/sync-client';
 import { commitAs, fileAt, joinAgent, makeAgent, renameOp, type AgentDevice } from './agent-harness';
 import { online, World, type TestDevice } from './harness';
 
@@ -162,7 +163,7 @@ test('so does a folder that is renamed to where such a note is, and takes its ma
 	await before({ ...TWICE, 'Quiet/x.md': 'x\n' });
 	await mark('Quiet', 'hidden');
 	const only = await accessOf(guest, ['Pics'], 'Only pictures');
-	expect(await commitAs(world, laptop, { op: 'folder', from: 'Quiet', to: 'Team' }, await renameOp(laptop, 'Quiet/x.md', 'Team/x.md'))).toMatchObject([{ ok: true }, { ok: true }]);
+	expect(await commitAs(world, laptop, { op: 'folder', from: 'Quiet', to: 'Team', read: await head() }, await renameOp(laptop, 'Quiet/x.md', 'Team/x.md'))).toMatchObject([{ ok: true }, { ok: true }]);
 	expect([(await sees(guest)).includes('Pics/a.png'), await sees(only)]).toEqual([true, []]);
 	await allHave(guest, only);
 }, LONG);
@@ -198,6 +199,28 @@ test('so it does where an access moves a file out of a marked folder into one th
 	expect((await laptop.engine.api.pathSettings()).map((s) => s.target)).toContain('Site/New');
 	for (const d of [hers, his]) expect(await sees(d)).toEqual(['Site/b.md']);
 	await allHave(guest, hers, his, own);
+}, LONG);
+
+test('so it does where the lane’s folder is spelled with one accent apart from its letter, and one not', async () => {
+	await before({ 'Caf\u00e9/a.md': 'a\n', 'Site/b.md': 'b\n' });
+	const made = await makeAgent(laptop, 'Worker', [{ path: 'Caf\u00e9', level: 'edit' }, { path: 'Site', level: 'read' }]);
+	const worker = await joinAgent(world, made, ['Caf\u00e9', 'Site']);
+	await world.settle(2, false);
+	const { folder } = await worker.calls.openLane({ name: 'r\u00e9d', base: 'Site' });
+	expect(folder).toStartWith('Caf\u00e9/Lanes/r\u00e9d');
+	await before({ [`${folder}/New/new.md`]: 'n\n' });
+	await new AgentApi(laptop.engine.api).end(made.agent.agentId);
+	const there = (await sees(laptop)).filter((path) => path.startsWith('Caf\u00e9/'));
+	const to = (path: string) => path.replace('Caf\u00e9', 'Cafe\u0301');
+	const moves = await Promise.all(there.map((path) => renameOp(laptop, path, to(path))));
+	expect((await commitAs(world, laptop, { op: 'folder', from: 'Caf\u00e9', to: 'Cafe\u0301', read: await head() }, ...moves)).every((r) => r.ok)).toBe(true);
+	pass();
+	const hers = await accessOf(guest, ['Caf\u00e9', 'Site']);
+	const lies = to(`${folder}/New/new.md`);
+	expect(await sees(hers)).toContain(lies);
+	const since = await head();
+	await mark('Site/New', 'hidden');
+	expect([(await sees(guest)).includes(lies), (await sees(hers)).includes(lies), await told(hers, since)]).toEqual([true, false, { files: [], compare: true }]);
 }, LONG);
 
 test('an access that gets nothing by it, and loses nothing, isn’t told: not that a folder was closed, nor that one opened', async () => {
@@ -312,10 +335,10 @@ test('the end of a wait asks no more of the database for each access, nor for ea
 	const names = [...Array.from({ length: 120 }, (_, i) => `Open/a ${i}.csv`), 'Open/z.md'];
 	const inTeam = (name: string) => name.replace('Open', 'Team');
 	const moveAll = async (from: string[], to: string[]) => {
-		const { files } = await laptop.engine.api.snapshot();
+		const { files, head: read } = await laptop.engine.api.snapshot();
 		const ops = from.map((path, i): CommitOp => {
 			const { fileId, version } = files.find((f) => f.path === path)!;
-			return { op: 'rename', fileId, base: version, to: to[i]! };
+			return { op: 'rename', fileId, base: version, to: to[i]!, read };
 		});
 		expect((await commitAs(world, laptop, ...ops)).every((r) => r.ok)).toBe(true);
 	};
@@ -376,6 +399,21 @@ test('each access hears of what it gets itself, where one folder gives it to one
 	expect([await sees(hers), await sees(his)]).toEqual([['Open/plan.md', 'Team/C/c.md', 'Team/in.md'], ['Team/B/b.csv']]);
 	expect([(await told(hers, since)).compare, (await told(his, since)).compare]).toEqual([true, true]);
 	await allHave(guest, dora, hers, his);
+}, LONG);
+
+test('who only waits for a file keeps it from no access', async () => {
+	for (const d of [laptop, guest]) await d.engine.api.setRules([{ id: 'r', filter: 'file.inFolder("Open")', who: [carl.info.personId], level: 'hidden' }]);
+	pass();
+	await mark('Team', 'hidden');
+	await mark('Team', null);
+	pass(10_000);
+	await move(laptop, 'Open/plan.md', 'Team/plan.md');
+	const hers = await accessOf(guest);
+	const since = await head();
+	pass(21_000);
+	expect([(await sees(carl)).includes('Team/plan.md'), (await told(hers, since)).compare]).toEqual([false, true]);
+	await allHave(guest, hers);
+	expect(local(hers)).toContain('Team/plan.md');
 }, LONG);
 
 test('where a lane stands for a marked folder, only the files in lanes are looked through for it', async () => {

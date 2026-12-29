@@ -695,7 +695,7 @@ export class AgentPrivacy {
 		const under = folder.replace(/\/+$/, '');
 		const { lanes } = this.sharing;
 		// (Asked at every mark, so not of all the owner's files.)
-		const inLanes = lanes.mayStandFor(under) ? lanes.standing().flatMap((lane) => this.sharing.ownFilesIn(owner, lane)) : [];
+		const inLanes = lanes.mayStandFor(under) ? lanes.standing().flatMap((range) => this.sharing.ownFilesFrom(owner, range)) : [];
 		const standing = inLanes.filter((row) => lanes.places(row.path).some((place) => inFolder(place, under)));
 		const rows = this.sharing.ownFilesIn(owner, under);
 		const notes = [...rows, ...standing].filter((row) => this.isNote(row));

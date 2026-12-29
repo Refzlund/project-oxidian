@@ -10,6 +10,7 @@ import { nameOf, type Attachment, type Attachments } from './attachments';
 import { EmbedAccess, type EmbedAccessHost, type NowAndSoon } from './embed-access';
 import { goesOnShowing, type Files } from './files';
 import { KeptClosed } from './kept-closed';
+import type { KeyRange } from './key-ranges';
 import { LanePlaces, PLACES_MAX } from './lane-places';
 import { LastShown } from './last-shown';
 import { NEXT, type LeftClosed } from './left-closed';
@@ -203,7 +204,7 @@ export class Sharing implements EmbedAccessHost {
 		return row ? [...shut, ...this.people.others(owner).filter((person) => !shut.includes(person) && this.embedAccess.waitsForIts(row, person))] : shut;
 	}
 
-	/** `shutOut` of many files in one go, for who asks of each of them. */
+	/** `shutOut` of many files, for who asks of each of them: in one go, once every file has its limits (`EmbedAccess.finished`). */
 	shutOutOf(rows: readonly FileRow[]): (row: FileRow) => readonly string[] {
 		if (!rows.length || !this.embedAccess.finished()) return (row) => this.shutOut(row);
 		const shut = new Map<string, string[]>(rows.map((row) => [row.file_id, []]));
@@ -227,8 +228,7 @@ export class Sharing implements EmbedAccessHost {
 					 LEFT JOIN access a ON a.file_id = f.file_id AND a.person_id = p.person_id
 					 LEFT JOIN embed_access e ON e.file_id = f.file_id AND e.person_id = p.person_id
 					 WHERE f.owner = ? AND f.deleted = 0 AND f.scope = 'vault' AND (a.held = 1
-					   OR (COALESCE(a.level, 'hidden') = 'hidden' AND COALESCE(a.pending, 'hidden') = 'hidden')
-					   OR (COALESCE(e.level, 'edit') = 'hidden' AND COALESCE(e.pending, 'hidden') = 'hidden'))`,
+					   OR ${SHUT})`,
 					owner
 				)
 				.map((row) => row.file_id)
@@ -659,8 +659,12 @@ export class Sharing implements EmbedAccessHost {
 	ownFilesIn(owner: string, folder: string, limit = -1): FileRow[] {
 		const prefix = pathKey(folder, 'vault', owner) + '/';
 		// Every key starting with `prefix`: from it up to the same text with its last character ('/') raised by one.
-		const end = prefix.slice(0, -1) + '0';
-		return this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ? LIMIT ?", owner, prefix, end, limit);
+		return this.ownFilesFrom(owner, { start: prefix, end: prefix.slice(0, -1) + '0' }, limit);
+	}
+
+	/** The owner's files in a part of the files table. */
+	ownFilesFrom(owner: string, { start, end }: KeyRange, limit = -1): FileRow[] {
+		return this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault' AND path_key >= ? AND path_key < ? LIMIT ?", owner, start, end, limit);
 	}
 
 	/** The live files of others anywhere under a folder. */

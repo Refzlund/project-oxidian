@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { AgentApi } from '@oxidian/sync-client';
 import type { AgentFolder, CommitOp, Lane } from '@oxidian/protocol';
 import { LanePlaces } from '../src/core/lane-places';
+import { pathKey } from '../src/core/rows';
 import { bunSql } from '../src/local/bun-sql';
 import type { Sql } from '../src/core/sql';
 import { commitAs, fileAt, joinAgent, makeAgent, noteOf, raw, renameOp, sentTo, socketOf, type AgentDevice, type MadeAgent } from './agent-harness';
@@ -441,11 +442,13 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 		lanes.moved('a', 'Site/Lanes/old/draft', 'Site/Lanes/old/pay', () => true);
 		for (const folder of ['Site/draft', 'Site/pay', 'Site/Lanes/old/pay']) expect([folder, hides('Work/Lanes/new/a.md', folder)]).toEqual([folder, true]);
 		expect(hides('Work/Lanes/new/a.md', 'Site/else')).toBe(false);
-		// Where such files lie: one folder for one in another, and an accented letter in both ways it may be stored.
+		// Where such files lie: one range for a folder in another, and an accented letter in both ways it may be stored.
 		add('site/lanes/OLD/Lanes/in it', 'Site/Lanes/old');
 		add('Caf\u00e9/Lanes/x', 'Caf\u00e9');
 		lanes.changed();
-		expect(lanes.standing().sort()).toEqual(['Cafe\u0301/Lanes/x', 'Caf\u00e9/Lanes/x', 'Site/Lanes/old', 'Work/Lanes/new']);
+		const lies = (path: string) => lanes.standing().filter(({ start, end }) => pathKey(path, 'vault', '') >= start && pathKey(path, 'vault', '') < end).length;
+		for (const path of ['Caf\u00e9/Lanes/x/a.md', 'cafe\u0301/Lanes/x/a.md', 'Site/Lanes/old/a.md', 'Site/lanes/Old/Lanes/in it/a.md', 'Work/Lanes/new/a.md']) expect([path, lies(path)]).toEqual([path, 1]);
+		for (const path of ['Site/a.md', 'Site/Lanes/older/a.md', 'Work/a.md']) expect([path, lies(path)]).toEqual([path, 0]);
 
 		// A base moved into its own lane, and names that go round.
 		lanes.moved('a', 'Site', 'Work/Lanes/new/Site', () => true);

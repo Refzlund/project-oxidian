@@ -2,6 +2,8 @@ import { agentSees, type AgentReach } from '@oxidian/access';
 import { foldPath } from '@oxidian/paths';
 import { laneFolders, type Level } from '@oxidian/protocol';
 import { foldersOver, inFolder, relativeTo } from './folder-state';
+import type { KeyRange } from './key-ranges';
+import { pathKey } from './rows';
 import type { Sql } from './sql';
 
 /*
@@ -157,13 +159,17 @@ export class LanePlaces {
 	}
 
 	/**
-	 * The folders below which every file lies that stands for another place, none of them in another; each in the ways its accented
-	 * letters may be stored, which are one folder here (`foldPath`) and not in the database.
+	 * @description The parts of the files table that hold every file that stands for another place, apart from each other. An accented
+	 *   letter may be stored in two ways, which are one here (`foldPath`) and not in the table: a range goes by the name up to there.
+	 *   → KEY: only for reading less. What is in a range may stand for nothing: `places` says.
 	 */
-	standing(): string[] {
-		const pairs = this.pairs();
-		const outermost = [...pairs].filter(([key]) => !foldersOver(key).some((over) => pairs.has(over)));
-		return [...new Set(outermost.flatMap(([, [{ folder }]]) => [folder, folder.normalize('NFC'), folder.normalize('NFD')]))];
+	standing(): KeyRange[] {
+		const starts = [...this.pairs().keys()].map((key) => /^[a-z0-9 _./()-]*/.exec(`${key}/`)![0]).sort();
+		const apart = starts.filter((start, i) => !starts.some((other, j) => j < i && start.startsWith(other)));
+		return apart.map((name) => {
+			const start = pathKey(name, 'vault', '');
+			return { start, end: start.slice(0, -1) + String.fromCharCode(start.charCodeAt(start.length - 1) + 1) };
+		});
 	}
 
 	/**
