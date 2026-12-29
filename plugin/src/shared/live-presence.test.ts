@@ -72,8 +72,11 @@ const somebodyComes = (own: Awareness) => {
 	applyAwarenessUpdate(own, encodeAwarenessUpdate(theirs, [theirs.clientID]), 'remote')
 }
 
-/** A publisher on a hand clock, its source, and every state it put into the awareness. `others`: whether somebody else is there. */
-function publishing({ others = true } = {}) {
+/**
+ * A publisher on a hand clock, its source, and every state it put into the awareness. `others`: whether somebody else is there.
+ * `stillPlace`: the place leaves the pointer out where what is in hand is withheld, as a drawing's does.
+ */
+function publishing({ others = true, stillPlace = false } = {}) {
 	const own = awareness()
 	own.setLocalStateField('user', { name: 'Arthur', color: '#3949ab' })
 	const theirs = awareness()
@@ -91,7 +94,7 @@ function publishing({ others = true } = {}) {
 	})
 	const clock = handClock()
 	const source = { pointer: null as number[] | null, selected: [] as string[], body: null as unknown, waitsFor: null as PropertiesWait, away: false, holds: false }
-	const publisher = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', at: source.pointer, selected: source.selected }), draft: () => source.body, waitsFor: () => source.waitsFor, away: () => source.away, holds: () => source.holds }, clock)
+	const publisher = presencePublisher(own, { kind: 'test', place: (_, isWithheld) => ({ kind: 'test', at: stillPlace && isWithheld ? null : source.pointer, selected: source.selected }), draft: () => source.body, waitsFor: () => source.waitsFor, away: () => source.away, holds: () => source.holds }, clock)
 	/** The pointer moved to `values` (as a view does: its place follows, then the sample). */
 	const move = (values: number[]) => {
 		source.pointer = values.slice(0, 2)
@@ -1052,6 +1055,75 @@ describe('sending: drafts', () => {
 		expect(sent).toHaveLength(1)
 		clock.advance(packetMs)
 		expect(sent).toHaveLength(2)
+		publisher.leave()
+	})
+
+	test('what comes to be shown as the pointer moves goes with that at once, however short a time after the press', () => {
+		const { sent, source, clock, publisher, move } = publishing()
+		move([1, 1])
+		clock.advance(1000)
+		const before = sent.length
+		source.holds = true
+		publisher.nudge()
+		clock.advance(7)
+		source.body = { x: 2 }
+		move([2, 1])
+		expect(drafts(sent.slice(before)).map((d) => d?.body)).toEqual([{ x: 2 }])
+		// (And from there in the packets' rhythm.)
+		for (const x of [3, 4, 5, 6]) {
+			clock.advance(20)
+			source.body = { x }
+			move([x, 1])
+		}
+		expect(sent.length).toBe(before + 1)
+		publisher.leave()
+	})
+
+	test.each([
+		['nothing to show', null],
+		['something to show', { x: 1 }]
+	])('held still while everybody goes, and somebody comes: where the pointer rests with it isn’t said without it (%s)', (_, body) => {
+		const { own, sent, source, clock, publisher, move, comes, goes } = publishing({ stillPlace: true })
+		move([1, 1])
+		clock.advance(1000)
+		source.holds = true
+		source.body = body
+		publisher.nudge()
+		for (const x of [50, 60, 70]) {
+			move([x, 1])
+			clock.advance(packetMs)
+		}
+		const before = sent.length
+		const isBare = () => own.getLocalState()?.[DRAFT_FIELD] == null
+		const at = () => (own.getLocalState()?.[PLACE_FIELD] as { at: number[] | null }).at
+		goes()
+		clock.advance(3000)
+		comes()
+		clock.advance(packetMs)
+		for (const s of sent.slice(before)) if (!s[DRAFT_FIELD]) expect([(s[PLACE_FIELD] as { at: number[] | null }).at, s[MOTION_FIELD]]).toEqual([null, null])
+		expect(isBare() && at() !== null).toBe(false)
+		source.holds = false
+		source.body = null
+		publisher.cancel()
+		move([80, 1])
+		clock.advance(packetMs)
+		expect(at()).toEqual([80, 1])
+		publisher.leave()
+	})
+
+	test('a still press right after something was put down makes no packet', () => {
+		const { sent, source, clock, publisher, move } = publishing()
+		move([1, 1])
+		clock.advance(1000)
+		source.body = { x: 1 }
+		publisher.nudge()
+		source.body = null
+		publisher.drop({ x: 1 })
+		const before = sent.length
+		source.holds = true
+		publisher.nudge()
+		clock.advance(packetMs)
+		expect(sent.length).toBe(before)
 		publisher.leave()
 	})
 

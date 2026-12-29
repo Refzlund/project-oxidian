@@ -198,13 +198,13 @@ export const MOTION_FIELD = AWARENESS_FIELDS.motion
 
 /**
  * Something this person has in hand and hasn't committed: shown to the others as a preview, never written
- * into the note. While `held` it's sent again at least every `heartbeatMs` (its `at` moves on), so a device that
+ * into the note. While `held`, and with a body, it's sent again at least every `heartbeatMs` (its `at` moves on), so a device that
  * went away mid-gesture leaves no ghost: receivers drop a held draft they haven't heard of for `draftTimeoutMs`.
  */
 export interface Draft {
 	/** Which kind of view it's from (as `Place['kind']`): a view reads only its own kind's drafts. */
 	kind: string
-	/** Counts this person's drafts: a new gesture or edit is a new one. */
+	/** Counts this person's drafts: a new gesture or edit is a new one, and so is one that has a body from now on. */
 	seq: number
 	/** When `body` was taken, on the sender's clock (ms): previews are played back in step with the pointer. */
 	t: number
@@ -216,7 +216,7 @@ export interface Draft {
 	 * A draft given up (Escape, the pointer taken away) is simply removed (the field set to null).
 	 */
 	state: 'held' | 'dropped'
-	/** The view's own description of what's in hand, checked by that view before it's drawn. */
+	/** The view's own description of what's in hand, checked by that view before it's drawn. Null: something is, with nothing to show of it. */
 	body: unknown
 	/**
 	 * Dropped: where the sender's document was once its commit was in (`LiveLink.mark`). A receiver whose view

@@ -17,8 +17,8 @@
 	→ KEY: one awareness update per packet, carrying the place, the motion and the draft together: setting the
 	  fields one by one would be one message each whenever the sync engine's 50 ms throttle lets them through.
 	→ KEY: a draft is never written into the note. It's shown to the others until it's committed (the note then
-	  changes as it always has) or given up. A device that goes away mid-gesture leaves no ghost: a held draft is
-	  sent again at least every `heartbeatMs`, and receivers drop one not heard of for `draftTimeoutMs`. One left as it
+	  changes as it always has) or given up. A device that goes away mid-gesture leaves no ghost: a held draft with
+	  something to show is sent again at least every `heartbeatMs`, and receivers drop one not heard of for `draftTimeoutMs`. One left as it
 	  is for `restAfterMs`, of a view that lets it (`PresenceSource.away`), says so (`Draft.rests`) and is sent again
 	  only every `restBeatMs`, so receivers drop that one after `restTimeoutMs` without a word. (Not left to the
 	  awareness, which says every 15 s that its person is there: somebody whose line broke for a moment, and who missed
@@ -42,7 +42,7 @@ export const sampleMs = 16
  * of non-stop motion against 3,500 an hour for a person's live editing.
  */
 export const packetMs = 100
-/** While a draft is held and nothing changes, it's sent again this often, so receivers know it's still in hand. */
+/** While a draft that shows something is held and nothing changes, it's sent again this often, so receivers know it's still in hand. */
 export const heartbeatMs = 500
 /** Reading the note's file takes no longer, as a rule: packets wait that long for it before what is in hand is taken away (`PresenceSource.waitsFor`). */
 const readWithinMs = 300
@@ -394,6 +394,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (alone()) {
 			endHeld()
 			letGo()
+			// (Nor is where the pointer rests with it: that would be all that whoever comes next is sent of it.)
+			isWithheld = inHand() !== null
 			return
 		}
 		if (waitsFor()) {
@@ -455,9 +457,9 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		isPlaceShort = wait !== null && placeJson !== JSON.stringify(source.place(null, isWithheld))
 		// (What they were sent of it before they all went is taken out, so nobody who comes later sees it before what it is by then.)
 		const shown = alone() ? null : open
-		// → KEY: one without a body is there for the motion beside it, and goes with that alone: no packet more, none sooner, no heartbeat.
+		// → KEY: one without a body is there for the motion beside it, and goes with that alone: no packet for its own sake, and no heartbeat.
 		const isBare = shown?.state === 'held' && shown.body === null
-		const rests = shown?.state === 'held' && !isBare && !!source.away && (now - shown.t >= restAfterMs || source.away())
+		const rests = shown?.state === 'held' && !!source.away && (now - shown.t >= restAfterMs || source.away())
 		const draftJson = draftKey(shown) + (rests ? '|rests' : '')
 		const beat = !!shown && !isBare && now - sentAt >= (rests ? restBeatMs : heartbeatMs)
 		const isPlaceNew = placeJson !== sentPlace && !(inRhythm && alone())
@@ -555,7 +557,9 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		}
 		if (samples.length > maxSamples) samples = samples.slice(-maxSamples)
 		// (The first after a pause goes at once; the rest with the packets.)
-		if (!stopTimer && Math.max(sentAt, lookedAt) + packetMs <= now) sendNow()
+		// (Also with something in hand that had nothing to show until now: its press sent nothing, so there was nothing to wait after.)
+		const isBare = open?.state === 'held' && open.body === null
+		if ((isBare ? sentAt : stopTimer ? Infinity : Math.max(sentAt, lookedAt)) + packetMs <= now) sendNow()
 		else schedule()
 	}
 

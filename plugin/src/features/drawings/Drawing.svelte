@@ -1557,7 +1557,7 @@
 	function sharePointer(e: PointerEvent) {
 		if (!presence || mode !== 'edit') return
 		pointerClient = { x: e.clientX, y: e.clientY }
-		pressedElsewhere = !gesture && e.buttons !== 0
+		pressedElsewhere = e.buttons !== 0
 		presence.point(toWorld(e.clientX, e.clientY), shiftInHand())
 	}
 

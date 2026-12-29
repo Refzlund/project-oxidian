@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import { editorPage } from '../../testing/editor-page'
@@ -1268,15 +1269,44 @@ describe('the way of the pointer, live: of something in hand, or only the pointe
 		done()
 	})
 
-	test('let go of outside the editor, it isn’t in hand any more', async () => {
+	test('something the host holds, while a box selects on the canvas: the same', async () => {
+		const { session, awareness, canvas, done } = mounted()
+		session.hostDraft!.hold({ area: 1 })
+		const way = bareWay(awareness)
+		await drags(canvas)
+		expect(dragged(way)).toEqual([])
+		done()
+	})
+
+	test('who may only read has nothing in hand: the pointer glides on alone', async () => {
 		let layer!: HTMLElement
-		const { sent, done } = mounted([], { background: { mount: (el: HTMLElement) => void (layer = el), view: () => {}, unmount: () => {} } })
+		const { awareness, done } = mounted([], { background: { mount: (el: HTMLElement) => void (layer = el), view: () => {}, unmount: () => {} } }, undefined, { propertiesWait: () => null, readOnly: true })
+		const way = bareWay(awareness)
+		await drags(layer)
+		expect(dragged(way).length).toBeGreaterThan(2)
+		done()
+	})
+
+	test.each([
+		['pointerup', false],
+		['pointercancel', false],
+		['pointerup', true]
+	] as const)('let go of outside the editor, it isn’t in hand any more (%s, in a pop-out window: %p)', async (type, isMoved) => {
+		let layer!: HTMLElement
+		const { target, sent, done } = mounted([], { background: { mount: (el: HTMLElement) => void (layer = el), view: () => {}, unmount: () => {} } })
+		const where = isMoved ? new Window() : window
+		if (isMoved) {
+			// (Obsidian moves the view's elements over; here only what says which window they are in.)
+			const root = target.querySelector('.oxidian-drawing-editor')!
+			Object.defineProperty(root, 'ownerDocument', { configurable: true, value: where.document })
+			layer.dispatchEvent(pointer('pointerover', 100, 100))
+		}
 		for (const x of [100, 110, 120, 130, 140]) {
 			layer.dispatchEvent(pointer('pointermove', x, 100))
 			await Bun.sleep(30)
 		}
 		expect(sent.at(-1)).toMatchObject({ state: 'held', body: null })
-		window.dispatchEvent(pointer('pointerup', 900, 900) as never)
+		where.dispatchEvent(pointer(type, 900, 900) as never)
 		await Bun.sleep(packetMs + 20)
 		expect(sent.at(-1)).toBeNull()
 		done()
