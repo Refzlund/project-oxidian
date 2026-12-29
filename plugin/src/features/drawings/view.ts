@@ -848,7 +848,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 		const next = readDrawingNote(data).drawing
 		if (serializeDrawing(next) !== serializeDrawing(ours)) this.#session.drawing = next
 		this.data = data
-		this.#pending = true
+		// (The note may have all of it already: see the GOTCHA at `#changed`.)
+		this.#pending = data !== this.#onDisk
 		live.changed()
 		this.#textChanged()
 		this.#computeValues()

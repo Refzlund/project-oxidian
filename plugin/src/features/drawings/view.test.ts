@@ -912,6 +912,26 @@ describe('two people in one drawing, live', () => {
 		expect(order()).toBe('r1,r2')
 	})
 
+	test('nor does a program’s save that has nothing the note hasn’t', async () => {
+		const [two, three] = [{ ...rect, id: 'r2' }, { ...rect, id: 'r3' }]
+		const { vault, view, session } = await openView({ Order: noteText([rect, two, three]) }, 'Order')
+		view.liveAttach({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		// (Somebody else moved one and deleted another; the file, which doesn't have it yet, is saved without the deleted one too.)
+		const moved = { ...rect, x: 5 }
+		view.liveIncoming(noteText([moved, two]))
+		vault.outside('Order', noteText([rect, two]))
+		await settle()
+		expect(view.liveText()).toBe(noteText([moved, two]))
+		expect(view.liveIncoming(noteText([two, moved]))).toBe(false)
+		expect(session.drawing.elements.map(({ id }) => id)).toEqual(['r2', 'r1'])
+
+		// (One that has something of its own is still to be sent.)
+		vault.outside('Order', noteText([rect, two, three]))
+		await settle()
+		expect(view.liveIncoming(noteText([moved, two]))).toBe(true)
+		expect(session.drawing.elements.map(({ id }) => id).sort()).toEqual(['r1', 'r2', 'r3'])
+	})
+
 	test('words of one’s own over the ones that both had are nobody’s loss', async () => {
 		const start = { ...rect, text: 'Start' }
 		const { view, session } = await openView({ Own: noteText([start, { ...rect, id: 'r2' }]) }, 'Own')
