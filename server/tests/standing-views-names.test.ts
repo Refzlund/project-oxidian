@@ -61,6 +61,11 @@ function vault() {
 			clock.now = Date.parse(time);
 			core.tick();
 		},
+		/** Changes the text of every stored filter, and has the server read them again as when it starts. */
+		rewrite: (from: string, to: string) => {
+			sql.run('UPDATE subscriptions SET spec = replace(spec, ?, ?)', from, to);
+			Object.assign(subs, { compiled: new Map(), loaded: false });
+		},
 		due: () => sql.all<{ t: number | null }>('SELECT MIN(recheck_at) AS t FROM subscriptions')[0].t
 	};
 }
@@ -736,4 +741,115 @@ test('a place by an alias with a slash in it', () => {
 	expect(place()).toBeNull();
 	note('Offices.md', '---\naliases: Office North/South\nLocation: Nygade 1\n---\n');
 	expect(place()).toBe('Nygade 1');
+});
+
+/** What the server says when a look fails, instead of the console. */
+function reported(during: () => void): string[] {
+	const real = console.error;
+	const said: string[] = [];
+	console.error = (what: string) => void said.push(what);
+	try {
+		during();
+	} finally {
+		console.error = real;
+	}
+	return said;
+}
+
+test('a look that fails leaves its view as it was, and it is looked at again later; the others have their turns', () => {
+	const { core, sql, anna, note, wait, settle, stands, looks, due } = vault();
+	for (let i = 0; i < 6; i++) note(`People/${i}.md`, group('Family'));
+	note('Friends.md');
+	settle();
+	for (const id of ['a', 'b']) core.subscribe(anna, view('Group.asFile()', { id }));
+	const { subs } = core as unknown as { subs: { tick: () => void; evaluate: (sub: { row: { sub_id: string } }, row: { path: string }) => unknown; drain: () => { change: { id: string; version: number; added: { path: string }[] } }[] } };
+	const told: ReturnType<typeof subs.drain> = [];
+	const drain = subs.drain.bind(subs);
+	const added = (id: string) => told.filter(({ change }) => change.id === id).map(({ change }) => change.added.map((item) => item.path).sort());
+	note('Family.md');
+	// Not sent yet as the look fails.
+	const tick = subs.tick.bind(subs);
+	subs.drain = () => [];
+	subs.tick = () => {
+		tick();
+		subs.drain = () => (told.push(...drain()), []);
+	};
+	note('People/Di.md', group('Friends'));
+
+	const tables = () => ['sub_items', 'sub_removed', "sub_deps WHERE sub_id = 'a' AND dep_id NOT LIKE 'due:%' --"].map((table) => sql.all(`SELECT * FROM ${table} WHERE sub_id = 'a'`));
+	const before = [tables(), stands('a')];
+	const real = subs.evaluate.bind(subs);
+	let looked = 0;
+	subs.evaluate = (sub, row) => {
+		if (sub.row.sub_id === 'a' && /\d\.md$/.test(row.path) && ++looked === 4) throw new Error('half-way');
+		return real(sub, row);
+	};
+	expect(reported(() => wait())).toEqual(['[oxidian-server] looking at standing view a again failed']);
+	expect(looks()).toEqual(['a: holders', 'b: holders']);
+	expect([tables(), stands('a')]).toEqual(before);
+	expect([stands('b').paths, stands('b').paths.length]).toEqual([added('b')[0], 7]);
+	expect(added('a')).toEqual([['People/Di.md']]);
+
+	// Not at once, or no request would get past it; meanwhile it goes on as ever.
+	subs.evaluate = real;
+	expect(due()).toBe(1_800_003_600_000 + NAMES_WAIT_MS + NAMES_WAIT_ALL_MS);
+	told.splice(0);
+	note('People/6.md', group('Family'));
+	core.deliverSubs();
+	expect(added('a')).toEqual([['People/6.md']]);
+	wait(NAMES_WAIT_ALL_MS);
+	expect(looks()).toEqual(['a: every note']);
+	expect(stands('a').paths).toEqual(stands('b').paths);
+	expect(due()).toBeNull();
+});
+
+test('a view that can’t be read for a while is right again once it can', () => {
+	const { core, sql, anna, note, wait, stands, looks, due, rewrite } = vault();
+	note('Friends.md');
+	note('People/Al.md', group('Friends'));
+	note('People/Bo.md', group('Family'));
+	core.subscribe(anna, view('Group.asFile() || Due == today()'));
+	core.subscribe(anna, view('Group.asFile()', { id: 'undated' }));
+	const names = () => sql.all("SELECT sub_id, dep_id FROM sub_deps WHERE file_id = '' AND dep_id NOT LIKE 'due:%' ORDER BY 1, 2");
+	const held = () => sql.all<{ path: string }>('SELECT path FROM sub_items JOIN files USING (file_id)').map(({ path }) => path);
+	const midnight = due()!;
+	const kept = names();
+	expect(kept.length).toBeGreaterThan(2);
+	const tooLong = `Group.asFile()${' '.repeat(500_000)}`;
+	rewrite('Group.asFile()', tooLong);
+	expect(() => stands('view')).toThrow();
+	const day = new Date(midnight + 86_400_000).toISOString().slice(0, 10);
+	note('People/Cy.md', `---\nDue: ${day}\n---\n`);
+	note('People/Di.md', group('Friends'));
+	note('Family.md');
+	// It keeps what it held, and has nothing to find, however many names change.
+	expect(due()).toBe(midnight);
+	wait(midnight - 1_800_000_000_000);
+	expect(looks().sort()).toEqual(['undated: every note', 'view: every note']);
+	expect(held()).toEqual(['People/Al.md', 'People/Al.md']);
+	expect([due(), names()]).toEqual([midnight + 86_400_000, kept]);
+
+	rewrite(tooLong, 'Group.asFile()');
+	// Whatever comes first, a midnight or a name, it's looked at as a whole.
+	core.unsubscribe(anna, 'view');
+	note('Old/Family.md');
+	wait();
+	expect(looks()).toEqual(['undated: every note']);
+	expect(stands('undated').paths).toEqual(['People/Al.md', 'People/Bo.md', 'People/Di.md']);
+	expect(due()).toBeNull();
+});
+
+test('… and one that goes by the date, at the next midnight', () => {
+	const { core, anna, note, wait, stands, due, rewrite } = vault();
+	core.subscribe(anna, view('Due == today()'));
+	const midnight = due()!;
+	const tooLong = `Due == today()${' '.repeat(500_000)}`;
+	rewrite('Due == today()', tooLong);
+	note('People/Cy.md', `---\nDue: ${new Date(midnight + 86_400_000).toISOString().slice(0, 10)}\n---\n`);
+	wait(midnight - 1_800_000_000_000);
+	rewrite(tooLong, 'Due == today()');
+	expect(due()).toBe(midnight + 86_400_000);
+	wait(86_400_000);
+	expect(stands('view').paths).toEqual(['People/Cy.md']);
+	expect(due()).toBe(midnight + 2 * 86_400_000);
 });

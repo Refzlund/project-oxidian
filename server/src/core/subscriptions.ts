@@ -31,6 +31,7 @@ export const BATCH_WORK = 5_000_000;
 /**
  * What looking at one file counts for in `tick`, in the same units, by whatever filter: its row, its facts and who
  * sees it cost time that no budget counts, and a strict filter has no budget. Measured: 25 µs, and a unit 0.1 µs.
+ * → NOTE: that is a look which changes little. A note that enters or leaves the view took another 35 to 45 µs.
  */
 const LOOK_WORK = 250;
 /**
@@ -334,7 +335,7 @@ export class Subscriptions {
 		const existing = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM subscriptions WHERE device_id = ? AND sub_id != ?', device, spec.id)[0].n;
 		if (existing >= SUBS_PER_DEVICE) throw new SyncError('too-large');
 		if (spec.zone && zoneOffsetAt(spec.zone, 0) === null) throw new SyncError('bad-request', undefined, { error: `unknown time zone ${spec.zone}` });
-		const recheck = nextByDate(parsed.value, spec, this.ports.now());
+		const recheck = nextByDate({ ast: parsed.value, spec, unread: false }, this.ports.now());
 		this.sql.tx(() => {
 			const old = this.sql.all<{ version: number }>('SELECT version FROM subscriptions WHERE device_id = ? AND sub_id = ?', device, spec.id)[0];
 			this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ?', device, spec.id);
@@ -550,6 +551,11 @@ export class Subscriptions {
 	 */
 	private lookLater(sub: Compiled, due: string[], wait: number): void {
 		const { device_id: device, sub_id: subId } = sub.row;
+		if (sub.unread) {
+			// A look finds nothing new for it until it can be read: each midnight sees whether it can.
+			if (Number.isFinite(sub.waiting)) this.lookAtAllLater(sub, nextByDate(sub, this.ports.now())!);
+			return;
+		}
 		for (const name of due) {
 			// Past so many it will be a look at every note anyway (`tick`): no more of them are written.
 			if (sub.waiting > NAMES_DUE && this.keeps(sub, DUE + ANY)) break;
@@ -577,22 +583,61 @@ export class Subscriptions {
 			if (!sub) continue;
 			// Each has the work a registration has. Sharing it, the last would run out and answer what a new one wouldn't.
 			this.budgets.clear();
-			sub.waiting = 0;
-			const next = nextByDate(sub.ast, sub.spec, now);
-			this.sql.run('UPDATE subscriptions SET recheck_at = ? WHERE device_id = ? AND sub_id = ?', next, r.device_id, r.sub_id);
-			sub.row.recheck_at = next;
-			const due = this.kept(sub).filter((dep) => dep.startsWith(DUE));
-			for (const dep of due) this.sql.run("DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = '' AND dep_id = ?", r.device_id, r.sub_id, dep);
-			// A midnight may be what it waited for, or have gone by meanwhile.
-			const midnight = nextByDate(sub.ast, sub.spec, r.recheck_at! - 1);
-			const whole = !due.length || due.length > NAMES_DUE || due.includes(DUE + ANY) || (midnight !== null && midnight <= now);
-			if (whole) this.recheckAll(sub);
-			else this.lookAtHolders(sub, new Set(due.map((dep) => dep.slice(DUE.length))));
+			this.turn(sub, r.recheck_at!, now);
 			// Either way it went through every file.
 			spent += this.everyFile().length * LOOK_WORK;
 			for (const { left } of this.budgets.values()) spent += this.batchWork - left;
 		}
 		this.live = null;
+	}
+
+	/**
+	 * One subscription's turn in a tick. That its time has come is forgotten together with what the look stores, or not at all: a server
+	 * that stops during it starts it again. One that fails leaves the subscription as it was, to be looked at as a whole in an hour,
+	 * and the others have their turns.
+	 */
+	private turn(sub: Compiled, dueAt: number, now: number): void {
+		const { device_id: device, sub_id: subId } = sub.row;
+		const k = key(device, subId);
+		const told = this.pending.get(k);
+		const before = told && { ...told, added: new Map(told.added), changed: new Map(told.changed), removed: new Set(told.removed) };
+		const { baseId } = sub;
+		try {
+			this.sql.tx(() => this.lookDue(sub, dueAt, now));
+		} catch (e) {
+			// REPORT: a bug with this one view; no request is to fail for it.
+			console.error(`[oxidian-server] looking at standing view ${subId} again failed`, e);
+			if (before) this.pending.set(k, before);
+			else this.pending.delete(k);
+			this.compiled.delete(k);
+			const again = this.load(device, subId)!;
+			again.baseId = baseId;
+			this.lookAtAllLater(again, Math.min(now + NAMES_WAIT_ALL_MS, nextByDate(again, now) ?? Number.POSITIVE_INFINITY));
+		}
+	}
+
+	/** What a subscription waited for until `dueAt`: a look at every file, or at the notes that hold the names that changed. */
+	private lookDue(sub: Compiled, dueAt: number, now: number): void {
+		const { device_id: device, sub_id: subId } = sub.row;
+		sub.waiting = 0;
+		this.sql.run('UPDATE subscriptions SET recheck_at = ? WHERE device_id = ? AND sub_id = ?', nextByDate(sub, now), device, subId);
+		const due = this.kept(sub).filter((dep) => dep.startsWith(DUE));
+		for (const dep of due) this.sql.run("DELETE FROM sub_deps WHERE device_id = ? AND sub_id = ? AND file_id = '' AND dep_id = ?", device, subId, dep);
+		// A midnight may be what it waited for, or have gone by meanwhile.
+		const midnight = nextByDate(sub, dueAt - 1);
+		const whole = !due.length || due.length > NAMES_DUE || due.includes(DUE + ANY) || (midnight !== null && midnight <= now);
+		if (whole) this.recheckAll(sub);
+		else this.lookAtHolders(sub, new Set(due.map((dep) => dep.slice(DUE.length))));
+		// Nothing new was found for it: once it can be read, it is looked at as a whole.
+		if (sub.unread) this.lookAtAllLater(sub, nextByDate(sub, now)!);
+	}
+
+	/** Has a subscription looked at as a whole then, whatever it waits for now. */
+	private lookAtAllLater(sub: Compiled, at: number): void {
+		const { device_id: device, sub_id: subId } = sub.row;
+		sub.waiting = Number.POSITIVE_INFINITY;
+		this.sql.run("INSERT OR IGNORE INTO sub_deps (device_id, sub_id, file_id, dep_id) VALUES (?, ?, '', ?)", device, subId, DUE + ANY);
+		this.sql.run('UPDATE subscriptions SET recheck_at = ? WHERE device_id = ? AND sub_id = ?', at, device, subId);
 	}
 
 	/** Checks the notes whose own links or properties hold one of `names` again. */
@@ -653,6 +698,8 @@ export class Subscriptions {
 		const { device_id: device, sub_id: subId } = sub.row;
 		const asked = [...sub.asked];
 		sub.asked.clear();
+		// It asked for next to nothing, so what it asked for when it could be read stays.
+		if (sub.unread) return;
 		if (!whole) {
 			const has = (dep: string) => this.keeps(sub, dep);
 			// Until it's looked at as a whole, any name may be one of its.
@@ -1145,9 +1192,9 @@ const signature = (item: SubscriptionItem) =>
 	]);
 
 /** When a subscription is next worked out for the date's sake; null when it doesn't go by the date. */
-function nextByDate(ast: FilterAst, spec: SubscriptionSpec, now: number): number | null {
-	// A formula may read the date too, in the filter or as a property.
-	return dependsOnTime(ast) || formulaProps(spec).length ? midnightAfter(now, spec) : null;
+function nextByDate({ ast, spec, unread }: Pick<Compiled, 'ast' | 'spec' | 'unread'>, now: number): number | null {
+	// A formula may read the date too, in the filter or as a property; and so may a filter that can't be read now.
+	return unread || dependsOnTime(ast) || formulaProps(spec).length ? midnightAfter(now, spec) : null;
 }
 
 /** A lenient subscription's properties named `formula.X`, worked out from its base's formulas (`formulaValues`). */
