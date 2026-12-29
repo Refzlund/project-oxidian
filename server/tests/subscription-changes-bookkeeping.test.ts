@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { textOf, Y } from '@oxidian/notes';
-import { toBase64, type CommitOp, type Principal, type SubscriptionItem } from '@oxidian/protocol';
+import { toBase64, type CommitOp, type Principal, type SubscriptionItem, type SubscriptionSpec } from '@oxidian/protocol';
 import { callCore } from '../src/core/rpc';
 import { VaultCore } from '../src/core/vault';
 import { bunSql } from '../src/local/bun-sql';
@@ -170,6 +170,83 @@ describe('changes-since bookkeeping', () => {
 		expect(core.subscription(p, 'cal', undefined, rolledBack).since).toBeUndefined();
 		const now = core.subscription(p, 'cal').version;
 		expect(core.subscription(p, 'cal', undefined, now).since).toBe(now);
+	});
+});
+
+describe('a look at many files of one view', () => {
+	/** Notes that all leave a view together, as its midnight comes, and what the view counts and reads for it. */
+	function leaving(notes: number, spec: Partial<SubscriptionSpec> = {}) {
+		const clock = { now: Date.parse('2026-12-01T12:00:00Z') };
+		const core = new VaultCore(bunSql(), { conns: () => [], now: () => clock.now, noteLogMs: 0 });
+		const joined = callCore(core, 'setup', ['Arthur', 'Laptop', 'AAAA', 'home']) as { ok: true; value: { personId: string; deviceId: string } };
+		const p: Principal = { vault: 'home', person: joined.value.personId, device: joined.value.deviceId };
+		const inside = core as unknown as Inside;
+		const until = (path: string, day: string) => new Note(path).create(dated(day));
+		commit(core, p, Array.from({ length: notes }, (_, i) => until(`Calendar/e${i}.md`, '2026-12-01')));
+		commit(core, p, [until('Calendar/z.md', '2026-12-09')]);
+		const had = core.subscribe(p, { id: 'cal', filter: 'Start >= today()', ...spec });
+		let reads: string[] = [];
+		const all = inside.sql.all.bind(inside.sql);
+		inside.sql.all = ((q: string, ...args: SqlValue[]) => (reads.push(q), all(q, ...args))) as Sql['all'];
+		const midnight = () => {
+			clock.now = Date.parse('2026-12-02T00:00:00Z');
+			reads = [];
+			core.tick();
+			return { counted: reads.filter((q) => q.includes('COUNT(*) AS n FROM sub_removed')).length, shown: reads.filter((q) => q.startsWith('SELECT sig, item FROM sub_items')).length };
+		};
+		return { core, p, inside, had, midnight };
+	}
+
+	test('what is kept of the removals is counted once, and a phone from before them gets the whole answer', () => {
+		const { core, p, inside, had, midnight } = leaving(20);
+		inside.subs.removedKeep = 15;
+		expect(midnight()).toEqual({ counted: 1, shown: 0 });
+		const since = core.subscription(p, 'cal', undefined, had.version);
+		expect([since.since, paths(since.items)]).toEqual([undefined, ['Calendar/z.md']]);
+		const now = core.subscription(p, 'cal').version;
+		expect(core.subscription(p, 'cal', undefined, now)).toMatchObject({ since: now, items: [], removed: [] });
+	});
+
+	test('fewer than are kept: all of them are told', () => {
+		const { core, p, inside, had, midnight } = leaving(15);
+		inside.subs.removedKeep = 15;
+		midnight();
+		const since = core.subscription(p, 'cal', undefined, had.version);
+		expect([since.since, since.removed!.length]).toEqual([had.version, 15]);
+		expect(merged(had.items, since)).toEqual(['Calendar/z.md']);
+	});
+
+	test('what a limited view shows is read once before and once after', () => {
+		const { inside, had, midnight } = leaving(20, { limit: 3 });
+		inside.subs.drain();
+		expect(paths(had.items)).toEqual(['Calendar/e0.md', 'Calendar/e1.md', 'Calendar/e10.md']);
+		const drain = inside.subs.drain.bind(inside.subs);
+		const told: { change: { added: SubscriptionItem[]; changed: unknown[]; removed: string[] } }[] = [];
+		inside.subs.drain = () => (told.push(...(drain() as typeof told)), []);
+		expect(midnight()).toEqual({ counted: 0, shown: 2 });
+		expect(told.map(({ change }) => [paths(change.added), change.changed, change.removed.sort()])).toEqual([[['Calendar/z.md'], [], had.items.map((i) => i.fileId).sort()]]);
+	});
+
+	test.each([{}, { limit: 3 }])('one that fails half-way records what it got to: %p', (spec) => {
+		const { core, p, inside, had } = leaving(20, spec);
+		inside.subs.removedKeep = 5;
+		inside.sql.run("UPDATE files SET facts = replace(facts, '2026-12-01', '2026-11-01') WHERE path LIKE 'Calendar/e%'");
+		const { subs } = inside as unknown as { subs: { evaluate: (...args: unknown[]) => unknown; recheckDevice(device: string): void } };
+		const real = subs.evaluate.bind(subs);
+		let looked = 0;
+		subs.evaluate = (...args) => {
+			if (++looked === 12) throw new Error('half-way');
+			return real(...args);
+		};
+		expect(() => subs.recheckDevice(p.device)).toThrow('half-way');
+		const [{ change }] = inside.subs.drain() as { change: { version: number; added: SubscriptionItem[]; changed: SubscriptionItem[]; removed: string[] } }[];
+		const whole = core.subscription(p, 'cal');
+		expect(change.version).toBe(whole.version);
+		expect(change.version).toBeGreaterThan(had.version);
+		expect(merged(had.items, { items: [...change.added, ...change.changed], removed: change.removed })).toEqual(paths(whole.items));
+		expect(inside.sql.all('SELECT 1 FROM sub_removed').length).toBeLessThanOrEqual(5);
+		// Older than what is kept of the removals.
+		expect(core.subscription(p, 'cal', undefined, had.version).since).toBeUndefined();
 	});
 });
 

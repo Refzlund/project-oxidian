@@ -234,18 +234,42 @@ export interface SubscriptionPorts {
 	): { place: Place | null; via: string[]; asked: string[] };
 }
 
+/** A `SubscriptionChange` while it's gathered: by file id, as one request may change thousands. */
+interface Gathered {
+	id: string;
+	version: number;
+	added: Map<string, SubscriptionItem>;
+	changed: Map<string, SubscriptionItem>;
+	removed: Set<string>;
+}
+
 /** Notes in `change` what became of one file in this request: its latest state alone, however often it changed. */
-function latest(change: SubscriptionChange, what: 'added' | 'changed', item: SubscriptionItem): void;
-function latest(change: SubscriptionChange, what: 'removed', fileId: string): void;
-function latest(change: SubscriptionChange, what: 'added' | 'changed' | 'removed', of: SubscriptionItem | string): void {
+function latest(change: Gathered, what: 'added' | 'changed', item: SubscriptionItem): void;
+function latest(change: Gathered, what: 'removed', fileId: string): void;
+function latest(change: Gathered, what: 'added' | 'changed' | 'removed', of: SubscriptionItem | string): void {
 	const id = typeof of === 'string' ? of : of.fileId;
 	// One added in this request is new to the device, whatever changed about it after.
-	const isNew = what === 'added' || (what === 'changed' && change.added.some((item) => item.fileId === id));
-	change.added = change.added.filter((item) => item.fileId !== id);
-	change.changed = change.changed.filter((item) => item.fileId !== id);
-	change.removed = change.removed.filter((other) => other !== id);
-	if (typeof of === 'string') change.removed.push(of);
-	else (isNew ? change.added : change.changed).push(of);
+	const isNew = what === 'added' || (what === 'changed' && change.added.has(id));
+	change.added.delete(id);
+	change.changed.delete(id);
+	change.removed.delete(id);
+	if (typeof of === 'string') change.removed.add(of);
+	else (isNew ? change.added : change.changed).set(id, of);
+}
+
+/** An item of the visible part of an answer (`Subscriptions.window`). */
+interface Shown {
+	item: SubscriptionItem;
+	sig: string;
+	size: number;
+}
+
+/** What a look at many files leaves to its end (`Subscriptions.atMany`). */
+interface ManyFiles {
+	/** What a limited answer showed before its first change; null until then, and for one without a limit. */
+	shown: Shown[] | null;
+	/** Whether it has its new version, which all it changes share. */
+	bumped: boolean;
 }
 
 /**
@@ -265,7 +289,7 @@ export class Subscriptions {
 	/** Removals kept per subscription (`REMOVED_KEEP`); a test may lower it to reach the pruning. */
 	removedKeep = REMOVED_KEEP;
 	/** Changes waiting to be delivered once the current request's transaction is done. */
-	private readonly pending = new Map<string, SubscriptionChange>();
+	private readonly pending = new Map<string, Gathered>();
 	/**
 	 * The vault as each subscriber sees it (filter-vault.ts), each base's formulas, the work each lenient
 	 * subscription may still do, the notes' text hashes, and the files read, for the batch of evaluations under way:
@@ -570,14 +594,12 @@ export class Subscriptions {
 
 	/** Checks the notes whose own links or properties hold one of `names` again. */
 	private lookAtHolders(sub: Compiled, names: ReadonlySet<string>): void {
-		this.wide = true;
-		try {
+		this.atMany(sub, (many) => {
 			for (const row of this.everyFile()) {
-				if ([...namesHeld(row)].some((name) => names.has(name))) this.look(sub, row.file_id, row);
+				if ([...namesHeld(row)].some((name) => names.has(name))) this.check(sub, row.file_id, row, undefined, many);
 			}
-		} finally {
-			this.wide = false;
-		}
+			if (sub.asked.size) this.keepNames(sub, false);
+		});
 	}
 
 	/** Every live file's row, read once in a batch. */
@@ -602,14 +624,10 @@ export class Subscriptions {
 				.map((x) => [x.file_id, x.sig])
 		);
 		const live = new Map(this.everyFile().map((row) => [row.file_id, row]));
-		const was = this.wide;
-		this.wide = true;
-		try {
-			for (const id of new Set([...held.keys(), ...live.keys()])) this.check(sub, id, live.get(id) ?? null, held.get(id) ?? null);
+		this.atMany(sub, (many) => {
+			for (const id of new Set([...held.keys(), ...live.keys()])) this.check(sub, id, live.get(id) ?? null, held.get(id) ?? null, many);
 			this.keepNames(sub, true);
-		} finally {
-			this.wide = was;
-		}
+		});
 	}
 
 	/** Whether one thing is among them (`kept`). */
@@ -670,7 +688,7 @@ export class Subscriptions {
 				stale = true;
 				continue;
 			}
-			out.push({ device, change });
+			out.push({ device, change: { id: change.id, version: change.version, added: [...change.added.values()], changed: [...change.changed.values()], removed: [...change.removed] } });
 		}
 		this.pending.clear();
 		if (stale) {
@@ -688,8 +706,11 @@ export class Subscriptions {
 		if (sub.asked.size) this.keepNames(sub, false);
 	}
 
-	/** @param held - the signature of the item kept for the file, null for none; looked up when not given */
-	private check(sub: Compiled, fileId: string, row: FileRow | null, held?: string | null): void {
+	/**
+	 * @param held - the signature of the item kept for the file, null for none; looked up when not given
+	 * @param many - the look at many files it's part of
+	 */
+	private check(sub: Compiled, fileId: string, row: FileRow | null, held?: string | null, many?: ManyFiles): void {
 		const before =
 			held === undefined
 				? this.sql.all<{ sig: string }>('SELECT sig FROM sub_items WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId)[0]
@@ -703,36 +724,60 @@ export class Subscriptions {
 			this.setDeps(sub, fileId, found.via);
 			return;
 		}
-		const windowBefore = sub.spec.limit ? this.window(sub) : null;
+		const shown = sub.spec.limit ? (many?.shown ?? this.window(sub)) : null;
+		if (many) many.shown = shown;
 		if (found) this.store(sub, fileId, found.item, found.via);
 		else {
 			this.sql.run('DELETE FROM sub_items WHERE device_id = ? AND sub_id = ? AND file_id = ?', sub.row.device_id, sub.row.sub_id, fileId);
 			this.setDeps(sub, fileId, []);
 		}
-		const change = this.change(sub);
-		if (windowBefore) {
-			// Sorted and limited: what entered or left the visible part (the next one moves up when one leaves).
-			const windowAfter = this.window(sub);
-			const was = new Map(windowBefore.map((x) => [x.item.fileId, x.sig]));
-			const is = new Map(windowAfter.map((x) => [x.item.fileId, x]));
-			let any = false;
-			for (const [id, x] of is) {
-				if (!was.has(id)) (latest(change, 'added', x.item), (any = true));
-				else if (was.get(id) !== x.sig) (latest(change, 'changed', x.item), (any = true));
-			}
-			for (const id of was.keys()) if (!is.has(id)) (latest(change, 'removed', id), (any = true));
-			if (!any) return;
-		} else if (item) latest(change, before ? 'changed' : 'added', item);
-		else latest(change, 'removed', fileId);
-		this.bump(sub);
+		if (shown) {
+			// (Of many, once at the end. Changes since a version are never asked of a limited answer: `changesSince`.)
+			if (many || !this.tellShown(sub, shown)) return;
+		} else if (item) latest(this.change(sub), before ? 'changed' : 'added', item);
+		else latest(this.change(sub), 'removed', fileId);
+		if (!many?.bumped) this.bump(sub);
+		if (many) many.bumped = true;
 		this.stampFile(sub, fileId, found !== null);
+		if (!found && !many) this.trimRemoved(sub);
 	}
 
-	private change(sub: Compiled): SubscriptionChange {
+	/**
+	 * Checks many files against one subscription: what it shows is compared, and what is kept of its removals counted, once at the end
+	 * and not for each. If it fails half-way, that is done for the files it got to.
+	 */
+	private atMany(sub: Compiled, look: (many: ManyFiles) => void): void {
+		const many: ManyFiles = { shown: null, bumped: false };
+		const was = this.wide;
+		this.wide = true;
+		try {
+			look(many);
+		} finally {
+			this.wide = was;
+			if (many.shown && this.tellShown(sub, many.shown)) this.bump(sub);
+			if (many.bumped) this.trimRemoved(sub);
+		}
+	}
+
+	/** Sorted and limited: notes what entered or left the visible part since `before` (the next one moves up when one leaves). Returns whether anything did. */
+	private tellShown(sub: Compiled, before: readonly Shown[]): boolean {
+		const change = this.change(sub);
+		const was = new Map(before.map((x) => [x.item.fileId, x.sig]));
+		const is = new Map(this.window(sub).map((x) => [x.item.fileId, x]));
+		let any = false;
+		for (const [id, x] of is) {
+			if (!was.has(id)) (latest(change, 'added', x.item), (any = true));
+			else if (was.get(id) !== x.sig) (latest(change, 'changed', x.item), (any = true));
+		}
+		for (const id of was.keys()) if (!is.has(id)) (latest(change, 'removed', id), (any = true));
+		return any;
+	}
+
+	private change(sub: Compiled): Gathered {
 		const k = key(sub.row.device_id, sub.row.sub_id);
 		let c = this.pending.get(k);
 		if (!c) {
-			c = { id: sub.row.sub_id, version: sub.row.version, added: [], changed: [], removed: [] };
+			c = { id: sub.row.sub_id, version: sub.row.version, added: new Map(), changed: new Map(), removed: new Set() };
 			this.pending.set(k, c);
 		}
 		return c;
@@ -765,7 +810,7 @@ export class Subscriptions {
 	/**
 	 * Records, for changes-since answers, that one file's item was added, changed or removed at the current
 	 * version, from where it ended up (an item stored, or none): once per check, so a request touching N files
-	 * writes N stamps, and a file removed, added and removed again in one request ends up removed.
+	 * writes N stamps, and a file removed, added and removed again in one request ends up removed (`trimRemoved` next).
 	 */
 	private stampFile(sub: Compiled, fileId: string, present: boolean): void {
 		const { device_id: device, sub_id: subId, version } = sub.row;
@@ -781,6 +826,11 @@ export class Subscriptions {
 			fileId,
 			version
 		);
+	}
+
+	/** Keeps `removedKeep` removals at most. It counts them all: once for a look at many files. */
+	private trimRemoved(sub: Compiled): void {
+		const { device_id: device, sub_id: subId } = sub.row;
 		const kept = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM sub_removed WHERE device_id = ? AND sub_id = ?', device, subId)[0].n;
 		if (kept <= this.removedKeep) return;
 		// The oldest removals go; a device whose version is older than the newest of them gets the whole answer.
@@ -794,7 +844,6 @@ export class Subscriptions {
 		sub.row.floor = Math.max(sub.row.floor, cut);
 		this.sql.run('UPDATE subscriptions SET floor = ? WHERE device_id = ? AND sub_id = ?', sub.row.floor, device, subId);
 	}
-
 
 	/**
 	 * The item a file contributes to a subscription, and the notes its linked location passed through; null when
@@ -1039,7 +1088,7 @@ export class Subscriptions {
 	}
 
 	/** The visible part of the answer: every match, sorted, then limited; `size`: an item's JSON length, for pages. */
-	private window(sub: Compiled): { item: SubscriptionItem; sig: string; size: number }[] {
+	private window(sub: Compiled): Shown[] {
 		const all = this.sql
 			.all<{ sig: string; item: string }>('SELECT sig, item FROM sub_items WHERE device_id = ? AND sub_id = ?', sub.row.device_id, sub.row.sub_id)
 			.map((r) => ({ sig: r.sig, item: JSON.parse(r.item) as SubscriptionItem, size: r.item.length }));
