@@ -110,10 +110,12 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#pending = false
 	/** The note's text as last agreed with the live document, once that is let go of. */
 	#agreed = ''
-	/** What the file held as the live note was let go of last, and which note that was (`LiveLink.fileId`). */
-	#leftFile = ''
+	/** Which note was let go of last (`LiveLink.fileId`). */
 	#leftId: string | undefined
-	/** Let go of the live note: its text as last agreed with it, for as long as it may be bound again. Null where that isn't known. */
+	/**
+	 * Let go of the live note: its text as last agreed with it, with what its file changed to since (`#fileMoved`), for as long as it may be
+	 * bound again. Null where that isn't known.
+	 */
 	#agreedBefore: string | null = null
 	/** The drawing as last changed here, until it is written into `data` (a write that threw is made again). */
 	#unwritten: ParsedDrawing | null = null
@@ -406,6 +408,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		}
 		this.#diskText = written
 		if (this.#bound) return
+		this.#fileMoved(this.#onDisk, written)
 		this.#onDisk = written
 		this.#pending = this.data !== written
 	}
@@ -467,14 +470,34 @@ export class DrawingView extends TextFileView implements LiveHost {
 	 *   deleted meanwhile came back for everybody, and one's own words were written over theirs. What one took back oneself came back too.
 	 * → KEY: what was sent and isn't in the note was taken out by somebody. It never just didn't arrive: it is in this device's document
 	 *   before it counts as sent, and what the server refuses of that is kept beside the vault.
-	 * → NOTE: the file is the base with a save or a change of it since the note was let go, and in another note, which may never have had it.
+	 * → NOTE: in another note, which may never have had it, the file is the base.
 	 */
 	#goesOnFrom({ fileId }: LiveLink) {
-		if (this.#agreedBefore !== null && fileId !== undefined && fileId === this.#leftId && this.#onDisk === this.#leftFile) {
-			this.#onDisk = this.#agreedBefore
-			this.#pending = !!this.#unwritten || this.data !== this.#onDisk
-		}
-		this.#agreedBefore = null
+		if (this.#agreedBefore === null || fileId === undefined || fileId !== this.#leftId) return
+		this.#onDisk = this.#agreedBefore
+		this.#pending = !!this.#unwritten || this.data !== this.#onDisk
+	}
+
+	/**
+	 * Let go of the live note, its file held `was` and holds `now`. Sync reads that in before the note is bound again, so what it changed
+	 * is the note's too. All else is as it was agreed: the file says nothing of what was only sent.
+	 */
+	#fileMoved(was: string, now: string) {
+		const agreed = this.#agreedBefore
+		if (agreed === null || was === now) return
+		const [base, file, note] = [was, now, agreed].map((text) => readDrawingNote(text).drawing)
+		this.#agreedBefore = writeDrawingNote(now, mergeDrawings(base, file, note).drawing, now)
+	}
+
+	/**
+	 * What was agreed with the note let go of, where the file's new text `now` was made from that (sync writes the note there): it has a shape as
+	 * only the note had it. Null where no shape tells: it may as well be another program's, which never saw what was only sent.
+	 */
+	#agreedIn(now: string): string | null {
+		const agreed = this.#agreedBefore
+		if (agreed === null) return null
+		const [there, had, sent] = [now, this.#diskText, agreed].map((text) => new Set(readDrawingNote(text).drawing.elements.map((el) => JSON.stringify(el))))
+		return [...there].some((shape) => sent.has(shape) && !had.has(shape)) ? agreed : null
 	}
 
 	/** Bound to `link`: a change in the file as this view loaded it, which the note hasn't, is taken in. No other pane may be able to. */
@@ -696,7 +719,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		// (Closing, all of it sent: the note has it, and sync writes that to the file.)
 		if (this.#leaving && !this.#unwritten && this.data === this.#onDisk) return void (this.#pending = false)
 		// Back to the disk as the base: whatever differs from it is saved.
-		this.#onDisk = this.#leftFile = this.#diskText
+		this.#onDisk = this.#diskText
 		this.#pending = this.data !== this.#diskText
 		if (this.#pending) this.requestSave()
 	}
@@ -751,9 +774,12 @@ export class DrawingView extends TextFileView implements LiveHost {
 		// (Or have been bound live: its text is the base then.)
 		if (this.#bound) return this.#diskChange(file)
 		this.#writeData()
+		const noted = this.#agreedIn(theirs)
 		if (text !== this.data && text !== this.#onDisk) {
-			this.#takeIn(theirs)
+			this.#takeIn(theirs, noted ?? this.#onDisk)
 		}
+		if (noted !== null) this.#agreedBefore = theirs
+		else this.#fileMoved(this.#diskText, theirs)
 		this.#nowOnDisk(text)
 		this.#onDisk = text
 		this.#pending = this.data !== text
@@ -885,8 +911,9 @@ export class DrawingView extends TextFileView implements LiveHost {
 	 * with changes here not saved (or sent) yet; `text` becomes the base. Call with `data` written.
 	 * → KEY: all of it or none: what may throw comes before the drawing, the text and its base are set, or is reported after.
 	 *   With the text set and the drawing not, the next change here wrote the old drawing over what others had made.
+	 * @param from - what `text` was made from, where that isn't the base
 	 */
-	#takeIn(text: string) {
+	#takeIn(text: string, from = this.#onDisk) {
 		const ours = readDrawingNote(this.data).drawing
 		const theirs = readDrawingNote(text).drawing
 		/** Words of theirs that this device's own are written over. */
@@ -894,8 +921,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 		const same = (a: ParsedDrawing, b: ParsedDrawing) => serializeDrawing(a) === serializeDrawing(b)
 		let next = theirs
 		let data = text
-		if (this.#pending) {
-			const base = readDrawingNote(this.#onDisk).drawing
+		if (this.data !== from) {
+			const base = readDrawingNote(from).drawing
 			const merged = mergeDrawings(base, ours, theirs)
 			if (merged.conflicts.length) console.warn(`[Oxidian] ${this.file?.path}: kept this device's version of ${merged.conflicts.length} changed shape(s) also changed elsewhere`)
 			next = merged.drawing
@@ -909,7 +936,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		this.data = data
 		this.#onDisk = text
 		// (The note has all of it already, as when it was bound anew before the file was saved: nothing is left to send.)
-		if (data === text) this.#pending = false
+		this.#pending = data !== text
 		// (Written over it: a shape changed here takes the words along that others left in it.)
 		const told = this.#lostWords.arrived(theirs, next)
 		forgetTold(this.#knownWords, () => theirs)
