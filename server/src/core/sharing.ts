@@ -20,6 +20,10 @@ import { counted, isLater, ShownLater } from './shown-later';
 import type { Sql } from './sql';
 import { UnreadNotes } from './unread-notes';
 
+/** Whether somebody (`a`, `e`: what they have in `access` and `embed_access`) is kept from a file, and doesn't only wait for it. */
+const SHUT = `((COALESCE(a.level, 'hidden') = 'hidden' AND COALESCE(a.pending, 'hidden') = 'hidden')
+	OR (COALESCE(e.level, 'edit') = 'hidden' AND COALESCE(e.pending, 'hidden') = 'hidden'))`;
+
 interface SettingRow {
 	owner: string;
 	kind: PathSetting['kind'];
@@ -187,8 +191,7 @@ export class Sharing implements EmbedAccessHost {
 			.all<{ person_id: string }>(
 				`SELECT p.person_id FROM people p LEFT JOIN access a ON a.person_id = p.person_id AND a.file_id = ?
 				 LEFT JOIN embed_access e ON e.person_id = p.person_id AND e.file_id = ?
-				 WHERE p.removed = 0 AND p.person_id != ? AND ((COALESCE(a.level, 'hidden') = 'hidden' AND COALESCE(a.pending, 'hidden') = 'hidden')
-				   OR (COALESCE(e.level, 'edit') = 'hidden' AND COALESCE(e.pending, 'hidden') = 'hidden'))`,
+				 WHERE p.removed = 0 AND p.person_id != ? AND ${SHUT}`,
 				file_id,
 				file_id,
 				owner
@@ -198,6 +201,21 @@ export class Sharing implements EmbedAccessHost {
 		// Not every file has its limits yet: this one's are worked out as it's asked for.
 		const row = getFile(this.sql, file_id);
 		return row ? [...shut, ...this.people.others(owner).filter((person) => !shut.includes(person) && this.embedAccess.waitsForIts(row, person))] : shut;
+	}
+
+	/** `shutOut` of many files in one go, for who asks of each of them. */
+	shutOutOf(rows: readonly FileRow[]): (row: FileRow) => readonly string[] {
+		if (!rows.length || !this.embedAccess.finished()) return (row) => this.shutOut(row);
+		const shut = new Map<string, string[]>(rows.map((row) => [row.file_id, []]));
+		const found = this.sql.all<{ file_id: string; person_id: string }>(
+			`SELECT f.file_id, p.person_id FROM json_each(?) j CROSS JOIN files f ON f.file_id = j.value CROSS JOIN people p
+			 LEFT JOIN access a ON a.person_id = p.person_id AND a.file_id = f.file_id
+			 LEFT JOIN embed_access e ON e.person_id = p.person_id AND e.file_id = f.file_id
+			 WHERE p.removed = 0 AND p.person_id != f.owner AND ${SHUT}`,
+			JSON.stringify([...shut.keys()])
+		);
+		for (const { file_id, person_id } of found) shut.get(file_id)!.push(person_id);
+		return (row) => shut.get(row.file_id)!;
 	}
 
 	/** All of somebody's files that others are kept from (`shutOut`), or that are held from them: in one go, for who asks of each. */

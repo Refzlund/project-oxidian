@@ -76,11 +76,15 @@ export class AgentPrivacy {
 	 * @param person - whose agent it is, and so who its new files belong to
 	 */
 	narrower(given: Pick<FileRow, 'file_id' | 'owner' | 'path'>, person: string, agentId: string): boolean {
-		const folder = given.path.slice(0, Math.max(0, given.path.lastIndexOf('/')));
-		const shut = this.sharing.shutOut(given).filter((other) => this.sharing.newFile(person, other, { in: folder }) !== 'kept');
+		const shut = this.wouldSee(folderOf(given.path), person, this.sharing.shutOut(given));
 		if (!shut.length) return false;
 		const row = getFile(this.sql, given.file_id);
 		return !row || !this.isOwnWork(row, agentId) || shut.some((other) => this.ownSays(other, row, agentId) === 'hidden');
+	}
+
+	/** Who of these people would see a new file `person` made in a folder now. */
+	private wouldSee(folder: string, person: string, people: readonly string[]): string[] {
+		return people.filter((other) => this.sharing.newFile(person, other, { in: folder }) !== 'kept');
 	}
 
 	/**
@@ -690,9 +694,9 @@ export class AgentPrivacy {
 		if (!this.toTell().some((reader) => reader.person !== owner)) return;
 		const under = folder.replace(/\/+$/, '');
 		const { lanes } = this.sharing;
-		const standing = lanes.mayStandFor(under)
-			? this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault'", owner).filter((row) => lanes.places(row.path).some((place) => inFolder(place, under)))
-			: [];
+		// (Asked at every mark, so not of all the owner's files.)
+		const inLanes = lanes.mayStandFor(under) ? lanes.standing().flatMap((lane) => this.sharing.ownFilesIn(owner, lane)) : [];
+		const standing = inLanes.filter((row) => lanes.places(row.path).some((place) => inFolder(place, under)));
 		const rows = this.sharing.ownFilesIn(owner, under);
 		const notes = [...rows, ...standing].filter((row) => this.isNote(row));
 		const inIt = new Set(rows.map((row) => row.file_id));
@@ -706,20 +710,44 @@ export class AgentPrivacy {
 	 * → KEY: only an agent that sees one of them now. Any other would learn from being told that something was opened.
 	 */
 	private tellOthers(owner: string, rows: readonly FileRow[], until: number): void {
-		const others = this.toTell().filter((reader) => reader.person !== owner);
-		for (const person of new Set(others.map((reader) => reader.person))) {
-			// (Asked once for all of a person's agents, as the folder can hold a whole vault.)
-			const untold = rows.filter(({ file_id }) =>
-				this.sql.all(
-					`SELECT 1 FROM access a WHERE a.file_id = ? AND a.person_id = ? AND a.level != 'hidden'
-					   AND NOT EXISTS (SELECT 1 FROM log l WHERE l.file_id = a.file_id AND l.action IN ('put', 'note') AND l.person = a.person_id AND l.at >= ?)`,
-					file_id,
-					person,
-					until
-				).length
-			);
-			for (const reader of others) if (reader.person === person && untold.some((row) => this.seenBy(reader, row) === 'seen')) this.files.rescope(reader.agent.agentId);
+		let untold = this.toTell().filter((reader) => reader.person !== owner);
+		if (!untold.length) return;
+		const narrower = new Map<string, boolean>();
+		// (The folder can hold a whole vault: what is the same for all of them is asked once, of many files at a time and no more than it takes.)
+		for (let i = 0; i < rows.length && untold.length; i += ASKED_TOGETHER) {
+			const some = rows.slice(i, i + ASKED_TOGETHER);
+			const had = this.hadUnsaid(some, until);
+			const open = some.filter((row) => untold.some((reader) => had.get(row.file_id)!.has(reader.person)) && !this.marked(row));
+			const shutOut = this.sharing.shutOutOf(open);
+			for (const row of open) {
+				const having = untold.filter((reader) => had.get(row.file_id)!.has(reader.person));
+				const shut = shutOut(row);
+				const folder = folderOf(row.path);
+				// (As `narrower` has it: none of them made the file, as what an agent makes is its person's.)
+				const isNarrower = (person: string) => {
+					const key = [person, shut, folder].join(' ');
+					const is = narrower.get(key) ?? this.wouldSee(folder, person, shut).length > 0;
+					narrower.set(key, is);
+					return is;
+				};
+				const seeing = having.filter((reader) => !isNarrower(reader.person) && this.seenBy(reader, row) === 'seen');
+				for (const { agent } of seeing) this.files.rescope(agent.agentId);
+				if (seeing.length) untold = untold.filter((reader) => !seeing.includes(reader));
+			}
 		}
+	}
+
+	/** Who has each of these files now without an entry in the log that says so since then. */
+	private hadUnsaid(rows: readonly FileRow[], since: number): ReadonlyMap<string, ReadonlySet<string>> {
+		const ids = JSON.stringify(rows.map((row) => row.file_id));
+		const had = new Map<string, Set<string>>(rows.map((row) => [row.file_id, new Set()]));
+		type Found = { file_id: string; person: string };
+		const having = this.sql.all<Found>("SELECT a.file_id, a.person_id AS person FROM json_each(?) j CROSS JOIN access a ON a.file_id = j.value WHERE a.level != 'hidden'", ids);
+		if (!having.length) return had;
+		for (const { file_id, person } of having) had.get(file_id)!.add(person);
+		const said = this.sql.all<Found>("SELECT l.file_id, l.person FROM json_each(?) j CROSS JOIN log l ON l.file_id = j.value AND l.action IN ('put', 'note') WHERE l.person IS NOT NULL AND l.at >= ?", ids, since);
+		for (const { file_id, person } of said) had.get(file_id)!.delete(person);
+		return had;
 	}
 
 	// ── New files, once their hold is over ──
@@ -828,6 +856,10 @@ export class AgentPrivacy {
 const ONE_BY_ONE = 50;
 /** Files an agent gets at once are told each by a log entry; past this many, its machines compare instead. */
 const TOLD_ONE_BY_ONE = 20;
+/** The folder a file is in; '' at the top of the vault. */
+const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+/** Files of which who has them is asked at once. */
+const ASKED_TOGETHER = 100;
 
 /** A change being made, and how the files it can affect stood before it. */
 interface Watch {

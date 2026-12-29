@@ -157,6 +157,16 @@ export class LanePlaces {
 	}
 
 	/**
+	 * The folders below which every file lies that stands for another place, none of them in another; each in the ways its accented
+	 * letters may be stored, which are one folder here (`foldPath`) and not in the database.
+	 */
+	standing(): string[] {
+		const pairs = this.pairs();
+		const outermost = [...pairs].filter(([key]) => !foldersOver(key).some((over) => pairs.has(over)));
+		return [...new Set(outermost.flatMap(([, [{ folder }]]) => [folder, folder.normalize('NFC'), folder.normalize('NFD')]))];
+	}
+
+	/**
 	 * @description A folder was renamed: a lane's files stand for the new place as well as the old, as a folder hidden from an access
 	 *   is hidden at both (`Agents.moveFolder`).
 	 * @param person - who renamed it. In lanes that aren't theirs it counts only as far as `real` says it's one, so that nobody

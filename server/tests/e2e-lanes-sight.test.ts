@@ -441,6 +441,11 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 		lanes.moved('a', 'Site/Lanes/old/draft', 'Site/Lanes/old/pay', () => true);
 		for (const folder of ['Site/draft', 'Site/pay', 'Site/Lanes/old/pay']) expect([folder, hides('Work/Lanes/new/a.md', folder)]).toEqual([folder, true]);
 		expect(hides('Work/Lanes/new/a.md', 'Site/else')).toBe(false);
+		// Where such files lie: one folder for one in another, and an accented letter in both ways it may be stored.
+		add('site/lanes/OLD/Lanes/in it', 'Site/Lanes/old');
+		add('Caf\u00e9/Lanes/x', 'Caf\u00e9');
+		lanes.changed();
+		expect(lanes.standing().sort()).toEqual(['Cafe\u0301/Lanes/x', 'Caf\u00e9/Lanes/x', 'Site/Lanes/old', 'Work/Lanes/new']);
 
 		// A base moved into its own lane, and names that go round.
 		lanes.moved('a', 'Site', 'Work/Lanes/new/Site', () => true);

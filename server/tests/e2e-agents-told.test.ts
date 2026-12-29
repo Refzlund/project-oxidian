@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { LIMITS, type AgentFolder } from '@oxidian/protocol';
+import { LIMITS, type AgentFolder, type CommitOp } from '@oxidian/protocol';
 import { commitAs, fileAt, joinAgent, makeAgent, renameOp, type AgentDevice } from './agent-harness';
 import { online, World, type TestDevice } from './harness';
 
@@ -67,6 +67,12 @@ async function told(agent: AgentDevice, since: number): Promise<{ files: string[
 	return { files: entries.map((e) => ('file' in e ? e.file.path : e.fileId)), compare: rescope === true };
 }
 const NOTHING = { files: [], compare: false };
+interface Inside {
+	sql: { all(query: string, ...params: unknown[]): Partial<Record<string, unknown>>[] };
+	agentPrivacy: { letGo?(): void; turningBeside(owner: string, folder: string): void };
+}
+/** The server's own database, and what works out what accesses get. */
+const inside = () => world.server.core(world.vault) as unknown as Inside;
 /** Everybody's disk holds what they may see, with nobody asked to look again. */
 async function allHave(...devices: TestDevice[]): Promise<void> {
 	await world.settle(3, false);
@@ -186,12 +192,12 @@ test('so it does where an access moves a file out of a marked folder into one th
 	await world.settle(2, false);
 	const { folder } = await own.calls.openLane({ name: 'try', base: 'Site' });
 	await before({ [`${folder}/New/n.md`]: 'n\n' });
-	const hers = await accessOf(guest, ['Site']);
-	expect(local(hers)).toEqual([`${folder}/New/n.md`, 'Site/b.md'].sort());
+	const [hers, his] = [await accessOf(guest, ['Site']), await accessOf(laptop, ['Site'])];
+	for (const d of [hers, his]) expect(local(d)).toEqual([`${folder}/New/n.md`, 'Site/b.md'].sort());
 	await move(own, 'Quiet/x.md', 'Site/New/x.md');
 	expect((await laptop.engine.api.pathSettings()).map((s) => s.target)).toContain('Site/New');
-	expect(await sees(hers)).toEqual(['Site/b.md']);
-	await allHave(guest, hers, own);
+	for (const d of [hers, his]) expect(await sees(d)).toEqual(['Site/b.md']);
+	await allHave(guest, hers, his, own);
 }, LONG);
 
 test('an access that gets nothing by it, and loses nothing, isn’t told: not that a folder was closed, nor that one opened', async () => {
@@ -299,4 +305,96 @@ test('a file that one person gets only then, and another had all the while, come
 	pass();
 	expect([await sees(hers), await sees(carl)]).toEqual([['Open/list.csv', 'Team/in.md', 'Team/plan.md'], ['Team/in.md', 'Team/plan.md']]);
 	await allHave(guest, carl, hers);
+}, LONG);
+
+test('the end of a wait asks no more of the database for each access, nor for each file, and still finds the one file an access gets', async () => {
+	// (More than are asked about at once.)
+	const names = [...Array.from({ length: 120 }, (_, i) => `Open/a ${i}.csv`), 'Open/z.md'];
+	const inTeam = (name: string) => name.replace('Open', 'Team');
+	const moveAll = async (from: string[], to: string[]) => {
+		const { files } = await laptop.engine.api.snapshot();
+		const ops = from.map((path, i): CommitOp => {
+			const { fileId, version } = files.find((f) => f.path === path)!;
+			return { op: 'rename', fileId, base: version, to: to[i]! };
+		});
+		expect((await commitAs(world, laptop, ...ops)).every((r) => r.ok)).toBe(true);
+	};
+	await before(Object.fromEntries(names.map((name) => [name, `${name}\n`])));
+	const hers = await accessOf(guest);
+	/** The mark is set and taken off, the files come in meanwhile, and the wait ends: how often that end asks, and what it tells. */
+	const end = async (come: string[]): Promise<{ asked: number; compare: boolean }> => {
+		await mark('Team', 'hidden');
+		await mark('Team', null);
+		await moveAll(come, come.map(inTeam));
+		const since = await head();
+		const { sql, agentPrivacy } = inside();
+		const [all, letGo] = [sql.all, agentPrivacy.letGo!];
+		let count = 0;
+		let asked = 0;
+		sql.all = (...args) => (count++, all(...args));
+		agentPrivacy.letGo = () => {
+			const from = count;
+			letGo.call(agentPrivacy);
+			asked = Math.max(asked, count - from);
+		};
+		pass();
+		sql.all = all;
+		delete agentPrivacy.letGo;
+		const { compare } = await told(hers, since);
+		await moveAll(come.map(inTeam), come);
+		return { asked, compare };
+	};
+	const ends = [await end(names)];
+	// Carl doesn’t get these by what they are called, so wherever they lie they’re kept from Guest’s accesses.
+	await laptop.engine.api.setRules([{ id: 'r', filter: 'file.ext == "csv"', who: [carl.info.personId], level: 'hidden' }]);
+	pass();
+	ends.push(await end(names.slice(0, -1)), await end(names));
+	for (let i = 0; i < 4; i++) await accessOf(guest, FOLDERS, `More ${i}`);
+	ends.push(await end(names));
+	expect(ends.map(({ compare }) => compare)).toEqual([true, false, true, true]);
+	expect(Math.max(...ends.map(({ asked }) => asked))).toBeLessThan(names.length);
+}, LONG);
+
+test('each access hears of what it gets itself, where one folder gives it to one person’s and another folder to another’s', async () => {
+	await before({ 'Open/a.csv': 'a,1\n', 'Open/b.csv': 'b,1\n', 'Open/c.md': 'c\n' });
+	const dora = await person('Dora');
+	const gone = await person('Gone');
+	await laptop.engine.api.removePerson(gone.info.personId);
+	// Carl doesn’t get tables. A new file of Guest’s in Team/B he wouldn’t either, so there it’s kept from Guest’s accesses no more.
+	await laptop.engine.api.setRules([{ id: 'r', filter: 'file.ext == "csv"', who: [carl.info.personId], level: 'hidden' }]);
+	await guest.engine.api.setRules([{ id: 'r', filter: 'file.inFolder("Team/B")', who: [carl.info.personId], level: 'hidden' }]);
+	pass();
+	await mark('Team', 'hidden');
+	const hers = await accessOf(dora);
+	const his = await accessOf(guest, ['Team/A', 'Team/B']);
+	await mark('Team', null);
+	await move(laptop, 'Open/a.csv', 'Team/A/a.csv');
+	await move(laptop, 'Open/b.csv', 'Team/B/b.csv');
+	await move(laptop, 'Open/c.md', 'Team/C/c.md');
+	const since = await head();
+	pass();
+	expect([await sees(hers), await sees(his)]).toEqual([['Open/plan.md', 'Team/C/c.md', 'Team/in.md'], ['Team/B/b.csv']]);
+	expect([(await told(hers, since)).compare, (await told(his, since)).compare]).toEqual([true, true]);
+	await allHave(guest, dora, hers, his);
+}, LONG);
+
+test('where a lane stands for a marked folder, only the files in lanes are looked through for it', async () => {
+	await before({ 'Site/Pay/a.md': 'a\n', ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`Open/${i}.md`, `${i}\n`])) });
+	const { folder } = await (await accessOf(laptop)).calls.openLane({ name: 'try', base: 'Site' });
+	await before({ [`${folder}/Pay/new.md`]: 'n\n', [`${folder}/c.md`]: 'c\n' });
+	const hers = await accessOf(guest, ['Site']);
+	const { sql, agentPrivacy } = inside();
+	const { all } = sql;
+	const files = new Set<string>();
+	sql.all = (...args) => {
+		const rows = all(...args);
+		for (const row of rows) if (row.file_id && typeof row.path === 'string') files.add(row.path);
+		return rows;
+	};
+	agentPrivacy.turningBeside(laptop.info.personId, 'Site/Pay');
+	sql.all = all;
+	expect([...files].sort()).toEqual([`${folder}/Pay/new.md`, `${folder}/c.md`, 'Site/Pay/a.md'].sort());
+	await mark('Site/Pay', 'hidden');
+	await allHave(guest, hers);
+	expect(await sees(hers)).toEqual([`${folder}/c.md`]);
 }, LONG);
