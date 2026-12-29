@@ -1005,8 +1005,8 @@ export class Sharing implements EmbedAccessHost {
 	}
 
 	/**
-	 * A note names other files from now on. One that was left waiting (`isLeft`) goes, once its owner shows it. What somebody else writes says
-	 * nothing of whom a file that waits is for (`isShownByOwner`).
+	 * A note names other files from now on. One that was left waiting (`isLeft`) goes, once its owner shows it: what somebody else
+	 * writes into the note while the file waits doesn't count as that (`isShownByOwner`).
 	 */
 	private namesMore(note: FileRow, targets: readonly string[], editor: Editor): void {
 		const names = targets.filter((target) => !isInDoubt(target) && !isLater(target) && target !== SHOWS_ANY).map(nameOf);

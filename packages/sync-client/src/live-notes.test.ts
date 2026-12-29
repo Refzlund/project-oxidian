@@ -1859,4 +1859,18 @@ describe('which start of sync a mark is from, and whether it has caught up', () 
 		await next.pass();
 		expect(next.marks).toHaveLength(3);
 	});
+
+	test('the count `confirm` tells the server itself says so too', async () => {
+		const { notes, api } = overHttp();
+		const said: { n: number; caughtUp?: true }[] = [];
+		api.mark = async (n: number, caughtUp?: true) => void said.push({ n, caughtUp });
+		await notes.load();
+		const doc = await notes.doc('n1');
+		textOf(doc).insert(0, 'one');
+		await notes.confirm();
+		notes.caughtUp();
+		textOf(doc).insert(3, ' two');
+		await notes.confirm();
+		expect(said).toEqual([{ n: 1, caughtUp: undefined }, { n: 2, caughtUp: true }]);
+	});
 });
