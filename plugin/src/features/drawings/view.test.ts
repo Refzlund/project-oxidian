@@ -932,6 +932,69 @@ describe('two people in one drawing, live', () => {
 		expect(session.drawing.elements.map(({ id }) => id).sort()).toEqual(['r1', 'r2', 'r3'])
 	})
 
+	test('bound anew before the file was saved, what others wrote over one’s own words meanwhile stands, and nobody is told', async () => {
+		const start = [{ ...rect, text: 'Start' }, { ...rect, id: 'r2' }]
+		const { view, session } = await openView({ Anew: noteText(start) }, 'Anew')
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		view.liveAttach(link())
+		const from = notices.length
+		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, text: 'Mine' } : e)))
+		view.liveSent(view.liveText())
+		view.liveAttach(null)
+		// (Changed while it wasn't bound: only that is still to be sent.)
+		session.edit((els) => els.map((e) => (e.id === 'r2' ? { ...e, x: 5 } : e)))
+		view.liveAttach(link())
+		expect(view.liveIncoming(noteText([{ ...rect, text: 'Hers' }, start[1]]))).toBe(true)
+		expect(session.drawing.elements).toMatchObject([{ text: 'Hers' }, { x: 5 }])
+		// (From then on it's what the note said last that counts.)
+		view.liveIncoming(noteText([{ ...rect, text: 'Hers, later' }, start[1]]))
+		expect(session.drawing.elements).toMatchObject([{ text: 'Hers, later' }, { x: 5 }])
+		expect(notices.slice(from)).toEqual([])
+	})
+
+	test('the same with a change of the file while it wasn’t bound: what others did after that stands too', async () => {
+		const start = [{ ...rect, text: 'Start' }, { ...rect, id: 'r2' }]
+		const { vault, view, session } = await openView({ Anew: noteText(start) }, 'Anew')
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		const at = (text: string, x: number) => noteText([{ ...rect, text }, { ...rect, id: 'r2', x }])
+		view.liveAttach(link())
+		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, text: 'Mine' } : e)))
+		view.liveSent(view.liveText())
+		view.liveAttach(null)
+		vault.outside('Anew', at('Start', 9))
+		await settle()
+		expect(session.drawing.elements).toMatchObject([{ text: 'Mine' }, { x: 9 }])
+		view.liveAttach(link())
+		view.liveIncoming(at('Mine', 12))
+		expect(session.drawing.elements).toMatchObject([{ text: 'Mine' }, { x: 12 }])
+	})
+
+	test('the same, and the note has none of it after all: one’s own words are sent again', async () => {
+		const start = noteText([{ ...rect, text: 'Start' }])
+		const { view, session } = await openView({ Anew: start }, 'Anew')
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		view.liveAttach(link())
+		session.edit((els) => els.map((e) => ({ ...e, text: 'Mine' })))
+		view.liveSent(view.liveText())
+		view.liveAttach(null)
+		view.liveAttach(link())
+		expect(view.liveIncoming(start)).toBe(true)
+		expect(elementsIn(view.liveText())).toMatchObject([{ text: 'Mine' }])
+	})
+
+	test('bound to another note than before, which never had them: one’s own words are sent there', async () => {
+		const start = [{ ...rect, text: 'Start' }, { ...rect, id: 'r2' }]
+		const { view, session } = await openView({ Anew: noteText(start) }, 'Anew')
+		const link = (fileId: string) => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId })
+		view.liveAttach(link('one'))
+		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, text: 'Mine' } : e)))
+		view.liveSent(view.liveText())
+		view.liveAttach(null)
+		view.liveAttach(link('two'))
+		expect(view.liveIncoming(noteText([start[0], { ...start[1], x: 5 }]))).toBe(true)
+		expect(session.drawing.elements).toMatchObject([{ text: 'Mine' }, { x: 5 }])
+	})
+
 	test('words of one’s own over the ones that both had are nobody’s loss', async () => {
 		const start = { ...rect, text: 'Start' }
 		const { view, session } = await openView({ Own: noteText([start, { ...rect, id: 'r2' }]) }, 'Own')

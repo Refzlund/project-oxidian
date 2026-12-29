@@ -110,6 +110,11 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#pending = false
 	/** The note's text as last agreed with the live document, once that is let go of. */
 	#agreed = ''
+	/** What the file held as the live note was let go of last, and which note that was (`LiveLink.fileId`). */
+	#leftFile = ''
+	#leftId: string | undefined
+	/** Bound again before it was saved: the note's text as agreed with it before, till it first says what it holds now. */
+	#agreedBefore: string | null = null
 	/** The drawing as last changed here, until it is written into `data` (a write that threw is made again). */
 	#unwritten: ParsedDrawing | null = null
 	/** Tells the person of a drawing that can't be saved for a while. */
@@ -282,6 +287,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	setViewData(data: string, _clear: boolean): void {
 		this.data = data
 		this.#onDisk = data
+		this.#agreedBefore = null
 		this.#forgetLeft()
 		this.#diskText = data
 		if (this.#bound) this.#joins(this.#bound)
@@ -436,7 +442,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	/** Lets go of the live note: its last save may still come, unless this view shows another one already or has closed. */
 	#leaves() {
 		this.#forgetLeft()
-		if (this.#bound && !this.#closed) [this.#leftNote, this.#agreed] = [this.#bound.awareness, this.#onDisk]
+		if (this.#bound && !this.#closed) [this.#leftNote, this.#leftId, this.#agreed] = [this.#bound.awareness, this.#bound.fileId, this.#onDisk]
 		else if (this.#live) letGoHere(this.#live.awareness, this)
 	}
 
@@ -631,6 +637,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	liveIncoming(text: string): boolean {
 		this.#writeData()
 		if (text === this.data) {
+			this.#agreedBefore = null
 			this.#onDisk = text
 			this.#pending = false
 			return false
@@ -644,6 +651,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 	}
 
 	liveSent(text: string): void {
+		this.#agreedBefore = null
 		this.#onDisk = text
 		this.#pending = this.data !== text
 	}
@@ -660,7 +668,13 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	liveAttach(link: LiveLink | null): void {
 		const same = !!link && this.#live?.awareness === link.awareness
-		if (!same) this.#leaves()
+		if (!same) {
+			// → GOTCHA: told from the file, all that was sent since its last save would be a change of this device not sent yet, and be written
+			//   over what others made of it meanwhile. The file is the base with a save or a change of it since the note was let go, and in another
+			//   note, which may never have had it.
+			this.#agreedBefore = link && this.#leftNote && link.fileId === this.#leftId && this.#onDisk === this.#leftFile ? this.#agreed : null
+			this.#leaves()
+		}
 		this.#live = link
 		// (The same link again: this view may show another note already, which it isn't of.)
 		if (!same) this.#boundTo = link && this.file
@@ -671,7 +685,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		// (Closing, all of it sent: the note has it, and sync writes that to the file.)
 		if (this.#leaving && !this.#unwritten && this.data === this.#onDisk) return void (this.#pending = false)
 		// Back to the disk as the base: whatever differs from it is saved.
-		this.#onDisk = this.#diskText
+		this.#onDisk = this.#leftFile = this.#diskText
 		this.#pending = this.data !== this.#diskText
 		if (this.#pending) this.requestSave()
 	}
@@ -870,7 +884,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		let next = theirs
 		let data = text
 		if (this.#pending) {
-			const base = readDrawingNote(this.#onDisk).drawing
+			const base = readDrawingNote(this.#agreedBefore ?? this.#onDisk).drawing
 			const merged = mergeDrawings(base, ours, theirs)
 			if (merged.conflicts.length) console.warn(`[Oxidian] ${this.file?.path}: kept this device's version of ${merged.conflicts.length} changed shape(s) also changed elsewhere`)
 			next = merged.drawing
@@ -882,6 +896,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		// and its undo history, stay as they are.
 		if (!same(next, ours)) this.#session.drawing = next
 		this.data = data
+		this.#agreedBefore = null
 		this.#onDisk = text
 		// (The note has all of it already, as when it was bound anew before the file was saved: nothing is left to send.)
 		if (data === text) this.#pending = false
