@@ -874,8 +874,8 @@ export class Files {
 			key
 		);
 		const facts = notes.create(fileId, updates, op.path);
-		// (What it embeds, the other one does from now on: with this one deleted, a picture would wait as one that nothing shows any more.)
-		if (passes) facts.facts = JSON.stringify({ ...JSON.parse(facts.facts), embeds: [] });
+		// (What it shows, the other one does from now on: with this one deleted, a picture would wait as one that nothing shows any more.)
+		if (passes) facts.facts = JSON.stringify({ ...JSON.parse(facts.facts), embeds: [], shows: undefined });
 		this.sql.run('UPDATE files SET facts = ? WHERE file_id = ?', facts.facts, fileId);
 		this.sharing.lastShown.lettingGo(getFile(this.sql, fileId)!, facts.facts, editorOf(reader));
 		this.log(fileId, 'note', op.path);

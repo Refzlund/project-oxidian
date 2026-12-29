@@ -262,7 +262,13 @@ describe('a PDF that moved or went', () => {
 		for (const d of [arthur, basia, carl]) expect(notesOf(d)).toEqual({ 'Read/Paper.pdf.annotations.md': ['a1', 'b1'] });
 	});
 
-	test.each(['before', 'after'])('a picture that a second one shows, which came %s it, goes to everybody as the note that has it now', async (when) => {
+	const picture = JSON.stringify({ id: 'b1', type: 'image', page: 1, map: 0, x: 1, y: 2, w: 3, h: 4, src: 'Pictures/seen.png' });
+	test.each([
+		['embedded', 'before'],
+		['embedded', 'after'],
+		['a mark', 'before'],
+		['a mark', 'after']
+	])('a picture that a second one shows (%s), which came %s it, goes to everybody as the note that has it now', async (how, when) => {
 		await withNote('a1');
 		for (const path of [pdf, note]) {
 			const to = path.replace('Papers/', 'Read/');
@@ -270,7 +276,7 @@ describe('a PDF that moved or went', () => {
 			arthur.engine.fileRenamed(path, to);
 		}
 		await arthur.engine.syncNow();
-		const send = [() => sent(basia, note, `${madeFor(5, stroke('b1'))}![[seen.png]]\n`), () => (basia.fs.put('Pictures/seen.png', 'a picture'), basia.engine.syncNow())];
+		const send = [() => sent(basia, note, how === 'a mark' ? madeFor(5, picture) : `${madeFor(5, stroke('b1'))}![[seen.png]]\n`), () => (basia.fs.put('Pictures/seen.png', 'a picture'), basia.engine.syncNow())];
 		for (const next of when === 'before' ? send.reverse() : send) await next();
 		await world.settle();
 		for (const d of [arthur, carl]) expect(d.fs.files.has('Pictures/seen.png')).toBe(true);
