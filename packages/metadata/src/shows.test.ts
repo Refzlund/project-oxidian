@@ -137,6 +137,9 @@ describe("Oxidian's own blocks", () => {
 			// The drawing's own line, with the elements in it; the next one that can be read is its own then.
 			expect(shows(drawing(`{"version":1,"elements":[${cat}}]${end}`, `{"version":1,"elements":[${dog}]}`))).toEqual([...doubted('cat.png'), 'dog.png']);
 		}
+		// In a sheet: a cell, and a tab, whose cells aren't there without it.
+		const sheet = (tab: string, cell: string) => shows(`\`\`\`oxidian-sheet\n{"type":"oxidian-sheet","version":1}\n{"sheet":"s1","name":"One"${tab}}\n{"sheet":"s1","cell":"A1","input":"![[cat.png]]"${cell}}\n\`\`\`\n`);
+		expect([sheet('', ''), sheet('', more(1400)), sheet('', more(2000)), sheet(more(2000), '')]).toEqual([['cat.png'], ['cat.png'], doubted('cat.png'), doubted('cat.png')]);
 		expect(shows(drawing(`${cat}${more(1400)}}`))).toEqual(['cat.png']);
 		expect(shows(drawing(`${cat}${more(2000)}}`).replace('oxidian-drawing', 'oxidian-pdf'))).toEqual(['cat.png']);
 	});

@@ -23,10 +23,11 @@
 	  taken by `![[Note#Name]]`, which must find the sheet (or a named range) first.
 */
 
+import { flatFields, nestedTooDeep } from '@oxidian/metadata'
 import { columnName, formatCell, formatRange, parseCell, type CellRange } from './address'
 import { noteJson } from '../pdf/core/markdown-escape'
 import { escapeTableCell, escapeTextCell } from './clipboard'
-import { chartDefinitionOf, emptySpreadsheet, isSheetPdfPart, isSheetPlot, pdfPartDefinition, plotDefinition, withoutEmptyComments, type SheetPdfDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type SheetHeader, type Spreadsheet } from './model'
+import { chartDefinitionOf, emptySpreadsheet, isSheetPdfPart, isSheetPlot, pdfPartDefinition, plotDefinition, withoutEmptyComments, type SheetPdfDefinition, type SheetPlotDefinition, type CellData, type NamedRangeData, type SheetChartData, type SheetData, type Spreadsheet } from './model'
 import { firstBreak, withBreaksOf } from '@oxidian/content'
 import { frontmatterEnd, type DrawingBlock } from '../drawings/format'
 import { linkLabel } from '../drawings/pdf-element'
@@ -162,7 +163,9 @@ const isRecord = (value: unknown): value is Json => typeof value === 'object' &&
  * earlier key, or belongs to a sheet that doesn't exist (cells and charts) is kept in `broken` and
  * written back unchanged.
  *
- * - The first line with `"type":"oxidian-sheet"` is the header (a missing one gets `version: 1`).
+ * - The first line with `"type":"oxidian-sheet"` is the header (a missing one gets `version: 1`). Of one nested too deep to
+ *   be written again, what isn't nested still counts (`flatFields`), as its version says whether the sheet may be changed here;
+ *   what one that can be read says goes before it.
  * - A line with `chart` is a chart, with `plot` a function plot (held as a chart, `isSheetPlot`; see `plotLine`), with `pdfPart` a PDF part (held as a chart too, `isSheetPdfPart`; see `pdfPartLine`); with `sheet` + `cell`, a cell; with `sheet` + `name`, a sheet; with
  *   `name` + `range`, a named range.
  * - Duplicates keep the first: sheets by id, cells by sheet + address, named ranges by name
@@ -172,7 +175,9 @@ const isRecord = (value: unknown): value is Json => typeof value === 'object' &&
  *   `order`, and a sheet without one is put after the others in file order.
  */
 export function parseSheet(source: string): Spreadsheet {
-	let header: SheetHeader | null = null
+	let header: Json | null = null
+	/** The first header that is nested too deep: what still counts of it. */
+	let flatHeader: Json | null = null
 	const sheets: SheetData[] = []
 	const cells: { line: string; cell: CellData }[] = []
 	const charts: { line: string; chart: SheetChartData }[] = []
@@ -187,12 +192,16 @@ export function parseSheet(source: string): Spreadsheet {
 		const kind = lineKind(value)
 		if (!kind || !isRecord(value)) {
 			broken.push(line)
+			if (value === undefined && !flatHeader) {
+				const flat = flatFields(line)
+				if (lineKind(flat) === 'header') flatHeader = flat
+			}
 			continue
 		}
 
 		if (kind === 'header') {
 			if (header) broken.push(line)
-			else header = { ...value, type: 'oxidian-sheet', version: typeof value.version === 'number' ? value.version : sheetFormatVersion }
+			else header = value
 			continue
 		}
 		if (kind === 'cell') {
@@ -238,7 +247,8 @@ export function parseSheet(source: string): Spreadsheet {
 	}
 
 	const spreadsheet = emptySpreadsheet()
-	if (header) spreadsheet.header = header
+	const own: Json = { ...flatHeader, ...header }
+	spreadsheet.header = { ...own, type: 'oxidian-sheet', version: typeof own.version === 'number' ? own.version : sheetFormatVersion }
 	if (sheets.length) spreadsheet.sheets = sortSheets(withOrder(sheets))
 	const sheetIds = new Set(spreadsheet.sheets.map((s) => s.sheet))
 	for (const { line, chart } of charts) {
@@ -335,8 +345,9 @@ function line(value: object, keys: readonly string[]): string {
 	return noteJson(ordered)
 }
 
-/** JSON of one line, or undefined when it isn't JSON (the line is then kept as broken). */
+/** JSON of one line, or undefined when it isn't JSON or is nested too deep to be written again (the line is then kept as broken). */
 function parseJson(text: string): unknown {
+	if (nestedTooDeep(text)) return undefined
 	try {
 		return JSON.parse(text)
 	} catch (error) {

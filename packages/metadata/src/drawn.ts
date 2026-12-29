@@ -93,7 +93,7 @@ function lineOf(text: string, under: OwnLines['under']): string | null {
 }
 
 /** The blocks in which the plugin leaves a line alone that is nested too deep to be written again, as it does half a line. */
-const LEFT_ALONE = new Set(['drawing']);
+const LEFT_ALONE = new Set(['drawing', 'sheet']);
 
 /**
  * → NOTE: facts of a note from before lines nested too deep were left alone here say what they said then, until the note is
