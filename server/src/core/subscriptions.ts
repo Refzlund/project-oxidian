@@ -485,19 +485,21 @@ export class Subscriptions {
 	 * see it. Items whose place link asked for the name (or for one of the note's aliases) are looked at now; a
 	 * subscription whose filter asked for it a little later, once for all the names that changed until then
 	 * (`lookLater`).
-	 * → KEY (security): only for who sees the file, or did (`person`: they alone were told). To anyone else it must
-	 *   not even show that something was worked out again.
+	 * → KEY (security): a view is looked at only for a file its reader sees, or is just ceasing to see (`gone`), and then only by the
+	 *   name they saw it under. An entry for `person` alone doesn't say that they see it (`Files.touchClashes`).
 	 * @param paths - where the file is and was; none when only its aliases, or what its place reads, changed
 	 * @param person - whom alone it changed for; null for all who see the file
+	 * @param gone - `person` no longer sees it; `paths` is then where they last did
 	 */
-	renamed(fileId: string, paths: readonly string[], person: string | null): void {
+	renamed(fileId: string, paths: readonly string[], person: string | null, gone = false): void {
 		const row = getFile(this.sql, fileId);
 		if (!row) return;
 		const names = [...new Set(paths.map((path) => lastPart(path).toLowerCase()))];
 		const told = new Map<string, boolean>();
 		const tells = (sub: Compiled): boolean => {
 			const { person_id: who, device_id: device } = sub.row;
-			if (person !== null) return who === person;
+			if (person !== null && who !== person) return false;
+			if (gone) return true;
 			const k = key(device, who);
 			if (!told.has(k)) told.set(k, this.ports.level(who, row, device) !== 'hidden');
 			return told.get(k)!;
@@ -510,7 +512,8 @@ export class Subscriptions {
 
 		// What places wait for is there at once.
 		this.freshBatch();
-		const aliases = aliasesOf(factsOf(row)?.properties ?? {}).map((alias) => alias.toLowerCase());
+		// (A place it was found for by an alias, as it had it then, goes by its id: `touched` looked at that.)
+		const aliases = gone ? [] : aliasesOf(factsOf(row)?.properties ?? {}).map((alias) => alias.toLowerCase());
 		const items = new Map<string, { device_id: string; sub_id: string; file_id: string }>();
 		for (const place of new Set([...names.map(withoutMd), ...aliases])) for (const d of having(PLACE + place)) items.set(key(key(d.device_id, d.sub_id), d.file_id), d);
 		for (const d of items.values()) {

@@ -354,7 +354,7 @@ export class VaultCore {
 			}
 		});
 		this.files.onLog = (fileId) => this.subs.touched(fileId);
-		this.files.onNamed = (fileId, paths, person) => this.subs.renamed(fileId, paths, person);
+		this.files.onNamed = (fileId, paths, person, gone) => this.subs.renamed(fileId, paths, person, gone);
 		const host: VaultHost = {
 			sql,
 			configDir: this.configDir,

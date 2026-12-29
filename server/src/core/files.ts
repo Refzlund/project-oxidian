@@ -469,12 +469,12 @@ export class Files {
 	/** Called for every file logged (what subscriptions watch): once for each at the end of a change made by `through`, else at each entry. */
 	onLog: ((fileId: string) => void) | null = null;
 	/**
-	 * Called when a file began or ceased to go by a name: made, moved, deleted, or seen or no longer seen by `person`.
-	 * `paths`: where it is and was.
+	 * Called when a file began or ceased to go by a name: made, moved, deleted, or seen or no longer seen (`gone`) by `person`.
+	 * `paths`: where it is and was; where that person last saw it, when it's gone for them.
 	 */
-	onNamed: ((fileId: string, paths: string[], person: string | null) => void) | null = null;
+	onNamed: ((fileId: string, paths: string[], person: string | null, gone: boolean) => void) | null = null;
 	/** What the change under way logged (`through`). */
-	private logged: { files: Set<string>; named: { fileId: string; paths: string[]; person: string | null }[] } | null = null;
+	private logged: { files: Set<string>; named: { fileId: string; paths: string[]; person: string | null; gone: boolean }[] } | null = null;
 
 	/**
 	 * Makes a change, and calls `onLog` once it's through for each file it logged, then `onNamed`: a file is looked at once, as
@@ -490,7 +490,7 @@ export class Files {
 			this.logged = null;
 		}
 		for (const fileId of logged.files) this.onLog?.(fileId);
-		for (const { fileId, paths, person } of logged.named) this.onNamed?.(fileId, paths, person);
+		for (const { fileId, paths, person, gone } of logged.named) this.onNamed?.(fileId, paths, person, gone);
 		return result;
 	}
 
@@ -512,13 +512,14 @@ export class Files {
 		// An ordinary save tells everybody that the file changed, and changes no name.
 		const saved = person === null && !made && (action === 'note' || action === 'put');
 		const paths = action !== 'rename' || from === null || from === path ? [path] : [path, from];
+		const gone = action === 'hidden';
 		if (this.logged) {
 			this.logged.files.add(fileId);
-			if (!saved) this.logged.named.push({ fileId, paths, person });
+			if (!saved) this.logged.named.push({ fileId, paths, person, gone });
 			return;
 		}
 		this.onLog?.(fileId);
-		if (!saved) this.onNamed?.(fileId, paths, person);
+		if (!saved) this.onNamed?.(fileId, paths, person, gone);
 	}
 
 	private hold: Hold | null = null;

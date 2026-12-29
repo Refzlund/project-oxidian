@@ -606,3 +606,134 @@ test('a name that changes just before a midnight at which the clock changes does
 	expect(stands('view').paths).toEqual(['People/Bo.md', 'People/Cy.md']);
 	expect(due()).toBe(Date.parse('2027-09-06T03:00:00Z'));
 });
+
+test.each([
+	[
+		'a file made beside one they don’t see',
+		'Report',
+		(v: ReturnType<typeof vault>, isThere: boolean) => {
+			const own = v.note(isThere ? 'Notes/Report.md' : 'Notes/Other.md');
+			v.core.setPathSetting(v.anna, 'file', own.fileId, 'hidden');
+			return () => void v.note('Notes/Report (draft).md');
+		}
+	],
+	[
+		'an alias a note gets as it is made Private',
+		'Codename',
+		(v: ReturnType<typeof vault>, isThere: boolean) => {
+			const plan = v.note('Open/Plan.md', 'Words');
+			return () => void v.core.widgetCommand(v.anna, { t: 'set-properties', fileId: plan.fileId, set: { Private: true, aliases: isThere ? 'Codename' : 'Else' } });
+		}
+	]
+])('a view is looked at only for files its reader sees: %s', (_, place, change) => {
+	const [there, not] = [true, false].map((isThere) => {
+		const v = vault();
+		v.note('Calendar/E.md', `---\nLocation: "[[${place}]]"\n---\n`, v.basia);
+		const then = change(v, isThere);
+		v.settle();
+		// Whenever the event is looked at after an hour, it has left the view.
+		const until = new Date(1_800_003_600_000 + 60_000).toISOString().slice(0, 19).replace('T', ' ');
+		v.core.subscribe(v.basia, view(`file.inFolder("Calendar") && now() < date("${until}")`));
+		expect(v.stands('view', v.basia).paths).toEqual(['Calendar/E.md']);
+		v.wait(180_000);
+		then();
+		v.settle();
+		return v.stands('view', v.basia).version;
+	});
+	expect(there).toBe(not);
+});
+
+test('a place found by an alias ends as its note is made Private, whatever alias it has by then', () => {
+	const { core, anna, basia, note, settle } = vault();
+	const office = note('Offices.md', '---\naliases: Head Office\nLocation: Nygade 1\n---\n');
+	note('Calendar/Visit.md', '---\nLocation: "[[Head Office]]"\n---\n');
+	settle();
+	core.subscribe(basia, { id: 'cal', filter: 'file.inFolder("Calendar")' });
+	const place = () => (core.subscription(basia, 'cal').items[0] as { linkedLocation?: { address: string } }).linkedLocation?.address ?? null;
+	expect(place()).toBe('Nygade 1');
+	core.widgetCommand(anna, { t: 'set-properties', fileId: office.fileId, set: { Private: true, aliases: 'Old Office' } });
+	expect(place()).toBeNull();
+});
+
+test('a target that is given the wanted name, or saved, or moved where somebody doesn’t see it', () => {
+	const { core, anna, basia, note, move, wait, settle, stands, looks, due } = vault();
+	core.setPathSetting(anna, 'folder', 'Closed', 'hidden');
+	note('People/Bo.md', group('Family'));
+	const kin = note('Groups/Kin.md');
+	settle();
+	core.subscribe(basia, view('Group.asFile()'));
+	const family = move(kin, 'Groups/Family.md');
+	wait();
+	expect([looks(), stands('view', basia).paths]).toEqual([['view: holders'], ['People/Bo.md']]);
+
+	core.widgetCommand(anna, { t: 'set-properties', fileId: family.fileId, set: { Note: 'x' } });
+	expect(due()).toBeNull();
+
+	const { version } = core.commit(anna, [{ op: 'rename', fileId: family.fileId, to: 'Closed/Family.md', base: family.version }], [], null, false, true)[0] as { version: number };
+	expect(version).toBeGreaterThan(family.version);
+	wait();
+	expect(stands('view', basia).paths).toEqual([]);
+
+	// Anna goes on seeing one that is closed to Basia alone.
+	const again = note('Groups/Family.md');
+	settle();
+	wait();
+	core.subscribe(anna, view('Group.asFile()', { id: 'annas' }));
+	expect(stands('view', basia).paths).toEqual(['People/Bo.md']);
+	looks();
+	core.setPathSetting(anna, 'file', again.fileId, 'hidden');
+	wait();
+	expect([looks(), stands('view', basia).paths, stands('annas').paths]).toEqual([['view: holders'], [], ['People/Bo.md']]);
+});
+
+test('a note that asks for a name doesn’t make a view from before the names were kept know them all', () => {
+	const { core, sql, anna, note, wait, settle, stands } = vault();
+	note('People/Bo.md', group('Family'));
+	settle();
+	core.subscribe(anna, view('Group.asFile()'));
+	sql.run('DELETE FROM sub_deps');
+	// Its look isn't due yet as this one is saved.
+	const { fileId } = note('People/Cy.md');
+	core.widgetCommand(anna, { t: 'set-properties', fileId, set: { Group: '[[Kin]]' } });
+	sql.run('UPDATE subscriptions SET recheck_at = NULL');
+	sql.run("DELETE FROM sub_deps WHERE dep_id LIKE 'due:%'");
+	note('Family.md');
+	wait();
+	expect(stands('view').paths).toEqual(['People/Bo.md']);
+});
+
+test('views of heavy filters due together: each has the work of a new one, and what it took counts for the tick', () => {
+	const { core, anna, note, settle, wait, stands, looks, due } = vault();
+	const { subs } = core as unknown as { subs: { batchWork: number; budgets: Map<string, { left: number }> } };
+	const files = 20;
+	for (let i = 0; i < files; i++) note(`Notes/${i}.md`, '[[Family]]\n');
+	settle();
+	const heavy = `file("Family") && [${Array.from({ length: 100 }, (_, i) => i).join(',')}].map(value * 2 + file.name.length).filter(value > 0).length < 0`;
+	const ids = ['a', 'b', 'c'];
+	for (const id of ids) core.subscribe(anna, view(heavy, { id }));
+	note('Family.md');
+	settle();
+	for (; due() !== null; ) wait(0);
+	looks();
+	// What one of them takes, far more than its files count for.
+	const [{ left }] = subs.budgets.values();
+	const took = subs.batchWork - left;
+	expect(took).toBeGreaterThan(files * 250 * 4);
+	subs.batchWork = Math.ceil(took * 1.5);
+	note('Old/Family.md');
+	settle();
+	expect(looks()).toEqual(['a: holders', 'b: holders']);
+	wait(0);
+	expect(looks()).toEqual(['c: holders']);
+	for (const id of ids) expect([stands(id).paths, core.subscription(anna, id).skipped]).toEqual([[], []]);
+});
+
+test('a place by an alias with a slash in it', () => {
+	const { core, anna, note } = vault();
+	note('Calendar/Visit.md', '---\nLocation: "[[Office North/South]]"\n---\n');
+	core.subscribe(anna, { id: 'cal', filter: 'file.inFolder("Calendar")' });
+	const place = () => (core.subscription(anna, 'cal').items[0] as { linkedLocation?: { address: string } }).linkedLocation?.address ?? null;
+	expect(place()).toBeNull();
+	note('Offices.md', '---\naliases: Office North/South\nLocation: Nygade 1\n---\n');
+	expect(place()).toBe('Nygade 1');
+});
