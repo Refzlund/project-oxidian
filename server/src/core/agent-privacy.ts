@@ -700,9 +700,9 @@ export class AgentPrivacy {
 	}
 
 	/**
-	 * The wait of a folder's files is over (since `until`): it kept all of them from every agent. Other people may have had some all the
-	 * while, as one that was moved there meanwhile, or came to have them before it was over; nothing tells their agents of those. (Of one
-	 * its person gets from now on the log does, by the entry for that person.)
+	 * The wait of a folder's files is over (since `until`): it kept all of them from every agent but those with Private files. Other people
+	 * may have had some all the while, as one that was moved there meanwhile, or came to have them before it was over; nothing tells their
+	 * agents of those. (Of one its person gets from now on the log does, by the entry for that person.)
 	 * → KEY: only an agent that sees one of them now. Any other would learn from being told that something was opened.
 	 */
 	private tellOthers(owner: string, rows: readonly FileRow[], until: number): void {
@@ -796,8 +796,10 @@ export class AgentPrivacy {
 				}
 			});
 		}
-		for (const { owner, folder } of keptClosed.liftedUntil(this.now())) this.turningBeside(owner, folder);
-		for (const { owner, folder, until } of keptClosed.settleLifted(this.now())) {
+		// (By one clock: a wait that ended between the two would be over with nobody asked before.)
+		const now = this.now();
+		for (const { owner, folder } of keptClosed.liftedUntil(now)) this.turningBeside(owner, folder);
+		for (const { owner, folder, until } of keptClosed.settleLifted(now)) {
 			const rows = this.sharing.ownFilesIn(owner, folder);
 			// What can't be read may say Private itself: now that no mark says so, it waits to be read.
 			for (const row of rows) {

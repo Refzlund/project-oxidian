@@ -620,7 +620,8 @@ export class AgentMade {
 		for (; along >= 0; along--) {
 			const [old, now] = [was, is].map((folder) => folder.slice(0, folder.length - along));
 			if (!now.length || !closed(old) || this.holdsAnything(person, now.join('/'))) continue;
-			return this.sharing.setPathSetting(person, 'folder', now.join('/'), 'hidden');
+			const folder = now.join('/');
+			return this.sharing.agentPrivacy.markFolder(person, folder, () => this.sharing.setPathSetting(person, 'folder', folder, 'hidden'));
 		}
 	}
 

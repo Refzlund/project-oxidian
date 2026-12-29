@@ -132,6 +132,26 @@ test('a mark that is set takes from others’ accesses what their person goes on
 	await allHave(guest, only);
 }, LONG);
 
+test('two folders whose waits are over at once: accesses of everybody hear of both', async () => {
+	await before({ 'Pics/a.png': 'a picture', 'Pics/b.png': 'b picture', 'Site/x.md': 'x\n', 'Site/A/a.png': 'another', 'Site/B/b.png': 'another', 'Open/shows.md': '![[a.png]] ![[b.png]]\n', 'Team/shows.md': '![[Pics/a.png]]\n', 'Site/shows.md': '![[Pics/b.png]]\n' });
+	await mark('Team', 'hidden');
+	await mark('Site', 'hidden');
+	const single = [await accessOf(guest, ['Team'], 'Team alone'), await accessOf(guest, ['Site'], 'Site alone')];
+	const agents = [await accessOf(guest), await accessOf(carl), await accessOf(guest, ['Pics'], 'Guest’s pictures'), await accessOf(carl, ['Pics'], 'Carl’s pictures')];
+	for (const agent of agents) expect(await sees(agent)).not.toContain('Pics/a.png');
+	await mark('Team', null);
+	await mark('Site', null);
+	await move(laptop, 'Open/plan.md', 'Team/plan.md');
+	await move(laptop, 'Open/list.csv', 'Site/list.csv');
+	await allHave(...agents);
+	pass();
+	for (const agent of agents.slice(0, 2)) for (const path of ['Site/list.csv', 'Team/plan.md', 'Pics/a.png', 'Pics/b.png']) expect(await sees(agent)).toContain(path);
+	for (const agent of agents.slice(2)) expect(await sees(agent)).toEqual(['Pics/a.png', 'Pics/b.png']);
+	expect(await sees(single[0]!)).toContain('Team/plan.md');
+	expect(await sees(single[1]!)).toContain('Site/list.csv');
+	await allHave(guest, carl, ...agents, ...single);
+}, LONG);
+
 test('so does a folder that is renamed to where such a note is, and takes its mark along', async () => {
 	await before({ ...TWICE, 'Quiet/x.md': 'x\n' });
 	await mark('Quiet', 'hidden');
@@ -157,6 +177,21 @@ test('what lies in a lane goes and comes with the folder it stands for', async (
 	pass();
 	expect([await sees(hers), await sees(only)]).toEqual([all, ['Pics/a.png']]);
 	await allHave(guest, hers, only, own);
+}, LONG);
+
+test('so it does where an access moves a file out of a marked folder into one that is marked by that', async () => {
+	await before({ 'Quiet/x.md': 'x\n', 'Site/b.md': 'b\n' });
+	await mark('Quiet', 'hidden');
+	const own = await joinAgent(world, await makeAgent(laptop, 'With all', ['Quiet', 'Site'].map((path) => ({ path, level: 'edit' })), { includePrivate: true }), ['Quiet', 'Site']);
+	await world.settle(2, false);
+	const { folder } = await own.calls.openLane({ name: 'try', base: 'Site' });
+	await before({ [`${folder}/New/n.md`]: 'n\n' });
+	const hers = await accessOf(guest, ['Site']);
+	expect(local(hers)).toEqual([`${folder}/New/n.md`, 'Site/b.md'].sort());
+	await move(own, 'Quiet/x.md', 'Site/New/x.md');
+	expect((await laptop.engine.api.pathSettings()).map((s) => s.target)).toContain('Site/New');
+	expect(await sees(hers)).toEqual(['Site/b.md']);
+	await allHave(guest, hers, own);
 }, LONG);
 
 test('an access that gets nothing by it, and loses nothing, isn’t told: not that a folder was closed, nor that one opened', async () => {
