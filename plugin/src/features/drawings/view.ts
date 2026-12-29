@@ -146,6 +146,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#leftNote: object | null = null
 	/** The awareness of the note that has all that is just being saved (`#savesNow`), or null. */
 	#savingNote: object | null = null
+	/** Whether that had been sent by the time the note was let go of, in a save that began before. */
+	#isSent = false
 	/** The file of the note that `#live` is of: this view may show another one already. */
 	#boundTo: TFile | null = null
 	/** Closed, with nothing left to save. */
@@ -396,6 +398,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 		}
 		this.#inFile = null
 		this.#savesNow(left ? null : written)
+		let isSent: boolean
 		try {
 			const had = lastSavedOf(this)
 			await super.save(clear)
@@ -403,12 +406,14 @@ export class DrawingView extends TextFileView implements LiveHost {
 			if (this.#inFile === null && had !== null && had !== written) this.#saved(null, written)
 			written = this.#inFile ?? written
 			this.#takeMissed()
+			isSent = this.#isSent
 		} finally {
 			this.#savesNow(null)
 		}
 		this.#diskText = written
 		if (this.#bound) return
-		this.#fileMoved(this.#onDisk, written)
+		// (Let go of while it was written, the note had it already, and may have gone on from it by then.)
+		if (!isSent) this.#fileMoved(this.#onDisk, written)
 		this.#onDisk = written
 		this.#pending = this.data !== written
 	}
@@ -420,6 +425,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#savesNow(text: string | null) {
 		if (this.#savingNote) endSaving(this.#savingNote, this)
 		this.#savingNote = null
+		// (Not sent yet, it is with the next that is: `liveSent`.)
+		this.#isSent = text === this.#onDisk
 		if (text === null) return
 		if (this.#bound) this.#savingNote = this.#notSaved.unsent ? null : this.#bound.awareness
 		else if (text === this.#agreed) this.#savingNote = this.#leftNote
@@ -480,13 +487,14 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	/**
 	 * Let go of the live note, its file held `was` and holds `now`. Sync reads that in before the note is bound again, so what it changed
-	 * is the note's too. All else is as it was agreed: the file says nothing of what was only sent.
+	 * counts as the note's too (it isn't where sync can't join the two, and keeps the file's as a copy). All else is as it was agreed: the
+	 * file says nothing of what was only sent.
 	 */
 	#fileMoved(was: string, now: string) {
 		const agreed = this.#agreedBefore
 		if (agreed === null || was === now) return
-		// (Nothing was only in the note: it goes by the file, with nothing to read, however long it stays let go of.)
-		if (agreed === was) {
+		// (Nothing was only in the note, or nothing is any more: it goes by the file, with nothing to read, however long it stays let go of.)
+		if (agreed === was || agreed === now) {
 			this.#agreedBefore = now
 			return
 		}
@@ -698,6 +706,7 @@ export class DrawingView extends TextFileView implements LiveHost {
 
 	liveSent(text: string): void {
 		this.#onDisk = text
+		this.#isSent = true
 		this.#pending = this.data !== text
 	}
 
