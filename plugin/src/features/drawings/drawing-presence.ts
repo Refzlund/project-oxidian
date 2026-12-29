@@ -26,6 +26,8 @@ export interface PresenceView {
 	selected(): Iterable<string>
 	/** What this person has in hand now, in world coordinates (`inHand` in the editor), or null. */
 	inHand(): HeldDraft | null
+	/** Whether they have something in hand, also when `inHand` has nothing to show of it (`PresenceSource.holds`). */
+	holds?(): boolean
 	/** The note's elements as this side has them (never previews): what previews are laid over. */
 	elements(): readonly DrawingElement[]
 	/** What the note's own properties wait for: what is in hand comes after them (`propertiesWaitOf`). */
@@ -69,6 +71,7 @@ export class DrawingPresence {
 					const body = view.inHand()
 					return body ? sentBody(body, space) : null
 				},
+				holds: () => !!view.holds?.(),
 				// (What stays on this device waits for good.)
 				waitsFor: () => (space.keepsMarks?.() ? 'unsent' : view.waitsFor())
 			},

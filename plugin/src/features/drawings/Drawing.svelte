@@ -1373,7 +1373,7 @@
 			() =>
 				new DrawingPresence(
 					live.awareness,
-					{ selected: () => selected, inHand, elements: () => elements, waitsFor: () => propertiesWaitOf(live) },
+					{ selected: () => selected, inHand, holds, elements: () => elements, waitsFor: () => propertiesWaitOf(live) },
 					(nextPeers, nextPreviews) => {
 						peers = nextPeers
 						// (Nothing to lay over and nothing was: the drawing isn't worked out again for it.)
@@ -1400,7 +1400,15 @@
 				own.cancel()
 			}
 		}
+		// (Let go anywhere, and heard before whoever keeps it for itself: from then on the pointer is the bare pointer again.)
+		const win = untrack(() => root?.ownerDocument.defaultView)
+		const lifted = () => (pressedElsewhere = false)
+		win?.addEventListener('pointerup', lifted, true)
+		win?.addEventListener('pointercancel', lifted, true)
 		return () => {
+			win?.removeEventListener('pointerup', lifted, true)
+			win?.removeEventListener('pointercancel', lifted, true)
+			pressedElsewhere = false
 			own.leave()
 			if (presence === own) presence = null
 			session.hostDraft = null
@@ -1488,6 +1496,43 @@
 		return null
 	}
 
+	/**
+	 * Whether a gesture makes or changes something, by its kind: every kind is here, so a new one says it too.
+	 * (A move only once it has moved: until then it's a click.)
+	 */
+	const gestureMakes: Record<Gesture['kind'], boolean> = {
+		pan: false,
+		zoom: false,
+		marquee: false,
+		move: true,
+		arc: true,
+		resize: true,
+		rotate: true,
+		create: true,
+		path: true,
+		point: true,
+		label: true,
+		stroke: true,
+		erase: true,
+		icon: true,
+		host: true,
+		crop: true
+	}
+	/** The pointer moved over the host's layer with a button (or a finger) down and no gesture of the editor's: something there is being dragged. */
+	let pressedElsewhere = false
+
+	/**
+	 * Whether this person has something in hand, though there may be nothing to show of it (`inHand`: a press that hasn't changed
+	 * anything yet, too much of it to send, a tool that shows none). The pointer's way is what it makes all the same, so it
+	 * goes as that and not as the bare pointer's.
+	 */
+	function holds(): boolean {
+		if (readOnly) return false
+		if (hostHeld !== null) return true
+		if (gesture) return gestureMakes[gesture.kind] && (gesture.kind !== 'move' || gesture.moved)
+		return pressedElsewhere || !!(editing ?? renaming)
+	}
+
 	/** A press on the canvas: anything it took into hand goes to the others at once. */
 	function pressed(e: PointerEvent) {
 		onPointerDown(e)
@@ -1504,6 +1549,7 @@
 	function sharePointer(e: PointerEvent) {
 		if (!presence || mode !== 'edit') return
 		pointerClient = { x: e.clientX, y: e.clientY }
+		pressedElsewhere = !gesture && e.buttons !== 0
 		presence.point(toWorld(e.clientX, e.clientY), shiftInHand())
 	}
 

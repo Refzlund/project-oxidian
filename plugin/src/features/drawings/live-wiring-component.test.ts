@@ -4,15 +4,15 @@ import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protoc
 import { editorPage } from '../../testing/editor-page'
 import { browserPath, compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { useTestDom, window } from '../maths-editor/test-dom'
-import { packetMs } from '../../shared/live-presence'
-import { DRAFT_FIELD, PLACE_FIELD, type Draft, type LiveLink, type PropertiesWait } from '../../shared/live-view'
+import { dropClearMs, packetMs } from '../../shared/live-presence'
+import { DRAFT_FIELD, MOTION_FIELD, PLACE_FIELD, type Draft, type LiveLink, type Motion, type PropertiesWait } from '../../shared/live-view'
 import { annotationLine, emptyCompanion, parseCompanion, serializeCompanion } from '../pdf/core/companion'
 import type { Annotation, Companion } from '../pdf/core/types'
 import { EditorBridge, type EditorBridgeHost } from '../pdf/view/editor-bridge'
 import type { OpenedPdf } from '../pdf/view/opened-pdf.svelte'
 import { moveBy, reroute } from './edit'
 import { asSaved, parseDrawing, serializeDrawing, type ParsedDrawing } from './format'
-import { quantized } from './live-drafts'
+import { maxDraftElements, quantized } from './live-drafts'
 import { addIdea, estimateText, mapDefaults, newRoot, settleMindMaps } from './mindmap'
 import { mergeDrawings } from './merge'
 import type { BoxElement, DrawingElement } from './model'
@@ -1183,6 +1183,86 @@ describe('the pointer over a host’s layer under the canvas (a PDF’s words), 
 		expect(shownAt()).toEqual([120, 100])
 		await moves(canvas, null, 0, 0)
 		expect(shownAt()).toBeNull()
+		done()
+	})
+})
+
+describe('the way of the pointer, live: of something in hand, or only the pointer’s', () => {
+	/** How far across the pointer was in each sample that went with nothing in hand beside it. */
+	const bareWay = (awareness: Awareness) => {
+		const way: number[] = []
+		awareness.on('update', () => {
+			const state = awareness.getLocalState()
+			if (!state?.[DRAFT_FIELD]) way.push(...((state?.[MOTION_FIELD] as Motion | null | undefined)?.samples ?? []).map((sample) => sample[1]))
+		})
+		return way
+	}
+	/** Hovers, then presses and drags at some speed over a few packets, lets go and hovers again. */
+	const drags = async (on: Element) => {
+		on.dispatchEvent(hover(50))
+		await Bun.sleep(packetMs + 20)
+		on.dispatchEvent(pointer('pointerdown', 100, 100))
+		for (const x of [100, 110, 120, 130, 140, 150]) {
+			on.dispatchEvent(pointer('pointermove', x, 100))
+			await Bun.sleep(30)
+		}
+		on.dispatchEvent(pointer('pointerup', 150, 100))
+		// (What was committed stays in the state for a moment, as put down.)
+		await Bun.sleep(dropClearMs + packetMs + 20)
+		on.dispatchEvent(hover(300))
+		await Bun.sleep(packetMs + 20)
+	}
+	const hover = (x: number) => new (window as unknown as { PointerEvent: typeof PointerEvent }).PointerEvent('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 0, clientX: x, clientY: 100, bubbles: true })
+	const dragged = (way: readonly number[]) => way.filter((x) => x >= 100 && x < 150)
+
+	test.each([
+		['the eraser, where there is nothing yet', 'eraser'],
+		['the pen', 'pen']
+	] as const)('%s: goes with what is in hand', async (_, tool) => {
+		const { session, awareness, sent, canvas, done } = mounted()
+		session.setTool!(tool)
+		const way = bareWay(awareness)
+		await drags(canvas)
+		expect(dragged(way)).toEqual([])
+		expect(way).toContain(50)
+		expect(way).toContain(300)
+		expect(sent.some((d) => d?.state === 'held')).toBe(true)
+		expect(sent.at(-1)).toBeNull()
+		done()
+	})
+
+	test('more shapes resized at once than a draft carries: the same', async () => {
+		const many = Array.from({ length: maxDraftElements + 1 }, (_, i): BoxElement => ({ id: `r${i}`, type: 'rectangle', x: 0, y: 0, w: 100, h: 100 }))
+		const { session, awareness, sent, saved, canvas, done } = mounted(many)
+		session.select!(many.map(({ id }) => id))
+		await settle()
+		const way = bareWay(awareness)
+		await drags(canvas.querySelector('[data-handle="se"]')!)
+		// (The premise: all of them were resized, by the corner that was pressed.)
+		expect(saved.at(-1)?.elements.filter((el) => el.w > 120)).toHaveLength(many.length)
+		expect(dragged(way)).toEqual([])
+		expect(way).toContain(300)
+		expect(sent.filter(Boolean).every((d) => d!.body === null)).toBe(true)
+		done()
+	})
+
+	test('something of the host’s dragged on its layer, which says nothing of it: the same', async () => {
+		let layer!: HTMLElement
+		const { awareness, sent, done } = mounted([], { background: { mount: (el: HTMLElement) => void (layer = el), view: () => {}, unmount: () => {} } })
+		const way = bareWay(awareness)
+		await drags(layer)
+		expect(dragged(way)).toEqual([])
+		expect(way).toContain(300)
+		expect(sent.at(-1)).toBeNull()
+		done()
+	})
+
+	test('selecting with a box makes nothing: the pointer glides on alone', async () => {
+		const { awareness, sent, canvas, done } = mounted()
+		const way = bareWay(awareness)
+		await drags(canvas)
+		expect(dragged(way).length).toBeGreaterThan(2)
+		expect(sent.filter(Boolean)).toEqual([])
 		done()
 	})
 })

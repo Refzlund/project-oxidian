@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import * as Y from 'yjs'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
-import { DRAFT_FIELD, draftOf, draftSteps, encodeSteps, maxSamples, MOTION_FIELD, motionOf, peersOf, PLACE_FIELD, type Draft, type Motion, type PropertiesWait } from './live-view'
+import { DRAFT_FIELD, draftOf, draftSteps, encodeSteps, maxSamples, MOTION_FIELD, motionOf, peersOf, peerOf, PLACE_FIELD, type Draft, type Motion, type PropertiesWait } from './live-view'
 import {
 	draftTimeoutMs,
 	dropClearMs,
@@ -90,8 +90,8 @@ function publishing({ others = true } = {}) {
 		if (origin !== 'remote') sent.push({ ...own.getLocalState() })
 	})
 	const clock = handClock()
-	const source = { pointer: null as number[] | null, selected: [] as string[], body: null as unknown, waitsFor: null as PropertiesWait, away: false }
-	const publisher = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', at: source.pointer, selected: source.selected }), draft: () => source.body, waitsFor: () => source.waitsFor, away: () => source.away }, clock)
+	const source = { pointer: null as number[] | null, selected: [] as string[], body: null as unknown, waitsFor: null as PropertiesWait, away: false, holds: false }
+	const publisher = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', at: source.pointer, selected: source.selected }), draft: () => source.body, waitsFor: () => source.waitsFor, away: () => source.away, holds: () => source.holds }, clock)
 	/** The pointer moved to `values` (as a view does: its place follows, then the sample). */
 	const move = (values: number[]) => {
 		source.pointer = values.slice(0, 2)
@@ -907,7 +907,7 @@ describe('sending: drafts', () => {
 	})
 
 	const between = ['with nothing before it', 'after the pointer', 'after another was put down'] as const
-	const quick = (['given up', 'put down'] as const).flatMap((how) => (['unsent', 'unread', null] as const).flatMap((wait) => between.map((before) => [how, wait, before] as const)))
+	const quick = (['given up', 'put down', 'gone by itself'] as const).flatMap((how) => (['unsent', 'unread', null] as const).flatMap((wait) => between.map((before) => [how, wait, before] as const)))
 	test.each(quick)('begun and ended between two packets: its motion goes with it alone (%s, waiting for %s, %s)', (how, wait, before) => {
 		const { sent, source, clock, publisher, move } = publishing()
 		if (before === 'after another was put down') {
@@ -934,7 +934,7 @@ describe('sending: drafts', () => {
 		}
 		source.body = null
 		if (how === 'given up') publisher.cancel()
-		else publisher.drop({ x: 12 })
+		else if (how === 'put down') publisher.drop({ x: 12 })
 		clock.advance(1000)
 		for (const x of [40, 41]) {
 			move([x, 1])
@@ -942,6 +942,38 @@ describe('sending: drafts', () => {
 		}
 		expect(alone(sent).filter((x) => x === 10 || x === 11)).toEqual([])
 		expect(alone(sent)).toContain(41)
+		publisher.leave()
+	})
+
+	test('something in hand that has nothing to show goes as a draft without a body, its motion with it; held back, neither goes', () => {
+		const { sent, source, clock, publisher, move, theirs } = publishing()
+		move([1, 1])
+		clock.advance(packetMs)
+		source.holds = true
+		for (const x of [10, 11, 12, 13, 14, 15, 16, 17]) {
+			move([x, 1])
+			clock.advance(30)
+		}
+		const held = sent.filter((s) => s[DRAFT_FIELD])
+		expect(new Set(drafts(held).map((d) => d!.seq)).size).toBe(1)
+		expect(drafts(held).every((d) => d!.state === 'held' && d!.body === null)).toBe(true)
+		expect(motions(held).flatMap((m) => m.samples.map((s) => s[1]))).toContain(15)
+		// (Whoever receives it takes it for a draft like any other.)
+		expect(peerOf(theirs.clientID, held[0]).draft).toMatchObject({ state: 'held', body: null })
+		source.waitsFor = 'unsent'
+		const before = sent.length
+		for (const x of [20, 21, 22]) {
+			move([x, 1])
+			clock.advance(packetMs)
+		}
+		expect(motions(sent.slice(before))).toEqual([])
+		source.holds = false
+		source.waitsFor = null
+		clock.advance(packetMs)
+		move([40, 1])
+		clock.advance(packetMs)
+		expect(alone(sent).filter((x) => x >= 10 && x < 40)).toEqual([])
+		expect(alone(sent)).toContain(40)
 		publisher.leave()
 	})
 

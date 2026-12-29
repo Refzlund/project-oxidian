@@ -193,8 +193,13 @@ export interface PresenceSource {
 	 * @param isWithheld - something is in hand that isn't sent for now: the pointer rests then, in the place too
 	 */
 	place(wait: PropertiesWait, isWithheld: boolean): unknown
-	/** What's in hand now (a draft's body), or null when nothing is. */
+	/** What's in hand now (a draft's body), or null when there is nothing to show of it. */
 	draft(): unknown
+	/**
+	 * Whether something is in hand though `draft` has nothing to show of it (too much of it, or not changed yet): it goes as a
+	 * draft without a body then, for the pointer's motion is what is being made all the same. Optional: without it, `draft` says all.
+	 */
+	holds?(): boolean
 	/**
 	 * Whether what is in hand must wait for the note's own properties (`LiveLink.propertiesWait`): what they were sent of it is
 	 * then taken away. For `unread`, which mostly passes in a moment, no packet goes at first (`readWithinMs`). It is asked
@@ -282,10 +287,15 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let open: OpenDraft | null = null
 	/** Something is in hand that isn't sent for now (`PresenceSource.waitsFor`). */
 	let isWithheld = false
-	/** Something came into hand after a drop, while a packet waits for the file to be read: `open` is still the one before it. */
+	/** Something came into hand that no packet has looked at yet: `open` is still the one before it, or none. */
 	let isUnopened = false
 	/** The place last sent says less than it will, as the note's properties wait (`PresenceSource.place`). */
 	let isPlaceShort = false
+	/** What is in hand now, as a draft says it (`PresenceSource.holds`: without a body); null when nothing is. */
+	const inHand = (): { body: unknown } | null => {
+		const body = source.draft() ?? null
+		return body !== null || source.holds?.() ? { body } : null
+	}
 	/** What must arrive before what is in hand may go. */
 	const waitsFor = (): PropertiesWait => source.waitsFor?.() ?? null
 	/** Since when the file is being read with something in hand that the others have; null when it isn't. */
@@ -314,7 +324,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	 * → KEY: every way a draft goes comes by here, for a packet without one is the bare pointer's.
 	 */
 	const letGo = () => {
-		if (!open && !isWithheld) return
+		if (!open && !isWithheld && !isUnopened) return
 		// (After a drop, what waits is the pointer's own again: its gesture's motion went with the drop.)
 		if (open?.state !== 'dropped' || isUnopened) {
 			const last = latest ?? samples.at(-1)
@@ -327,9 +337,13 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		isWithheld = false
 		isUnopened = false
 	}
-	/** A packet waits (`isReading`): what is in hand is looked at all the same, for its motion is not the bare pointer's. */
+	/**
+	 * Looks whether something came into hand, between packets: it may be gone again before the next one.
+	 * → KEY: with every sample of the pointer, so that no view has to say it (`nudge`) for its motion to be known as not the bare
+	 *   pointer's. A draft held already, or something seen before, isn't asked for again.
+	 */
 	const seeHand = () => {
-		isUnopened ||= open?.state === 'dropped' && (source.draft() ?? null) !== null
+		if (open?.state !== 'held' && !isWithheld) isUnopened ||= inHand() !== null
 	}
 
 	/** Another view wrote over what this one sent last: all of it is new again, the pointer's run too. */
@@ -383,21 +397,23 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (waitsFor()) {
 			endHeld()
 			letGo()
-			isWithheld = (source.draft() ?? null) !== null
+			isWithheld = inHand() !== null
 			return
 		}
 		if (open?.state === 'dropped') {
 			// (A new gesture straight after the last: its own draft at once. The dropped one is the receivers' to keep.)
-			const body = source.draft()
-			if (body !== null && body !== undefined) {
-				open = opened(body, now)
+			const hand = inHand()
+			if (hand) {
+				open = opened(hand.body, now)
 				isUnopened = false
 			} else if (now - open.droppedAt >= dropClearMs) letGo()
 			return
 		}
-		const body = source.draft()
-		if (body === null || body === undefined) return letGo()
+		const hand = inHand()
+		if (!hand) return letGo()
+		const { body } = hand
 		isWithheld = false
+		isUnopened = false
 		const json = JSON.stringify(body) ?? 'null'
 		if (!open) open = opened(body, now)
 		else if (json !== open.json) {
@@ -514,6 +530,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 			unseen = values
 			return
 		}
+		seeHand()
 		if (!moving || options?.newRun) {
 			// (A new run: what's waiting goes with the last one, so no sample crosses from one run to the other.)
 			if (moving && (samples.length || latest)) send()
