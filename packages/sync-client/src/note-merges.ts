@@ -10,7 +10,8 @@ import { merge3, rebaseWords } from '@oxidian/content';
 	can merge better: a feature registers its merge for the paths it owns, and sync asks it first.
 
 	→ KEY: only that merge is a feature's. Changes from two devices to one note's document are merged by Yjs,
-	  letter by letter, whatever the note is; and a note an editor holds is merged by its view. Nor do these ask
+	  letter by letter, and by whole lines where a line is a shape, a cell or a mark of the note's own
+	  (`ownRecordLinesOf`); and a note an editor holds is merged by its view. Nor do these ask
 	  it: two devices making a note at one path (a conflict copy), unsent edits moved onto a note's new segments,
 	  and a note too large for live editing (synced as a whole file).
 	→ KEY: kept for the plugin's life (the plugin's sync feature holds one), not the engine's: sync turned off

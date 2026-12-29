@@ -27,9 +27,10 @@ import type { Companion } from './types'
 	  PDF keeps its unsaved one.
 	→ NOTE: the text section is written again from the merged annotations, never merged: it is generated.
 	→ GOTCHA: sync asks this only in its own three-way merge: this disk's change against what its document holds.
-	  Changes that both reach the document (two devices' edits to it) are merged there by Yjs, letter by
-	  letter, and never come here: two edits of one annotation's line can mix into a line that no longer
-	  reads (then kept as a broken line, `companion.ts`).
+	  Changes that both reach the document (two devices' edits to it) are merged there by Yjs, and never come
+	  here: two edits of one annotation leave both its lines, whole, and the first is shown (`companion.ts`).
+	  Only letters put into the line itself (typed in the note open as text, or by the server restoring an earlier
+	  version, or by an older Oxidian) can still leave one that no longer reads (then kept as a broken line).
 */
 
 /** Where the block stands in a note's rest while the rest is merged: a line no note holds (NUL can't be typed). */

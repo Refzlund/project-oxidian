@@ -1,4 +1,4 @@
-import { joinTexts, layoutText, segmentKey, setSegmentsText, textOf, Y } from '@oxidian/notes';
+import { joinTexts, layoutText, segmentKey, textOf, writeNoteText, Y } from '@oxidian/notes';
 import { pdfOfNote } from '@oxidian/notes/pdf-notes';
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
@@ -148,7 +148,7 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Pr
 	// Deleted here while it was read: that may be the text of another file, which has its name by now.
 	if (ctx.tree.leftFile(rec.fileId)) return ctx.again(path);
 	if (current === last && !saved.older) {
-		setSegmentsText(texts, text, 'disk');
+		writeNoteText(texts, path, text, 'disk');
 		await agree(ctx, path, rec.fileId, rec.version, text);
 		ctx.leaving.went(path);
 		return;
@@ -202,7 +202,7 @@ async function mergeIntoDoc(ctx: Ctx, path: string, rec: TreeRecord, texts: Y.Te
 	const [held, disk] = [ctx.held.has(rec.fileId), saved.now];
 	const merged = ctx.justWritten.merge(rec.fileId, saved, (from, other, keepsBoth = held) => ctx.merges[keepsBoth ? 'mergeBoth' : 'merge'](path, from, disk, other), current);
 	if ('text' in merged) {
-		setSegmentsText(texts, merged.text, 'disk');
+		writeNoteText(texts, path, merged.text, 'disk');
 		const written = merged.text === disk || (!held && (await replaceNote(ctx, rec, rec.version, disk, merged.text)));
 		// Not written (saved again meanwhile, or an editor has the note): the document and the file still have `disk` in common,
 		// and the next save is a change to that. Compared with more than that, it would read as taking the rest out.
@@ -236,7 +236,7 @@ export async function takeIntoOpen(ctx: Ctx, fileId: string, disk: string, had: 
 	const merged = ctx.justWritten.merge(fileId, saved, (from, other, keepsBoth = true) => ctx.merges[keepsBoth ? 'mergeBoth' : 'merge'](rec.path, from, disk, other), joinTexts(texts));
 	ctx.savedOpen.set(fileId, disk);
 	if ('text' in merged) {
-		setSegmentsText(texts, merged.text, 'disk');
+		writeNoteText(texts, rec.path, merged.text, 'disk');
 		return true;
 	}
 	const copy = await conflictPath(ctx, rec.path);
