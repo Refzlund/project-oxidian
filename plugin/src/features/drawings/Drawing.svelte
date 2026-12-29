@@ -1538,7 +1538,7 @@
 		if (readOnly) return false
 		if (hostHeld !== null) return true
 		if (gesture) return gestureMakes[gesture.kind] && (gesture.kind !== 'move' || gesture.moved)
-		return pressedElsewhere || !!(editing ?? renaming)
+		return pressedElsewhere
 	}
 
 	/** A press on the canvas: anything it took into hand goes to the others at once. */

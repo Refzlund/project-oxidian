@@ -1025,6 +1025,36 @@ describe('sending: drafts', () => {
 		publisher.leave()
 	})
 
+	test('something with nothing to show, taken up and given up: the next one still says how the one shown before ended', () => {
+		const { sent, source, publisher } = publishing()
+		source.body = { x: 0 }
+		publisher.nudge()
+		source.body = null
+		publisher.drop({ x: 0 })
+		const first = drafts(sent).at(-1)!
+		source.holds = true
+		publisher.nudge()
+		source.holds = false
+		publisher.cancel()
+		source.body = { x: 1 }
+		publisher.nudge()
+		expect(drafts(sent).at(-1)).toMatchObject({ body: { x: 1 }, last: { seq: first.seq } })
+		publisher.leave()
+	})
+
+	test('something with nothing to show taken up as the pointer moves: its packet comes no sooner', () => {
+		const { sent, source, clock, publisher, move } = publishing()
+		move([1, 1])
+		clock.advance(30)
+		move([2, 1])
+		source.holds = true
+		publisher.nudge()
+		expect(sent).toHaveLength(1)
+		clock.advance(packetMs)
+		expect(sent).toHaveLength(2)
+		publisher.leave()
+	})
+
 	test('what is shown and then has nothing to show any more goes from the others’ screens', () => {
 		const { sent, source, clock, publisher } = publishing()
 		source.holds = true
