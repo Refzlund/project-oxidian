@@ -1,5 +1,19 @@
 # @oxidian/plugin
 
+## 0.17.12
+
+### Patch Changes
+
+- c9533de: Programs that ask whether files are on the server (docs/sync-status.md):
+  
+  - A note that another program has locked no longer makes the other files in the question look as if the server were out of reach.
+  - An answer that was left from before is taken away before a new question of the same name is answered.
+  - In a vault on a Windows network drive each file is read anew for every question, as Windows tells of changes made on other computers only seconds later.
+- 2c9e91b: Programs that ask Oxidian many small things at once (docs/sync-status.md) wait less for one another. Questions about up to ten small files each now share a request to the server, and so do questions about folders that ask the same: who sees them, or whether an AI gets them. Each had a request of its own before, some seconds apart when there were many. Of folders, only so many go together that each is looked at as closely as before. A question about files that also asks who sees them still has its own.
+- Updated dependencies [c9533de]
+- Updated dependencies [2c9e91b]
+  - @oxidian/sync-client@0.6.17
+
 ## 0.17.11
 
 ### Patch Changes
