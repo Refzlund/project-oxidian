@@ -938,7 +938,7 @@ test('a question about one file does not wait until a large one is through', asy
 	await hold.reached
 	await ask('one', { paths: ['a.md'] })
 	const small = tick()
-	await until(async () => (await answer('one')) || asksOf('one'))
+	await until(waitsForTurn)
 	hold.go()
 	await small
 	expect((await answer('one'))!.done).toBe(true)
@@ -950,6 +950,9 @@ test('a question about one file does not wait until a large one is through', asy
 
 /** Whether a question was taken in. */
 const asksOf = (id: string) => (asks as unknown as { asked: Map<string, unknown> }).asked.has(id)
+
+/** Whether a question that was taken in waits until another lets go of the disk. */
+const waitsForTurn = () => (asks as unknown as { turns: { waiting: unknown[] } }).turns.waiting.length > 0
 
 test('two large questions share the disk, and neither is held up for good by smaller ones', async () => {
 	at = () => synced()
@@ -1171,7 +1174,7 @@ test('what is known needs no rest, also in the middle of a long reading, and is 
 		return synced()
 	}
 	const small = tick()
-	await until(() => asksOf('one'))
+	await until(waitsForTurn)
 	hold.go()
 	await small
 	expect((await answer('one'))!.done).toBe(true)
