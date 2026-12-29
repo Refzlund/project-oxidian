@@ -80,10 +80,10 @@ export async function fileAt(d: TestDevice, path: string): Promise<FileMeta> {
 	return file;
 }
 
-/** A rename of a file from where a device sees it now, for `commitAs`. */
+/** A rename of a file from where a device sees it now, for `commitAs`. (It has read the log to its end, then.) */
 export async function renameOp(d: TestDevice, from: string, to: string): Promise<CommitOp> {
 	const { fileId, version } = await fileAt(d, from);
-	return { op: 'rename', fileId, to, base: version };
+	return { op: 'rename', fileId, to, base: version, read: (await d.engine.api.snapshot()).head };
 }
 
 /** The update that writes a whole text into an empty note, base64. */

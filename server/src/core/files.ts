@@ -311,7 +311,7 @@ export class Files {
 		this.sawFirst = accesses.length ? new Map(deletes.map((fileId) => [fileId, this.seenByAccesses(getFile(this.sql, fileId), accesses)])) : null;
 		return ops.map((op, i) => {
 			try {
-				return this.sql.tx(() => this.apply(reader, op, notes, facts[i] ?? null));
+				return this.sql.tx(() => this.apply(reader, hold ? this.asKnown(reader, op) : op, notes, facts[i] ?? null));
 			} catch (e) {
 				if (e instanceof SyncError) return { ok: false, code: e.code, current: e.detail as FileMeta | undefined };
 				throw e;
@@ -558,6 +558,34 @@ export class Files {
 		return looked ? copyOf.length > 0 && leftClosed.closedOf(copyOf, owner).length > 0 : (this.ownerCloses ??= leftClosed.hasClosed(owner));
 	}
 
+	/**
+	 * A device's move of its person's own file or of a folder, which may have been closed since that device last read the log, or lately,
+	 * where it doesn't say how far it had: they may not have known, so the move is no word of theirs to open it, as one that nothing told
+	 * the device of (`unseen`). Closed is what was taken from somebody (`hidden`), or any file once their marks or rules changed (`marked`).
+	 */
+	private asKnown(reader: Reader, op: CommitOp): CommitOp {
+		if ((op.op !== 'rename' && op.op !== 'folder') || op.unseen || reader.agent) return op;
+		const file = op.op === 'rename' ? op.fileId : null;
+		if (file !== null && getFile(this.sql, file)?.owner !== reader.person) return op;
+		// (Further than the log goes, as after the server was put back from a copy: that says nothing.)
+		const read = op.read !== undefined && op.read <= this.head() ? op.read : undefined;
+		const isNews = (line?: { seq: number; at: number }) => !!line && (read === undefined ? line.at >= this.now() - LATELY_MS : line.seq > read);
+		const [hidden] = file === null ? [] : this.sql.all<{ seq: number; at: number }>("SELECT seq, at FROM log WHERE file_id = ? AND action = 'hidden' ORDER BY seq DESC LIMIT 1", file);
+		const [marked] = this.sql.all<{ seq: number; at: number }>("SELECT seq, at FROM log WHERE file_id = '' AND action = ? AND person = ? AND from_path IS NOT ? ORDER BY seq DESC LIMIT 1", MARKED, reader.person, this.device ?? '');
+		return isNews(hidden) || isNews(marked) ? { ...op, unseen: true } : op;
+	}
+
+	/**
+	 * Writes down that a person's marks or rules changed, for `asKnown`: nobody may have lost a file by it.
+	 * → KEY: also when one is taken off, or goes to another place or person: whoever moves a file there by an older list means the old state.
+	 * @param device - whose move of a folder or file took marks along (in the line's `from_path`): no news to it, and its files' own moves come right
+	 *   after. So the latest line of each device is kept, beside that of all other changes (null).
+	 */
+	marked(person: string, device: string | null = null): void {
+		this.sql.run("DELETE FROM log WHERE file_id = '' AND action = ? AND person = ? AND from_path IS ?", MARKED, person, device);
+		this.sql.run('INSERT INTO log (file_id, action, path, from_path, person, at) VALUES (?, ?, ?, ?, ?, ?)', '', MARKED, '', device, person, this.now());
+	}
+
 	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
 		const editor = editorFor(reader, op);
 		return this.sharing.agentPrivacy.telling(this.mayOpenOrHide(editor, op, facts), editor, () => this.applyOne(reader, op, notes, facts));
@@ -591,8 +619,8 @@ export class Files {
 				// Private marks are its person's to move.
 				if (reader.agent) throw new SyncError('forbidden');
 				// Not a file: moves the caller's folder marks (see Sharing.moveFolder). No file id or version to report.
-				if (op.unseen) this.sharing.leftClosed.folderMoved(reader.person, op.from, op.to, op.joined, (but) => this.sharing.moveFolder(reader.person, op.from, op.to, but));
-				else this.sharing.moveFolder(reader.person, op.from, op.to);
+				if (op.unseen) this.sharing.leftClosed.folderMoved(reader.person, op.from, op.to, op.joined, (but) => this.sharing.moveFolder(reader.person, op.from, op.to, this.device, but));
+				else this.sharing.moveFolder(reader.person, op.from, op.to, this.device);
 				// Their agents' folders go along, before the files do; what was at the new place already is the agents' now, or Private.
 				const real = this.renameOf(reader, op.from, op.to);
 				for (const agentId of this.agents.moveFolder(reader.person, op.from, op.to, real)) this.rescope(agentId);
@@ -905,7 +933,7 @@ export class Files {
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
 		// What it embedded may now be orphaned, which never opens anything up.
 		if (row.kind === 'note' || row.path.toLowerCase().endsWith('.md')) this.sharing.setEmbeds(row.file_id, [], editorOf(reader));
-		this.sharing.dropMoved(row.owner);
+		this.sharing.dropMoved(row.owner, this.device);
 		this.afterWrite(reader, row, 'delete', false);
 		return { ok: true, fileId: row.file_id, version: row.version + 1 };
 	}
@@ -958,7 +986,7 @@ export class Files {
 		this.sharing.embedAccess.arrived(getFile(this.sql, row.file_id)!);
 		this.sharing.lastShown.arrived(row.file_id);
 		// The last file to leave a renamed Private folder ends that folder's old mark.
-		this.sharing.dropMoved(row.owner);
+		this.sharing.dropMoved(row.owner, this.device);
 		this.afterWrite(reader, getFile(this.sql, row.file_id)!, 'move', false, { from: row.path });
 		return { ok: true, fileId: row.file_id, version: row.version + 1 };
 	}
@@ -980,6 +1008,12 @@ export interface DeletedFile {
 	deleted: number;
 	kind: 'blob' | 'note';
 }
+
+/** How far back it's looked for news to a device that doesn't say how far it read. */
+const LATELY_MS = 24 * 60 * 60_000;
+
+/** The log action of somebody's marks or rules changing, which is no file's either (`Files.marked`). Devices are told only that the log is longer. */
+const MARKED = 'marked';
 
 /** The log action that is no file's: an agent's machines compare what they have with the snapshot (`Files.rescope`). */
 const RESCOPE = 'scope';

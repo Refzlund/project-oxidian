@@ -479,6 +479,7 @@ export class Sharing implements EmbedAccessHost {
 				);
 			});
 			this.cache.delete(owner);
+			this.files.marked(owner);
 			const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault'", owner);
 			this.agentMade.many(rows, () => rows.forEach((row) => this.recompute(row.file_id, owner)));
 		});
@@ -523,6 +524,7 @@ export class Sharing implements EmbedAccessHost {
 				// Replaces a renamed folder's old mark on this same place: it's the owner's own mark again.
 				this.sql.run('INSERT OR REPLACE INTO path_settings (owner, kind, target, target_key, level) VALUES (?, ?, ?, ?, ?)', owner, kind, resolved, key, level);
 			}
+			this.files.marked(owner);
 			this.settingCache.delete(owner);
 			const rows = kind === 'file' ? [getFile(this.sql, resolved)!] : this.ownFilesIn(owner, resolved);
 			// (What a Private mark opens, agents wait for by kept-closed.ts.)
@@ -535,9 +537,10 @@ export class Sharing implements EmbedAccessHost {
 	 * renames of that folder's files (sent in the same commit). The old mark stays, marked `moving`, for as long as
 	 * any of the owner's files are still at the old place: a rename that's refused, or a batch that never arrives,
 	 * leaves its file private rather than opening it up. It goes once the last one has left (`dropMoved`).
+	 * @param device - the one it was renamed on
 	 * @param but - folders whose marks stay where they are, and those of all in them
 	 */
-	moveFolder(owner: string, from: string, to: string, but: readonly string[] = []): void {
+	moveFolder(owner: string, from: string, to: string, device: string | null, but: readonly string[] = []): void {
 		const fromPath = this.folderTarget(from);
 		const toPath = this.folderTarget(to);
 		const fromKey = fromPath.toLowerCase();
@@ -566,15 +569,18 @@ export class Sharing implements EmbedAccessHost {
 		}
 		this.settingCache.delete(owner);
 		if (!moving.length) return;
+		this.files.marked(owner, device);
 		for (const row of this.ownFilesIn(owner, toPath)) this.changed(row.file_id, owner);
-		this.dropMoved(owner);
+		this.dropMoved(owner, device);
 	}
 
-	/** Drops a renamed folder's old marks once none of the owner's files are left at the old place. */
-	dropMoved(owner: string): void {
+	/** Drops a renamed folder's old marks once none of the owner's files are left at the old place. `device`: the one that took the last away. */
+	dropMoved(owner: string, device: string | null): void {
 		const done = this.settingRows(owner).filter((s) => s.moving && !this.ownFilesIn(owner, s.target).length);
 		for (const s of done) this.sql.run('DELETE FROM path_settings WHERE owner = ? AND kind = ? AND target_key = ? AND scope = ?', owner, s.kind, s.target_key, s.scope);
-		if (done.length) this.settingCache.delete(owner);
+		if (!done.length) return;
+		this.settingCache.delete(owner);
+		this.files.marked(owner, device);
 	}
 
 	/** The owner's marks that cover a file (its own and its folders'), for the Sharing view's "why". */
@@ -832,6 +838,7 @@ export class Sharing implements EmbedAccessHost {
 		this.settingCache.delete(to);
 		this.cache.delete(from);
 		this.cache.delete(to);
+		this.files.marked(to);
 	}
 
 	/**
@@ -1036,7 +1043,7 @@ export class Sharing implements EmbedAccessHost {
 	 * - `waiting`: new, waiting for a device's live edits (the commit marker) that haven't arrived;
 	 * - `held`: someone else's change would open it up;
 	 * - `agent-made`: an access that was given files others can't see made it (agent-made.ts), and which;
-	 * - `was-closed`: somebody couldn't see it where it was before, and no device saw it move (left-closed.ts).
+	 * - `was-closed`: somebody couldn't see it where it was before, and no device saw it move, or the one that did hadn't heard of all that closes it (left-closed.ts, `Files.asKnown`).
 	 * `embedded`: an attachment no note of the owner's embeds (sharing it then follows the rules alone).
 	 * `unshown`: a `held` one began to wait as no note of the owner's embedded it (last-shown.ts). By now one may (`embedded`).
 	 * `like`: the file of the owner's that a `was-closed` one may be a copy of. For the owner alone.

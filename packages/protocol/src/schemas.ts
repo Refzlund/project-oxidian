@@ -152,9 +152,9 @@ export const CommitOpSchema = v.variant('op', [
 		...word
 	}),
 	v.object({ op: v.literal('delete'), fileId: id, base: count }),
-	v.object({ op: v.literal('rename'), fileId: id, to: path, base: count, unseen: v.optional(v.boolean()) }),
+	v.object({ op: v.literal('rename'), fileId: id, to: path, base: count, unseen: v.optional(v.boolean()), read: v.optional(count) }),
 	/** The caller renamed a folder: their folder settings move with it, before the renames in the same commit (0.1.23+). */
-	v.object({ op: v.literal('folder'), from: path, to: path, unseen: v.optional(v.boolean()), joined })
+	v.object({ op: v.literal('folder'), from: path, to: path, unseen: v.optional(v.boolean()), read: v.optional(count), joined })
 ]);
 
 export const CommitRequest = v.object({

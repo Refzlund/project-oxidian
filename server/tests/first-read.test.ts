@@ -52,5 +52,7 @@ test('nothing is kept of a device once it is removed, in whichever way; the othe
 	expect(v.core.changes(stays, 0).more).toBe(false);
 	v.restart();
 	expect(v.core.changes(stays, 0).more).toBe(false);
-	expect(v.core.changes(device(v, v.arthur, 'New phone'), 0).entries).toHaveLength(FIRST_READ_PAGE);
+	// (One line of the page is that Basia's rules went to Arthur, which no device is told.)
+	const page = v.core.changes(device(v, v.arthur, 'New phone'), 0);
+	expect({ entries: page.entries.length, more: page.more }).toEqual({ entries: FIRST_READ_PAGE - 1, more: true });
 });

@@ -145,14 +145,17 @@ export type CommitOp =
 			was?: FileId;
 	  }
 	| { op: 'delete'; fileId: FileId; base: number }
-	/** `unseen`: the device found it moved, with nothing that told of it. What that would open waits for its owner to share it. */
-	| { op: 'rename'; fileId: FileId; to: string; base: number; unseen?: boolean }
+	/**
+	 * `unseen`: the device found it moved, with nothing that told of it. What that would open waits for its owner to share it. `read`: how far
+	 * the device had read the log when its person moved it. A file that was closed after that waits as well.
+	 */
+	| { op: 'rename'; fileId: FileId; to: string; base: number; unseen?: boolean; read?: number }
 	/**
 	 * The caller renamed a folder: their folder settings move with it (send it before that folder's renames). `unseen`: found by a device,
 	 * with nothing that told of it. Closed as a whole at its old place, it's marked Private at the new one, unless somebody else has one of
-	 * the files that are in it now and came from elsewhere (`joined`; `many`: more than `LIMITS.mayBeMost`).
+	 * the files that are in it now and came from elsewhere (`joined`; `many`: more than `LIMITS.mayBeMost`). `read`: as a `rename`'s.
 	 */
-	| { op: 'folder'; from: string; to: string; unseen?: boolean; joined?: { fileId: FileId; to: string }[] | 'many' };
+	| { op: 'folder'; from: string; to: string; unseen?: boolean; read?: number; joined?: { fileId: FileId; to: string }[] | 'many' };
 
 /**
  * A Private mark an owner set in the Sharing view: on one of their files (`target` is its id, so it follows renames)

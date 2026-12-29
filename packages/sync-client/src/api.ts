@@ -518,7 +518,7 @@ export interface HeldFile {
 	 * - `waiting`: it's new, and waits for live edits of its `device`;
 	 * - `held`: somebody else's change, or that of one of their AI accesses, would open it;
 	 * - `agent-made`: an access of theirs that was given files others can't see made it (`agent`), and nobody has shared it yet;
-	 * - `was-closed`: somebody couldn't see it where it was before, and it was moved while Oxidian didn't hear of it.
+	 * - `was-closed`: somebody couldn't see it where it was before, and it was moved while Oxidian didn't hear of it, or by a device that hadn't caught up.
 	 */
 	reason: 'waiting' | 'held' | 'agent-made' | 'was-closed';
 	/** `agent-made`: the access, also one that has ended; absent when it isn't known any more. */
