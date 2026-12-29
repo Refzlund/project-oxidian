@@ -636,6 +636,7 @@ export class Files {
 			case 'folder':
 				// Private marks are its person's to move.
 				if (reader.agent) throw new SyncError('forbidden');
+				this.sharing.agentPrivacy.turningBeside(reader.person, op.to);
 				// Not a file: moves the caller's folder marks (see Sharing.moveFolder). No file id or version to report.
 				if (op.unseen) this.sharing.leftClosed.folderMoved(reader.person, op.from, op.to, op.joined, (but) => this.sharing.moveFolder(reader.person, op.from, op.to, this.device, but));
 				else this.sharing.moveFolder(reader.person, op.from, op.to, this.device);

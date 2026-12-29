@@ -1,0 +1,267 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { LIMITS, type AgentFolder } from '@oxidian/protocol';
+import { commitAs, fileAt, joinAgent, makeAgent, renameOp, type AgentDevice } from './agent-harness';
+import { online, World, type TestDevice } from './harness';
+
+/**
+ * A folder's Private mark, taken off or set, and the accesses of the other people here: each hears of what it gets by that and of what it
+ * has to let go of, once it's so, and of nothing else.
+ */
+const LONG = 60_000;
+const QUIET = LIMITS.loosenQuietMs;
+const FOLDERS = ['Team', 'Open', 'Pics', 'Site'];
+
+let world: World;
+/** Whose folders they are. */
+let laptop: TestDevice;
+let guest: TestDevice;
+let carl: TestDevice;
+
+beforeEach(async () => {
+	world = new World();
+	laptop = await world.setup('Ada');
+	await online(laptop);
+	guest = await person('Guest');
+	carl = await person('Carl');
+	await before({ 'Open/plan.md': 'plan\n', 'Open/list.csv': 'a,1\n', 'Team/in.md': 'in\n' });
+});
+afterEach(() => world.stop());
+
+const pass = (ms = QUIET + 1000) => world.server.advance(ms);
+/** Files that lie there quietly, open to everybody who may have them, before anything is asked. */
+async function before(files: Record<string, string>): Promise<void> {
+	await write(laptop, files);
+	// (A picture opens after the note that shows it.)
+	for (let i = 0; i < 3; i++) {
+		pass();
+		await world.settle(1, false);
+	}
+}
+const mark = (folder: string, level: 'hidden' | null) => laptop.engine.api.setPathSetting('folder', folder, level);
+const sees = async (d: TestDevice) => (await d.engine.api.snapshot()).files.map((f) => f.path).sort();
+const local = (d: TestDevice) => [...d.fs.files.keys()].filter((path) => !path.startsWith('.')).sort();
+async function person(name: string): Promise<TestDevice> {
+	const d = await world.join(await laptop.engine.api.invite('person'), name, name.toLowerCase(), name);
+	await online(d);
+	return d;
+}
+async function write(d: TestDevice, files: Record<string, string>): Promise<void> {
+	for (const [path, text] of Object.entries(files)) d.fs.put(path, text);
+	await d.engine.syncNow();
+	await d.engine.syncNow();
+}
+async function move(d: TestDevice, from: string, to: string): Promise<void> {
+	expect(await commitAs(world, d, await renameOp(d, from, to))).toMatchObject([{ ok: true }]);
+	await world.settle(1, false);
+}
+async function accessOf(owner: TestDevice, folders = FOLDERS, name = `${owner.name}'s`): Promise<AgentDevice> {
+	const reach: AgentFolder[] = folders.map((path) => ({ path, level: 'edit' }));
+	const agent = await joinAgent(world, await makeAgent(owner, name, reach), folders);
+	await world.settle(2, false);
+	return agent;
+}
+const head = async () => (await laptop.engine.api.snapshot()).head;
+/** What the log says to an access from there on: the files it names, and whether to compare. */
+async function told(agent: AgentDevice, since: number): Promise<{ files: string[]; compare: boolean }> {
+	const { entries, rescope } = await agent.engine.api.changes(since);
+	return { files: entries.map((e) => ('file' in e ? e.file.path : e.fileId)), compare: rescope === true };
+}
+const NOTHING = { files: [], compare: false };
+/** Everybody's disk holds what they may see, with nobody asked to look again. */
+async function allHave(...devices: TestDevice[]): Promise<void> {
+	await world.settle(3, false);
+	for (const d of devices) expect([d.name, local(d)]).toEqual([d.name, await sees(d)]);
+}
+
+for (const [how, come, paths] of [
+	['its owner moves there', () => move(laptop, 'Open/plan.md', 'Team/plan.md'), ['Team/plan.md']],
+	['somebody else moves there', () => move(guest, 'Open/plan.md', 'Team/plan.md'), ['Team/plan.md']],
+	['an access moves there', () => move(world.devices.find((d) => d.name === "Guest's")!, 'Open/plan.md', 'Team/plan.md'), ['Team/plan.md']],
+	['its owner’s access moves there', () => move(world.devices.find((d) => d.name === "Ada's")!, 'Open/plan.md', 'Team/plan.md'), ['Team/plan.md']],
+	['its owner makes there', () => write(laptop, { 'Team/new.md': 'new\n' }), ['Team/new.md']],
+	['its owner’s access makes there', () => write(world.devices.find((d) => d.name === "Ada's")!, { 'Team/new.md': 'new\n' }), ['Team/new.md']],
+	['its owner shares there', async () => laptop.engine.api.release((await fileAt(laptop, 'Team/in.md')).fileId), []],
+	['its owner moves into a folder in it', () => move(laptop, 'Open/list.csv', 'Team/Sub/list.csv'), ['Team/Sub/list.csv']]
+] as [string, () => Promise<unknown>, string[]][])
+	test(`a file that ${how} while an opened folder waits comes to everybody’s accesses with the folder`, async () => {
+		await mark('Team', 'hidden');
+		const [hers, own] = [await accessOf(guest), await accessOf(laptop)];
+		await mark('Team', null);
+		pass(5000);
+		await come();
+		// (Its own first hold is over well before the folder’s wait.)
+		pass(15_000);
+		await world.settle(2, false);
+		for (const path of [...paths, 'Team/in.md']) expect([path, (await sees(hers)).includes(path), local(hers).includes(path)]).toEqual([path, false, false]);
+		pass();
+		for (const path of [...paths, 'Team/in.md']) expect([path, (await sees(hers)).includes(path)]).toEqual([path, true]);
+		await allHave(laptop, guest, carl, hers, own);
+	}, LONG);
+
+test('a picture elsewhere goes and comes with the note that shows it, also to an access that hasn’t got the folder', async () => {
+	await before({ 'Pics/a.png': 'a picture', 'Open/shows.md': '![[a.png]]\n' });
+	await mark('Team', 'hidden');
+	const [hers, only] = [await accessOf(guest), await accessOf(guest, ['Pics'], 'Only pictures')];
+	await mark('Team', null);
+	await move(laptop, 'Open/shows.md', 'Team/shows.md');
+	expect([await sees(only), await sees(guest)]).toEqual([[], ['Open/list.csv', 'Open/plan.md', 'Pics/a.png', 'Team/shows.md']]);
+	await allHave(hers, only);
+	const since = await head();
+	pass();
+	expect(await sees(only)).toEqual(['Pics/a.png']);
+	expect(await told(only, since)).toEqual({ files: ['Pics/a.png'], compare: false });
+	await allHave(guest, hers, only);
+}, LONG);
+
+/** Of two pictures of a name, one that Guest has by an open note, whatever becomes of `Team`; accesses go by the note in `Team` as well. */
+const TWICE = { 'Pics/a.png': 'a picture', 'Site/Far/Off/a.png': 'another', 'Open/shows.md': '![[a.png]]\n', 'Team/shows.md': '![[Pics/a.png]]\n' };
+
+test('a mark that is set takes from others’ accesses what their person goes on seeing, and gives it back once that is over', async () => {
+	await before(TWICE);
+	const only = await accessOf(guest, ['Pics'], 'Only pictures');
+	expect(local(only)).toEqual(['Pics/a.png']);
+	await mark('Team', 'hidden');
+	expect([(await sees(guest)).includes('Pics/a.png'), await sees(only)]).toEqual([true, []]);
+	await allHave(guest, only);
+
+	await mark('Team', null);
+	expect(await sees(only)).toEqual([]);
+	await allHave(only);
+	pass();
+	expect(await sees(only)).toEqual(['Pics/a.png']);
+	await allHave(guest, only);
+}, LONG);
+
+test('so does a folder that is renamed to where such a note is, and takes its mark along', async () => {
+	await before({ ...TWICE, 'Quiet/x.md': 'x\n' });
+	await mark('Quiet', 'hidden');
+	const only = await accessOf(guest, ['Pics'], 'Only pictures');
+	expect(await commitAs(world, laptop, { op: 'folder', from: 'Quiet', to: 'Team' }, await renameOp(laptop, 'Quiet/x.md', 'Team/x.md'))).toMatchObject([{ ok: true }, { ok: true }]);
+	expect([(await sees(guest)).includes('Pics/a.png'), await sees(only)]).toEqual([true, []]);
+	await allHave(guest, only);
+}, LONG);
+
+test('what lies in a lane goes and comes with the folder it stands for', async () => {
+	await before({ 'Site/Pay/a.md': 'a\n', 'Site/b.md': 'b\n', 'Pics/a.png': 'a picture' });
+	const own = await accessOf(laptop);
+	const { folder } = await own.calls.openLane({ name: 'try', base: 'Site' });
+	await before({ [`${folder}/Pay/new.md`]: '![[a.png]]\n', [`${folder}/c.md`]: 'c\n' });
+	const [hers, only] = [await accessOf(guest, ['Site']), await accessOf(guest, ['Pics'], 'Only pictures')];
+	const all = [`${folder}/Pay/new.md`, `${folder}/c.md`, 'Site/Pay/a.md', 'Site/b.md'].sort();
+	expect([local(hers), local(only)]).toEqual([all, ['Pics/a.png']]);
+	await mark('Site/Pay', 'hidden');
+	expect([(await sees(guest)).includes(`${folder}/Pay/new.md`), await sees(hers), await sees(only)]).toEqual([true, [`${folder}/c.md`, 'Site/b.md'].sort(), []]);
+	await allHave(guest, hers, only, own);
+	await mark('Site/Pay', null);
+	await allHave(hers, only);
+	pass();
+	expect([await sees(hers), await sees(only)]).toEqual([all, ['Pics/a.png']]);
+	await allHave(guest, hers, only, own);
+}, LONG);
+
+test('an access that gets nothing by it, and loses nothing, isn’t told: not that a folder was closed, nor that one opened', async () => {
+	await before({ 'Pics/a.png': 'a picture', 'Open/shows.md': '![[a.png]]\n', 'Team/shows.md': '![[a.png]]\n', 'Pics/b.png': 'another', 'Team/b.md': '![[b.png]]\n' });
+	await laptop.engine.api.setRules([{ id: 'r', filter: 'file.inFolder("Team") || file.name == "b.png"', who: [carl.info.personId], level: 'hidden' }]);
+	pass();
+	const quiet = [await accessOf(carl), await accessOf(carl, ['Team'], 'Carl’s Team'), await accessOf(guest, ['Open', 'Site'], 'Elsewhere')];
+	const heard = async (since: number) => Promise.all(quiet.map((agent) => told(agent, since)));
+	const none = quiet.map(() => NOTHING);
+	expect(await sees(quiet[0])).toEqual(['Open/list.csv', 'Open/plan.md', 'Open/shows.md', 'Pics/a.png']);
+
+	const start = await head();
+	await mark('Team', 'hidden');
+	await world.settle(1, false);
+	expect(await heard(start)).toEqual(none);
+	await mark('Team', null);
+	await write(laptop, { 'Team/new.md': 'new\n' });
+	pass();
+	await world.settle(1, false);
+	expect(await sees(guest)).toContain('Team/new.md');
+	expect(await heard(start)).toEqual(none);
+	expect(await sees(quiet[1])).toEqual([]);
+}, LONG);
+
+test('marked again meanwhile it stays closed, and the end of the first wait says nothing; nor does a folder in it that keeps its own mark', async () => {
+	await before({ 'Team/Sub/x.md': 'x\n' });
+	await mark('Team', 'hidden');
+	await mark('Team/Sub', 'hidden');
+	const hers = await accessOf(guest);
+	await mark('Team', null);
+	await move(laptop, 'Open/plan.md', 'Team/plan.md');
+	await mark('Team', 'hidden');
+	await allHave(guest, hers);
+	const closed = await head();
+	pass();
+	expect(await told(hers, closed)).toEqual(NOTHING);
+	expect(await sees(hers)).toEqual(['Open/list.csv']);
+
+	await mark('Team', null);
+	await move(laptop, 'Open/list.csv', 'Team/Sub/list.csv');
+	pass();
+	expect(await sees(hers)).toEqual(['Team/in.md', 'Team/plan.md']);
+	await allHave(guest, hers);
+	// (And once that one is opened as well.)
+	const sub = await head();
+	await mark('Team/Sub', null);
+	expect(await told(hers, sub)).toEqual(NOTHING);
+	pass();
+	expect(await sees(hers)).toEqual(['Team/Sub/list.csv', 'Team/Sub/x.md', 'Team/in.md', 'Team/plan.md']);
+	await allHave(guest, hers);
+}, LONG);
+
+test('a mark on a file alone, and a file moved out of a folder that waits, are told to everybody’s accesses too', async () => {
+	await before({ ...TWICE, 'Team/out.md': 'out\n' });
+	const [hers, only] = [await accessOf(guest), await accessOf(guest, ['Pics'], 'Only pictures')];
+	const { fileId } = await fileAt(laptop, 'Team/shows.md');
+	await laptop.engine.api.setPathSetting('file', fileId, 'hidden');
+	expect(await sees(only)).toEqual([]);
+	await allHave(guest, hers, only);
+	await laptop.engine.api.setPathSetting('file', fileId, null);
+	pass();
+	expect(await sees(only)).toEqual(['Pics/a.png']);
+	await allHave(guest, hers, only);
+
+	await mark('Team', 'hidden');
+	await mark('Team', null);
+	await move(laptop, 'Open/plan.md', 'Team/plan.md');
+	await move(laptop, 'Team/plan.md', 'Open/plan.md');
+	await move(laptop, 'Team/out.md', 'Open/out.md');
+	await allHave(hers);
+	expect(await sees(hers)).not.toContain('Open/plan.md');
+	pass();
+	expect(await sees(hers)).toEqual(expect.arrayContaining(['Open/out.md', 'Open/plan.md']));
+	await allHave(guest, hers, only);
+}, LONG);
+
+test('what opens with its folder is told as people hear of it, file by file; only what they had all the while has an access compare', async () => {
+	await mark('Team', 'hidden');
+	const [hers, own] = [await accessOf(guest), await accessOf(laptop)];
+	const first = await head();
+	await mark('Team', null);
+	pass();
+	expect(await told(hers, first)).toEqual({ files: ['Team/in.md'], compare: false });
+	await allHave(guest, hers, own);
+
+	await mark('Team', 'hidden');
+	await mark('Team', null);
+	await move(laptop, 'Open/plan.md', 'Team/plan.md');
+	const second = await head();
+	pass();
+	expect(await told(hers, second)).toEqual({ files: ['Team/in.md'], compare: true });
+	await allHave(guest, hers, own);
+}, LONG);
+
+test('a file that one person gets only then, and another had all the while, comes to the access of that other', async () => {
+	// (Guest keeps Carl from that folder too: else what he lacks there is kept from Guest's accesses.)
+	for (const d of [laptop, guest]) await d.engine.api.setRules([{ id: 'r', filter: 'file.inFolder("Open")', who: [carl.info.personId], level: 'hidden' }]);
+	pass();
+	await mark('Team', 'hidden');
+	const hers = await accessOf(guest);
+	expect(local(hers)).toEqual(['Open/list.csv', 'Open/plan.md']);
+	await mark('Team', null);
+	await move(laptop, 'Open/plan.md', 'Team/plan.md');
+	expect([(await sees(guest)).includes('Team/plan.md'), await sees(carl)]).toEqual([true, []]);
+	pass();
+	expect([await sees(hers), await sees(carl)]).toEqual([['Open/list.csv', 'Team/in.md', 'Team/plan.md'], ['Team/in.md', 'Team/plan.md']]);
+	await allHave(guest, carl, hers);
+}, LONG);

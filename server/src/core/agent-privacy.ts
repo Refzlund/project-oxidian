@@ -5,6 +5,7 @@ import { LIMITS, type Level } from '@oxidian/protocol';
 import { AGENT_EDITOR, editorOf, type Reader } from './access';
 import type { AgentReader, Agents } from './agents';
 import { embedsOf, type Files } from './files';
+import { inFolder } from './folder-state';
 import { keepClosed, UNTIL_READ, type Change, type Standing } from './kept-closed';
 import type { NoteHistory } from './note-history';
 import { getFile, OVER, pathKey, type FileRow, type NoteRef } from './rows';
@@ -659,6 +660,7 @@ export class AgentPrivacy {
 		const key = folder.replace(/\/+$/, '').toLowerCase();
 		const isMarked = () => this.sharing.pathSettings(owner).some((mark) => mark.kind === 'folder' && mark.target.toLowerCase() === key);
 		const was = isMarked();
+		this.turningBeside(owner, folder);
 		change();
 		if (was && !isMarked()) this.sharing.keptClosed.lift(owner, key, this.now() + LIMITS.loosenQuietMs);
 		else this.tellUnder(owner, folder);
@@ -677,6 +679,47 @@ export class AgentPrivacy {
 		// A lane's files that stand for a place there go by the mark too.
 		const inLanes = this.sharing.lanes.mayStandFor(folder);
 		for (const { agent } of agents) if (inLanes || paths.some((path) => this.sharing.lanes.sees(path, agent) !== 'hidden')) this.files.rescope(agent.agentId);
+	}
+
+	/**
+	 * A folder's marks are about to change, or a wait there is about to end: how files elsewhere stand that go by it is asked now
+	 * (`turning`), for other people's agents. Of a file in the folder those hear as their person does, whose own access changes with the
+	 * mark. A picture that notes there embed, or a lane's file that stands for a place there, their person may see all the while.
+	 */
+	turningBeside(owner: string, folder: string): void {
+		if (!this.toTell().some((reader) => reader.person !== owner)) return;
+		const under = folder.replace(/\/+$/, '');
+		const { lanes } = this.sharing;
+		const standing = lanes.mayStandFor(under)
+			? this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault'", owner).filter((row) => lanes.places(row.path).some((place) => inFolder(place, under)))
+			: [];
+		const rows = this.sharing.ownFilesIn(owner, under);
+		const notes = [...rows, ...standing].filter((row) => this.isNote(row));
+		const inIt = new Set(rows.map((row) => row.file_id));
+		for (const id of [...standing.map((row) => row.file_id), ...this.picturesIn(owner, notes.map((row) => row.file_id))]) if (!inIt.has(id)) this.turning(id);
+	}
+
+	/**
+	 * The wait of a folder's files is over (since `until`): it kept all of them from every agent. Other people may have had some all the
+	 * while, as one that was moved there meanwhile, or came to have them before it was over; nothing tells their agents of those. (Of one
+	 * its person gets from now on the log does, by the entry for that person.)
+	 * → KEY: only an agent that sees one of them now. Any other would learn from being told that something was opened.
+	 */
+	private tellOthers(owner: string, rows: readonly FileRow[], until: number): void {
+		const others = this.toTell().filter((reader) => reader.person !== owner);
+		for (const person of new Set(others.map((reader) => reader.person))) {
+			// (Asked once for all of a person's agents, as the folder can hold a whole vault.)
+			const untold = rows.filter(({ file_id }) =>
+				this.sql.all(
+					`SELECT 1 FROM access a WHERE a.file_id = ? AND a.person_id = ? AND a.level != 'hidden'
+					   AND NOT EXISTS (SELECT 1 FROM log l WHERE l.file_id = a.file_id AND l.action IN ('put', 'note') AND l.person = a.person_id AND l.at >= ?)`,
+					file_id,
+					person,
+					until
+				).length
+			);
+			for (const reader of others) if (reader.person === person && untold.some((row) => this.seenBy(reader, row) === 'seen')) this.files.rescope(reader.agent.agentId);
+		}
 	}
 
 	// ── New files, once their hold is over ──
@@ -753,13 +796,16 @@ export class AgentPrivacy {
 				}
 			});
 		}
-		for (const { owner, folder } of keptClosed.settleLifted(this.now())) {
+		for (const { owner, folder } of keptClosed.liftedUntil(this.now())) this.turningBeside(owner, folder);
+		for (const { owner, folder, until } of keptClosed.settleLifted(this.now())) {
+			const rows = this.sharing.ownFilesIn(owner, folder);
 			// What can't be read may say Private itself: now that no mark says so, it waits to be read.
-			for (const row of this.sharing.ownFilesIn(owner, folder)) {
+			for (const row of rows) {
 				const had = keptClosed.of(row.file_id);
 				if (this.isNote(row) && this.itself(row, '') === 'unread' && !had?.says) keptClosed.set(row.file_id, { level: had?.level ?? null, says: 'private', was: null, until: UNTIL_READ });
 			}
 			this.tellUnder(owner, folder);
+			this.tellOthers(owner, rows, until);
 		}
 	}
 

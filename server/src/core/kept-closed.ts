@@ -161,9 +161,14 @@ export class KeptClosed {
 		return this.folders().some((mark) => mark.owner === owner && key.startsWith(mark.folder + '/'));
 	}
 
-	/** The folders whose wait is over, forgotten. */
-	settleLifted(now: number): Pick<LiftedFolder, 'owner' | 'folder'>[] {
-		const due = this.folders().filter((mark) => mark.until <= now);
+	/** The folders whose wait is over by then. */
+	liftedUntil(now: number): readonly LiftedFolder[] {
+		return this.folders().filter((mark) => mark.until <= now);
+	}
+
+	/** The same, forgotten. */
+	settleLifted(now: number): readonly LiftedFolder[] {
+		const due = this.liftedUntil(now);
 		for (const { owner, folder } of due) this.sql.run('DELETE FROM lifted_marks WHERE owner = ? AND folder_key = ?', owner, folder);
 		if (due.length) this.lifted = null;
 		return due;
