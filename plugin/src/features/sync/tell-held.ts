@@ -3,9 +3,10 @@
 	   Telling of what waits
 	──────────────────────────────
 	Files that another program moved, or that moved while Oxidian was closed, may wait for this person to share them, as may some that no note
-	shows, and folders are Private under a new name. So may what their AI accesses make. And others may not get a note as its
-	properties can't be read: only its person can put that right. The server says that there is something (`waits-to-be-shared`), a few
-	files at a time. In the same way it says once, after an update, that others don't get some files any more.
+	shows, and new ones where nobody can tell which note they belong to, and folders are Private under a new name. So may what their AI
+	accesses make. And others may not get a note as its properties can't be read: only its person can put that right. The server says that
+	there is something (`waits-to-be-shared`), a few files at a time. In the same way it says once, after an update, that others don't get
+	some files any more.
 
 	→ KEY: what is said is read off the list it points to ("Held back from others"), once things are quiet. So a file that has gone by its
 	  folder's mark meanwhile isn't named, and nobody is sent to a list that has nothing in it.
@@ -73,7 +74,7 @@ export class TellHeld {
 
 	private async tell(): Promise<void> {
 		const { files, folders, unread, left } = await this.ports.held()
-		const waits = files.filter((file) => file.reason === 'was-closed' || file.unshown)
+		const waits = files.filter((file) => file.reason === 'was-closed' || file.unshown || file.unclear)
 		const told = new Set(this.ports.told())
 		const isNew = (key: string) => !told.has(key)
 		const news = waits.filter((file) => isNew(`file ${file.fileId}`))

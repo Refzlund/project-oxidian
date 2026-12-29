@@ -70,3 +70,24 @@ test('an older server lists no folders and no notes whose properties can\'t be r
 	expect(await asking({ files: [] }).api.held()).toEqual({ files: [], folders: [], unread: [] });
 	expect(await asking({ files: [], left: { files: 3, at: 7 } }).api.held()).toMatchObject({ left: { files: 3, at: 7 } });
 });
+
+test('the word of this start of sync goes with what can make files wait for a mark, and with the mark, and with nothing else', async () => {
+	const bodies: unknown[] = [];
+	const fetcher = async (url: string, init?: RequestInit) => {
+		if (url.endsWith('/session')) return Response.json({ token: 'token', expires: Date.now() + 3_600_000 });
+		bodies.push(JSON.parse((init?.body as string) ?? 'null'));
+		return Response.json({ results: [] });
+	};
+	const keys = { sign: async () => 'signed', publicKey: async () => 'key' };
+	const api = new Api(fetcher as never, { server: 'https://sync.example', vault: 'home', deviceId: 'd1', personId: 'p1' }, keys as never);
+	const all = async () => {
+		await api.commit([], 0);
+		await api.commit([]);
+		await api.mark(3);
+		await api.mark(4, true);
+		return bodies.splice(0);
+	};
+	expect(await all()).toEqual([{ ops: [], marker: 0, markAfter: true }, { ops: [] }, { n: 3 }, { n: 4, caughtUp: true }]);
+	api.run = 'a-start-of-sync';
+	expect(await all()).toEqual([{ ops: [], marker: 0, markAfter: true, run: 'a-start-of-sync' }, { ops: [] }, { n: 3, run: 'a-start-of-sync' }, { n: 4, run: 'a-start-of-sync', caughtUp: true }]);
+});

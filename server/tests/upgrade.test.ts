@@ -122,9 +122,10 @@ test('a server that ran step 46 before 44 was there gets that too; and one from 
 	const ran = () => sql.all<{ n: number }>('SELECT n FROM _migrations ORDER BY n').map((r) => r.n);
 	const options = { conns: () => [], now: () => 1_800_000_000_000 };
 	const core = new VaultCore(sql, options);
-	expect(ran().slice(-5)).toEqual([44, 46, 47, 48, 49]);
-	// It's another branch's: neither run nor written down, so a server that has it runs it then.
+	expect(ran().slice(-6)).toEqual([44, 46, 47, 48, 49, 51]);
+	// These are other branches': neither run nor written down, so a server that has one runs it then.
 	expect(ran()).not.toContain(45);
+	expect(ran()).not.toContain(50);
 
 	const admin = core.setup('Anna', 'Laptop', 'AAAA');
 	const p = { vault: 'v', person: admin.personId, device: admin.deviceId };
@@ -142,7 +143,7 @@ test('a server that ran step 46 before 44 was there gets that too; and one from 
 	};
 	without();
 	const again = new VaultCore(sql, options);
-	expect(ran().slice(-5)).toEqual([44, 46, 47, 48, 49]);
+	expect(ran().slice(-6)).toEqual([44, 46, 47, 48, 49, 51]);
 	expect(columns(sql)).toEqual(columns(fresh()));
 	expect(sql.all("SELECT name FROM sqlite_master WHERE name = 'chunks_unused'")).toHaveLength(1);
 	expect(sql.all('SELECT file_id FROM left_closed')).toEqual([{ file_id: 'x' }]);

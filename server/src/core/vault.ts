@@ -112,7 +112,7 @@ import { isPhoneNotice, People, type Joined } from './people';
 import { checkPhoneInvite, lateStepUpKey, presyncReader, storedFolders } from './phone-links';
 import { joinFiles, nestedFolders, topFolders } from './join-folders';
 import { readableChunkSizes } from './chunk-bundle';
-import { chunksOf, getFile, handedFrom, pathKey, type FileRow } from './rows';
+import { chunksOf, getFile, handedFrom, OVER, pathKey, type FileRow } from './rows';
 
 /** How long a `joinFolders` answer is kept for its code and shape (the setup program asks once or twice per install). */
 const JOIN_FOLDERS_MS = 60_000;
@@ -963,7 +963,9 @@ export class VaultCore {
 			access.set(a.file_id, list);
 		}
 		const made = this.sharing.waitingMade(reader.person);
-		const unshown = new Set(this.sharing.heldFiles(reader.person).flatMap((file) => (file.unshown && !file.embedded ? [file.fileId] : [])));
+		const held = this.sharing.heldFiles(reader.person);
+		const unshown = new Set(held.flatMap((file) => (file.unshown && !file.embedded ? [file.fileId] : [])));
+		const unclear = new Set(held.flatMap((file) => (file.unclear ? [file.fileId] : [])));
 		const entries: SharingEntry[] = [];
 		for (const row of rows) {
 			const level = this.sharing.level(reader, row);
@@ -976,9 +978,10 @@ export class VaultCore {
 					unreadable: this.sharing.unreadNotes.why(row) ?? undefined,
 					settings: this.sharing.settingsCovering(row),
 					rules: this.sharing.rulesMatching(row),
-					waiting: !!row.wait_device,
+					waiting: row.wait_mark === OVER ? unclear.has(row.file_id) : !!row.wait_device,
 					agentMade: made.has(row.file_id) || undefined,
-					unshown: unshown.has(row.file_id) || undefined
+					unshown: unshown.has(row.file_id) || undefined,
+					unclear: unclear.has(row.file_id) || undefined
 				};
 			}
 			entries.push(entry);
@@ -2102,12 +2105,12 @@ export class VaultCore {
 	 * and older devices' commits with nothing typed yet). Its new files wait for those edits (see `Files.holdNew`).
 	 * `markAfter`: the device sends a mark once this commit is answered, which its new attachments wait for.
 	 * `fromDevice`: a device's own commit (the router's), not a file the server makes itself (a widget's): its new
-	 * files are held as its build allows (see `Files.holdNew`).
+	 * files are held as its build allows (see `Files.holdNew`). `run`: `CommitRequest.run`.
 	 */
-	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | WorkerBaseFacts | null)[] = [], marker: number | null = null, markAfter = false, fromDevice = false): CommitResult[] {
+	commit(p: Principal, ops: CommitOp[], facts: (WorkerFacts | WorkerBaseFacts | null)[] = [], marker: number | null = null, markAfter = false, fromDevice = false, run: string | null = null): CommitResult[] {
 		const reader = this.people.authorize(p);
 		const hold =
-			marker === null && !fromDevice ? null : { device: p.device, mark: marker ?? 0, ahead: marker !== null && marker > this.appliedMark(p.device), markAfter };
+			marker === null && !fromDevice ? null : { device: p.device, mark: marker ?? 0, ahead: marker !== null && marker > this.appliedMark(p.device), markAfter, run };
 		// (Not within the op: what refuses it there would undo this too.)
 		this.folderState.markChosen(p.person, ops.flatMap((op) => (op.op === 'note' || (op.op === 'put' && op.base === null) ? [op.path] : [])));
 		this.sharing.leftClosed.begins();
@@ -2460,7 +2463,8 @@ export class VaultCore {
 				head: this.files.head(),
 				mark: this.appliedMark(conn.principal.device),
 				version: SERVER_VERSION,
-				notices: reader.agent ? [] : this.people.notices(conn.principal.person, conn.principal.device)
+				notices: reader.agent ? [] : this.people.notices(conn.principal.person, conn.principal.device),
+				...(!reader.agent && this.sharing.waitsForMark(conn.principal.device) ? { owed: true } : {})
 			};
 			conn.send(JSON.stringify(welcome));
 			// Connected while an agent works: told when it stops, as the devices that saw it start are.
@@ -2485,7 +2489,7 @@ export class VaultCore {
 		}
 		if (msg.t === 'mark') {
 			// Messages on one socket are handled in order, so every edit frame before this one is applied.
-			this.applyMark(conn.principal.device, msg.n);
+			this.applyMark(conn.principal.device, msg.n, msg.run, msg.caughtUp);
 			return;
 		}
 		if (msg.t === 'subscribe') {
@@ -2785,15 +2789,15 @@ export class VaultCore {
 	 * The same over HTTP, from a device without a socket: it sends this only once its edits went over HTTP and
 	 * were answered (so they're applied), with nothing on a socket that could still be on its way.
 	 */
-	mark(p: Principal, n: number): void {
+	mark(p: Principal, n: number, run?: string, caughtUp?: boolean): void {
 		this.people.authorize(p);
-		this.applyMark(p.device, n);
+		this.applyMark(p.device, n, run, caughtUp);
 	}
 
-	private applyMark(device: string, n: number): void {
+	private applyMark(device: string, n: number, run?: string, caughtUp?: boolean): void {
 		this.sql.tx(() => {
 			this.people.applyMark(device, n);
-			this.sharing.marked(device, n);
+			this.sharing.marked(device, n, run, caughtUp);
 		});
 	}
 

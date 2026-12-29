@@ -9,6 +9,12 @@ export const AGENT_MADE = "Others don't see this file yet. An AI that has your P
 /** Why a file waits that no note of theirs shows. */
 export const UNSHOWN = "Oxidian finds no note of yours that shows this file, so it can't tell who may see it. Others get it when a note of yours that they can see shows it, or when you share it. If a note does show it, look at that note's properties, and whether it is held back too."
 
+/** Why new files wait for which no note could be told, as sync ended where they were made before that was clear. */
+export const unclearText = (n: number): string =>
+	n === 1
+		? "This file is new, and Oxidian can't tell which note it belongs to, as sync stopped soon after it came. Others get it when a note of yours that they can see shows it, or when you share it."
+		: "These files are new, and Oxidian can't tell which notes they belong to, as sync stopped soon after they came. Others get each of them when a note of yours that they can see shows it, or when you share it."
+
 /** Why files wait that were moved, or got another name, where Oxidian didn't see it, or that may have been. */
 const wasClosed = (n: number): string =>
 	n === 1
@@ -40,6 +46,7 @@ export const unmarkQuestion = (folders: readonly string[]): string => `Take the 
 
 /** Why one of your files isn't shared yet, in a sentence. */
 export function describeHeld(f: HeldFile): string {
+	if (f.unclear) return unclearText(1)
 	if (f.reason === 'waiting') {
 		return `New, and waiting for the edits made on ${f.device} to arrive (a note there may embed it). Until then nobody else gets it. If that device is lost or can't connect, share it now.`
 	}
@@ -49,7 +56,7 @@ export function describeHeld(f: HeldFile): string {
 	return "A change by someone else, or by an AI of yours, would share it more widely, so it stays as it was until you share it as it is now."
 }
 
-/** Files that wait for one reason, which is said once over them: the new ones of an AI access, or those that were moved. Either can easily be fifty. */
+/** Files that wait for one reason, which is said once over them: the new ones of an AI access, those that were moved, or new ones no note is known of. Each can easily be fifty. */
 export interface HeldGroup {
 	id: string
 	title: string
@@ -58,20 +65,24 @@ export interface HeldGroup {
 	files: HeldFile[]
 }
 
-/** What waits: those that were moved together, those an AI made by the access they were made with, in the order they came in. */
+/** What waits: those that were moved together, so are new ones no note is known of, those an AI made by the access they were made with, in the order they came in. */
 export function heldGroups(files: readonly HeldFile[]): { groups: HeldGroup[]; rest: HeldFile[] } {
 	const byId = new Map<string, Omit<HeldGroup, 'why'> & { why: (n: number) => string }>()
 	const rest: HeldFile[] = []
+	const add = (id: string, title: string, why: (n: number) => string, file: HeldFile) => {
+		if (!byId.has(id)) byId.set(id, { id, title, why, files: [] })
+		byId.get(id)!.files.push(file)
+	}
 	for (const file of files) {
 		if (file.reason !== 'agent-made' && file.reason !== 'was-closed') {
-			rest.push(file)
+			if (file.unclear) add('unclear', 'New, and no note is known of', unclearText, file)
+			else rest.push(file)
 			continue
 		}
 		const moved = file.reason === 'was-closed'
 		const id = moved ? 'moved' : `by ${file.agent?.agentId ?? ''}`
 		const title = moved ? 'Moved, copied or backed up' : file.agent ? `Made with “${cut(file.agent.name)}”` : 'Made by an AI'
-		if (!byId.has(id)) byId.set(id, { id, title, why: moved ? wasClosed : groupText, files: [] })
-		byId.get(id)!.files.push(file)
+		add(id, title, moved ? wasClosed : groupText, file)
 	}
 	return { groups: [...byId.values()].map((group) => ({ ...group, why: group.why(group.files.length) })), rest }
 }
@@ -100,8 +111,8 @@ export const atOnceQuestion = (file: Waiting): string | null => (isNote(file) ? 
 
 /** What "Share now" asks before going ahead, or null when there's nothing to say first. */
 export function shareWarning(f: HeldFile): string | null {
-	if (!f.embedded && !f.unshown && f.reason !== 'agent-made' && f.reason !== 'was-closed') return 'The note that embeds this never arrived. It will follow your rules, and with none everyone gets it, at once.'
-	return f.unshown ? "It isn't a note, so others get it at once, as far as your rules let them." : atOnceQuestion(f)
+	if (!f.embedded && !f.unshown && !f.unclear && f.reason !== 'agent-made' && f.reason !== 'was-closed') return 'The note that embeds this never arrived. It will follow your rules, and with none everyone gets it, at once.'
+	return f.unshown || f.unclear ? "It isn't a note, so others get it at once, as far as your rules let them." : atOnceQuestion(f)
 }
 /** What "Share all" asks first. */
 export const shareAllQuestion = (files: readonly Waiting[]): string => `Share the ${files.length} files listed here, as they are now? ${whenText(files)}`

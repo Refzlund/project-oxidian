@@ -7,7 +7,7 @@ import type { AgentReader, Agents } from './agents';
 import { embedsOf, type Files } from './files';
 import { keepClosed, UNTIL_READ, type Change, type Standing } from './kept-closed';
 import type { NoteHistory } from './note-history';
-import { getFile, pathKey, type FileRow, type NoteRef } from './rows';
+import { getFile, OVER, pathKey, type FileRow, type NoteRef } from './rows';
 import { factsOf, normaliseTarget, REREAD, type Editor, type Sharing } from './sharing';
 import type { Sql } from './sql';
 
@@ -689,18 +689,29 @@ export class AgentPrivacy {
 	made(row: FileRow, editor: Editor): void {
 		if (this.isNote(row) && saysOf(row) === 'unread')
 			this.sharing.keptClosed.set(row.file_id, byOthers(row, editor) ? { level: null, says: null, was: 'edit', until: null } : { level: null, says: 'private', was: null, until: UNTIL_READ });
+		this.awaits(row);
+	}
+
+	/** Its person's agents are told of a file once its first wait is over (`tick`). */
+	awaits(row: Pick<FileRow, 'file_id' | 'owner'>): void {
 		if (!this.agents.working().some((reader) => reader.person === row.owner)) return;
 		this.sql.run('INSERT OR IGNORE INTO agent_waits (file_id) VALUES (?)', row.file_id);
 	}
 
-	/** The same for all of a person's files in their first hold now: an agent of theirs may see other files from now on. */
+	/** Not before `awaits` again: no time ends a file's wait, and those that wait here are asked about after each request. */
+	awaitsNoMore(fileId: string): void {
+		this.sql.run('DELETE FROM agent_waits WHERE file_id = ?', fileId);
+	}
+
+	/** The same for all of a person's files in their first hold now, but for those of `awaitsNoMore`: an agent of theirs may see other files from now on. */
 	awaitAll(owner: string): void {
 		this.sql.run(
 			`INSERT OR IGNORE INTO agent_waits (file_id) SELECT file_id FROM files
-			 WHERE owner = ? AND deleted = 0 AND scope = 'vault' AND (wait_device IS NOT NULL OR created + COALESCE(hold_ms, ?) > ?)`,
+			 WHERE owner = ? AND deleted = 0 AND scope = 'vault' AND (wait_device IS NOT NULL OR created + COALESCE(hold_ms, ?) > ?) AND wait_mark IS NOT ?`,
 			owner,
 			LIMITS.holdMs,
-			this.now()
+			this.now(),
+			OVER
 		);
 	}
 

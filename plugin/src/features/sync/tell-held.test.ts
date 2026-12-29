@@ -163,6 +163,25 @@ test('files that wait as no note shows them are told of once each; whatever else
 	expect(d.said).toEqual(['a.png', 'd.png'].map((path) => `Sync: others don’t see ${path} until you share it. ${SEE}`))
 })
 
+test('200 new files that no note is known of: one notice, none at the next start, and none for one that waits for its device', async () => {
+	const d = device()
+	const unclear = (path: string): HeldFile => ({ ...file(path, 'waiting'), device: 'Phone', unclear: true })
+	const files = Array.from({ length: 200 }, (_, i) => unclear(`${i}.png`))
+	const device1 = d.make()
+	for (let i = 0; i < 200; i++) {
+		d.list.files = [...files.slice(0, i + 1), file('c.png', 'waiting')]
+		device1.soon()
+	}
+	await d.quiet()
+	expect(d.said).toEqual([`Sync: others don’t see 200 files until you share them. ${SEE}`])
+	// Obsidian is opened again, and again.
+	await d.tell(...files)
+	await d.tell(...files)
+	expect(d.said).toHaveLength(1)
+	await d.tell(...files, unclear('one.png'))
+	expect(d.said.slice(1)).toEqual([`Sync: others don’t see one.png until you share it. ${SEE}`])
+})
+
 test('notes that others don’t get as their properties can’t be read are told of once each, by name, and again when it comes to that again', async () => {
 	const d = device()
 	const hear = async (...paths: string[]) => {

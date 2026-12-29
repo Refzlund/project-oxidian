@@ -219,6 +219,7 @@ const asMade = (reader: Reader, { mtime }: NoteOp, path: string, text: string, n
 		content_version: null,
 		handed_from: null,
 		wait_device: null,
-		wait_mark: null
+		wait_mark: null,
+		wait_run: null
 	};
 };

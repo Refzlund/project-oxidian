@@ -25,13 +25,19 @@ export interface FileRow {
 	history_from?: number | null;
 	/** A new file held until this device's live edits up to `wait_mark` have arrived. */
 	wait_device: string | null;
+	/** `OVER` once its device has started anew and no note was found that shows it: no mark ends its wait any more. */
 	wait_mark: number | null;
+	/** The start of sync that it was made in (`CommitRequest.run`), for as long as it waits; null: its device didn't say. Told to nobody. */
+	wait_run: string | null;
 	/** A base's facts (base-facts.ts), JSON, read from the content whose hash is `base_hash`; null when never read. */
 	base_facts?: string | null;
 	base_hash?: string | null;
 	/** How long this new file is held from others after its owner's last edit (null: `LIMITS.holdMs`). */
 	hold_ms?: number | null;
 }
+
+/** `wait_mark` of a new file that waits for its owner, or for a note of theirs that shows it (`Sharing.marked`): no device ever counts that far. */
+export const OVER = Number.MAX_SAFE_INTEGER;
 
 /** What there is to know of a note to say what somebody has of it. */
 export type NoteRef = Pick<FileRow, 'file_id' | 'owner' | 'path' | 'scope'>;

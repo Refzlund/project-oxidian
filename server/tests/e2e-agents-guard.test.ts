@@ -461,7 +461,8 @@ test('a new file waits out its hold before an agent hears of it, as it does for 
 	// A note made empty: Private is written in one, plain words in the other.
 	const diary = await empty('Site/Untitled.md');
 	const plain = await empty('Site/Untitled 1.md');
-	await laptop.engine.api.mark(count);
+	// (By hand, as what waits for it was sent: neither names a start of sync.)
+	await rawAs(world, laptop, 'POST', 'mark', { n: count });
 	await rawAs(world, laptop, 'POST', `notes/${diary}`, { update: noteOf('---\nPrivate: true\n---\ndear diary\n') });
 	await rawAs(world, laptop, 'POST', `notes/${plain}`, { update: noteOf('plain words\n') });
 	expect([await sees(agent), await heard()]).toEqual([before, []]);

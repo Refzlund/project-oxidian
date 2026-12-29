@@ -481,7 +481,17 @@ const MIGRATIONS: (string | ((sql: Sql) => void) | undefined)[] = [
 	},
 	// 49: which calendar views' reminder rules a phone rings, as JSON (`reportReminders`). Null: it didn't say, as every report from
 	// before this. A server that is rolled back writes its reports without it, which makes it null again.
-	(sql) => addColumn(sql, 'reminder_status', 'rule_views', 'TEXT')
+	(sql) => addColumn(sql, 'reminder_status', 'rule_views', 'TEXT'),
+	// 50 is held for another branch, as 27 and 28 are.
+	undefined,
+	// 51: which start of its device's sync a new file that waits is from (`FileRow.wait_run`); null: the device didn't say, as for those
+	// that wait already. Files may be left waiting for their owner, so a mark looks up those it's about, and none of these (`Sharing.marked`):
+	// the index takes the place of step 37's, and serves a server that is rolled back as that one did.
+	(sql) => {
+		addColumn(sql, 'files', 'wait_run', 'TEXT');
+		sql.run('CREATE INDEX IF NOT EXISTS files_wait_mark ON files (wait_device, wait_mark) WHERE wait_device IS NOT NULL');
+		sql.run('DROP INDEX IF EXISTS files_wait_device');
+	}
 ];
 
 /**

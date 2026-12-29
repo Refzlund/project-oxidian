@@ -1,4 +1,4 @@
-import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, SyncError, toBase64, type ErrorCode, type Frame, type ServerMessage } from '@oxidian/protocol';
+import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, randomId, SyncError, toBase64, type ErrorCode, type Frame, type ServerMessage } from '@oxidian/protocol';
 import { fileOfKey, joinTexts, layoutText, recordLinesOf, recordOf, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { rebaseLines } from '@oxidian/content';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
@@ -262,6 +262,8 @@ export class NoteDocs {
 	/** Picks up the edit count saved last time (counts never go back, or a new file could skip its wait). */
 	async load(): Promise<void> {
 		this.stopped = false;
+		this.hasCaughtUp = false;
+		this.api.run = this.api.forAgent ? undefined : randomId(9);
 		this.made = Math.max(this.made, (await this.store.get<number>('edit-mark')) ?? 0);
 		for (const [id, n] of (await this.store.get<[string, number][]>(EDITED_NOTES)) ?? []) {
 			this.made = Math.max(this.made, n);
@@ -314,8 +316,34 @@ export class NoteDocs {
 	/** A mark went into the socket since its welcome, whose count the welcome would have confirmed (`disconnected`). */
 	private markOnSocket = false;
 
-	/** The server's count from the welcome: the device's own count is never below it. */
-	welcomed(mark: number): void {
+	/** What the folder held as this start began has gone up (`caughtUp`). */
+	private hasCaughtUp = false;
+	/** New files of this device may wait on the server for a mark once it has caught up: by its welcome, or as one went out before that. */
+	private isMarkOwed = false;
+
+	/** The engine has looked through the whole folder since this start began, and the server has what it found: marks say so from now on. */
+	caughtUp(): void {
+		this.hasCaughtUp = true;
+		this.markOwed();
+	}
+
+	/**
+	 * New files wait on the server for a mark that an earlier start of sync never sent, and there may be no edit to send one for.
+	 * → KEY: not before the folder was looked through, as a note that shows such a file may have changed while nothing synced.
+	 */
+	private markOwed(): void {
+		if (!this.isMarkOwed || !this.hasCaughtUp) return;
+		this.isMarkOwed = false;
+		this.markWanted = true;
+		this.markAgain = true;
+		this.scheduleMark();
+	}
+
+	/**
+	 * The server's count from the welcome: the device's own count is never below it.
+	 * @param owed - `welcome.owed`; an older server says none, and is sent no mark for it
+	 */
+	welcomed(mark: number, owed = false): void {
 		// → GOTCHA: the server counted more than this device ever told it, by what it remembers: its own count started over (a
 		//   folder put in its place) or wasn't written down. Its numbers then say nothing about the listed notes.
 		const behind = mark > this.told;
@@ -344,6 +372,8 @@ export class NoteDocs {
 		this.tells(mark);
 		if (this.dirty.size) this.scheduleFlush();
 		this.scheduleMark();
+		this.isMarkOwed = owed;
+		this.markOwed();
 	}
 
 	/** The server is told this count, or said that it has it. */
@@ -1747,7 +1777,7 @@ export class NoteDocs {
 		if (left.size || !this.edited.size) return { left: [...left], error };
 		this.tells(made);
 		try {
-			await this.api.mark(made);
+			await this.markOverHttp(made);
 		} catch (e) {
 			if (!(e instanceof SyncError)) throw e;
 			return { left: [...this.edited.keys()], error: e.code };
@@ -1856,8 +1886,7 @@ export class NoteDocs {
 			this.markWanted = false;
 			this.markAgain = false;
 			this.tells(n);
-			this.markingHttp = this.api
-				.mark(n)
+			this.markingHttp = this.markOverHttp(n)
 				.then(() => {
 					this.markSent = Math.max(this.markSent, n);
 					// The server has every edit up to here: those notes have nothing left to send.
@@ -1877,7 +1906,7 @@ export class NoteDocs {
 		// (A presence alone carries no edits, and an older server never answers one: it holds up no mark. Nor does a note whose opening
 		// waits: it was just started over from the server's copy, and what is written in it since goes over HTTP.)
 		for (const [fileId, live] of this.live) if (!live.opened && !live.presenceOnly && !this.openings.get(fileId)?.cancel) return;
-		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made }))) {
+		if (this.conn.send(JSON.stringify({ t: 'mark', n: this.made, run: this.api.run, caughtUp: this.hasCaughtUp || undefined }))) {
 			this.markOnSocket = true;
 			this.markSent = this.made;
 			this.tells(this.made);
@@ -1888,6 +1917,12 @@ export class NoteDocs {
 	}
 
 	private markingHttp: Promise<unknown> | null = null;
+
+	/** With no socket no welcome says whether files wait: a mark from before this device has caught up is followed by one more. */
+	private async markOverHttp(n: number): Promise<void> {
+		this.isMarkOwed ||= !this.hasCaughtUp;
+		await this.api.mark(n, this.hasCaughtUp || undefined);
+	}
 
 	/**
 	 * @description A mark over HTTP that threw. A sync error (offline, refused) is RECOVERED: the count stays unsent,

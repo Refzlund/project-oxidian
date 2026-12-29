@@ -15,7 +15,7 @@ import { LastShown } from './last-shown';
 import { NEXT, type LeftClosed } from './left-closed';
 import type { People } from './people';
 import { inFolder } from './folder-state';
-import { getFile, handedFrom, pathKey, type FileRow, type NoteRef } from './rows';
+import { getFile, handedFrom, OVER, pathKey, type FileRow, type NoteRef } from './rows';
 import { counted, isLater, ShownLater } from './shown-later';
 import type { Sql } from './sql';
 import { UnreadNotes } from './unread-notes';
@@ -54,6 +54,10 @@ export const UNSEEN = Symbol('moved where no device saw it');
 export type Editor = string | null | typeof REREAD | typeof UNSEEN;
 /** Whoever is invited next, as a person's id: nobody's. */
 export const NEWCOMER = '\u0000newcomer';
+/** Before the start of a new file that waits (`wait_run`), once somebody else than its owner wrote that a note shows it. (No device's word has it.) */
+const BY_OTHERS = '~';
+/** The start of sync that a new file is from; null: its device didn't say. */
+const startOf = ({ wait_run }: Pick<FileRow, 'wait_run'>): string | null => (wait_run?.startsWith(BY_OTHERS) ? wait_run.slice(BY_OTHERS.length) : wait_run) || null;
 const TRUE_AST: FilterAst = { expr: { k: 'lit', v: true }, source: 'true' } as FilterAst;
 
 interface AccessRow {
@@ -656,6 +660,7 @@ export class Sharing implements EmbedAccessHost {
 	changed(fileId: string, editor: Editor, created = false, was?: string, making = false): string[] {
 		const tightened = this.recompute(fileId, editor, created, was, making);
 		this.lastShown.workedOut(fileId);
+		if (was !== undefined) this.movedInWait(fileId, editor);
 		// (Nobody has a new one yet.)
 		if (!created) {
 			if (was !== undefined) this.agentMade.movedOn(fileId, was);
@@ -866,7 +871,8 @@ export class Sharing implements EmbedAccessHost {
 				this.lanes.shared(row);
 				this.leftClosed.shared(fileId);
 				this.lastShown.shared(fileId);
-				this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL WHERE file_id = ?', fileId);
+				this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL, wait_run = NULL WHERE file_id = ?', fileId);
+				if (row.wait_mark === OVER) this.agentPrivacy.awaits(row);
 				this.changed(fileId, owner);
 				this.openUnshown(row);
 			})
@@ -950,14 +956,83 @@ export class Sharing implements EmbedAccessHost {
 	/**
 	 * A device's live edits up to `mark` have arrived: its new files waiting for them (an attachment, for any mark
 	 * after its commit) start their hold now (worked out again when it ends, so the embeds that just arrived count).
+	 * → KEY: an attachment from another start of that device than the mark is from goes only once a note of its owner's surely shows it: nothing
+	 *   else says by then which note it belongs to.
+	 * @param run - the start that it's from (`MarkRequest.run`); null: it doesn't say, as an older device and an agent's machine
+	 * @param caughtUp - what the device's folder holds has gone up: an attachment that nothing shows by now is left to its owner
 	 */
-	marked(device: string, mark: number): void {
-		const now = this.now();
-		for (const row of this.sql.all<Pick<FileRow, 'file_id' | 'hold_ms'>>('SELECT file_id, hold_ms FROM files WHERE wait_device = ? AND wait_mark <= ?', device, mark)) {
-			this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL, created = ? WHERE file_id = ?', now, row.file_id);
-			this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NULL', now + this.holdOf(row), row.file_id);
-			this.lastShown.arrived(row.file_id);
+	marked(device: string, mark: number, run: string | null = null, caughtUp = false): void {
+		for (const row of this.sql.all<FileRow>('SELECT * FROM files WHERE wait_device = ? AND wait_mark <= ?', device, Math.min(mark, OVER - 1))) {
+			if (startOf(row) === run || !this.goesByNotes(row)) this.letGo(row);
+			else if (this.isShownByOwner(row)) this.goesByItsNote(row);
+			else if (caughtUp) this.isLeft(row);
 		}
+	}
+
+	/**
+	 * Whether what a device sends as it goes on says whom a new file is for: the text that shows it may still be on its way. A note says that
+	 * itself, and what all devices share of Obsidian's settings goes by none.
+	 */
+	private goesByNotes(row: FileRow): boolean {
+		return !row.deleted && !this.isNote(row) && !adminOnly(classifyPath(row.path, { configDir: this.configDir }));
+	}
+
+	/** Whether a note of its owner's surely shows a file that waits, and not only since somebody else wrote that there. */
+	private isShownByOwner(row: FileRow): boolean {
+		return !row.wait_run?.startsWith(BY_OTHERS) && this.embedAccess.naming(row).sure.length > 0;
+	}
+
+	/** One that waits goes as a note shows it: from here on it's as open as its notes are, and stays as it is once they let go of it. */
+	private goesByItsNote(row: FileRow): void {
+		this.shown(row.file_id);
+		this.letGo(row);
+	}
+
+	/** A new file waits for its device no more: its hold starts now. */
+	private letGo(row: FileRow): void {
+		const now = this.now();
+		this.sql.run('UPDATE files SET wait_device = NULL, wait_mark = NULL, wait_run = NULL, created = ? WHERE file_id = ?', now, row.file_id);
+		this.sql.run('UPDATE access SET loosen_at = ? WHERE file_id = ? AND pending IS NOT NULL AND loosen_at IS NULL', now + this.holdOf(row), row.file_id);
+		if (row.wait_mark === OVER) this.agentPrivacy.awaits(row);
+		this.lastShown.arrived(row.file_id);
+	}
+
+	/** Its device has started anew, and nothing it sent says which note a new file belongs to: that is for its owner now, who is told of it. */
+	private isLeft(row: FileRow): void {
+		this.sql.run('UPDATE files SET wait_mark = ?, wait_run = ? WHERE file_id = ?', OVER, row.wait_run?.startsWith(BY_OTHERS) ? BY_OTHERS : null, row.file_id);
+		this.agentPrivacy.awaitsNoMore(row.file_id);
+		this.lastShown.left(row);
+	}
+
+	/**
+	 * A note names other files from now on. One that was left waiting (`isLeft`) goes, once its owner shows it. What somebody else writes says
+	 * nothing of whom a file that waits is for (`isShownByOwner`).
+	 */
+	private namesMore(note: FileRow, targets: readonly string[], editor: Editor): void {
+		const names = targets.filter((target) => !isInDoubt(target) && !isLater(target) && target !== SHOWS_ANY).map(nameOf);
+		if (!names.length) return;
+		for (const { id } of this.attachments.named(names, note.owner)) {
+			const row = getFile(this.sql, id);
+			if (!row?.wait_device) continue;
+			const { sure } = this.embedAccess.naming(row);
+			if (editor !== note.owner) {
+				if (!row.wait_run?.startsWith(BY_OTHERS) && sure.every(({ file_id }) => file_id === note.file_id))
+					this.sql.run('UPDATE files SET wait_run = ? WHERE file_id = ?', BY_OTHERS + (row.wait_run ?? ''), id);
+			} else if (!sure.length) continue;
+			else if (row.wait_mark === OVER) this.goesByItsNote(row);
+			else if (row.wait_run?.startsWith(BY_OTHERS)) this.sql.run('UPDATE files SET wait_run = ? WHERE file_id = ?', startOf(row), id);
+		}
+	}
+
+	/** A file was moved: one that was left waiting may have the name by now that a note of its owner's shows. */
+	private movedInWait(fileId: string, editor: Editor): void {
+		const row = getFile(this.sql, fileId);
+		if (row?.wait_mark === OVER && editor === row.owner && this.isShownByOwner(row)) this.goesByItsNote(row);
+	}
+
+	/** Whether files of a device wait for its next mark (`welcome.owed`). */
+	waitsForMark(device: string): boolean {
+		return this.sql.all('SELECT 1 FROM files WHERE wait_device = ? AND wait_mark < ? LIMIT 1', device, OVER).length > 0;
 	}
 
 	/**
@@ -1037,7 +1112,8 @@ export class Sharing implements EmbedAccessHost {
 
 	/**
 	 * An owner's files that others don't get yet for a reason only the owner can end with "Share now", so none that a mark covers:
-	 * - `waiting`: new, waiting for a device's live edits (the commit marker) that haven't arrived;
+	 * - `waiting`: new, waiting for a device's live edits (the commit marker) that haven't arrived. `unclear`: that device has started anew
+	 *   since, and it couldn't be told which note it belongs to (`isLeft`): listed where somebody would get it by its place;
 	 * - `held`: someone else's change would open it up;
 	 * - `agent-made`: an access that was given files others can't see made it (agent-made.ts), and which;
 	 * - `was-closed`: somebody couldn't see it where it was before, and no device saw it move, or the one that did hadn't heard of all that closes it (left-closed.ts, `Files.asKnown`).
@@ -1045,7 +1121,7 @@ export class Sharing implements EmbedAccessHost {
 	 * `unshown`: a `held` one began to wait as no note of the owner's embedded it (last-shown.ts). By now one may (`embedded`).
 	 * `like`: the file of the owner's that a `was-closed` one may be a copy of. For the owner alone.
 	 */
-	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held' | 'agent-made' | 'was-closed'; agent?: { agentId: string; name: string }; device: string | null; embedded: boolean; like?: string; unshown?: true }[] {
+	heldFiles(owner: string): { fileId: string; path: string; reason: 'waiting' | 'held' | 'agent-made' | 'was-closed'; agent?: { agentId: string; name: string }; device: string | null; embedded: boolean; like?: string; unshown?: true; unclear?: true }[] {
 		const makers = this.waitingMade(owner);
 		const wasClosed = this.leftClosed.waiting(owner);
 		const lastShown = this.lastShown.waiting(owner);
@@ -1067,7 +1143,8 @@ export class Sharing implements EmbedAccessHost {
 			this.people.others(owner).some((person) => this.embedAccess.offers(row, person)) ||
 			(!!this.keptClosed.of(row.file_id)?.byNotes && this.embedAccess.naming(row).sure.some((note) => this.newcomerLevel(getFile(this.sql, note.file_id)!) !== 'hidden'));
 		const reason = (r: FileRow) => (r.wait_device ? 'waiting' : makers.has(r.file_id) ? 'agent-made' : wasClosed.has(r.file_id) ? 'was-closed' : 'held');
-		return rows.filter((r) => (r.held_itself || offered(r) || lastShown.has(r.file_id)) && (r.wait_device || !this.settingsCovering(r).length)).map((r) => ({
+		const isListed = (r: FileRow) => (r.wait_mark === OVER ? this.opensTo(r) : !!r.wait_device || !this.settingsCovering(r).length);
+		return rows.filter((r) => (r.held_itself || offered(r) || lastShown.has(r.file_id)) && isListed(r)).map((r) => ({
 			fileId: r.file_id,
 			path: r.path,
 			reason: reason(r),
@@ -1075,7 +1152,8 @@ export class Sharing implements EmbedAccessHost {
 			device: r.wait_device ? (r.device_name ?? 'a removed device') : null,
 			embedded: this.isNote(r) || this.embedders(r).length > 0,
 			like: (!r.wait_device && !makers.has(r.file_id) && wasClosed.get(r.file_id)) || undefined,
-			unshown: (reason(r) === 'held' && lastShown.has(r.file_id)) || undefined
+			unshown: (reason(r) === 'held' && lastShown.has(r.file_id)) || undefined,
+			unclear: r.wait_mark === OVER || undefined
 		}));
 	}
 
@@ -1174,6 +1252,7 @@ export class Sharing implements EmbedAccessHost {
 		if (editor === REREAD) this.recomputeNamed(note, [...before, ...targets]);
 		else this.recomputeAll(note, editor, before, targets);
 		this.lastShown.workedOut(noteId);
+		this.namesMore(note, targets.filter((target) => !before.includes(target)), editor);
 	}
 
 	/** Works out the attachments of a note's owner, as the note names others than `before`. */

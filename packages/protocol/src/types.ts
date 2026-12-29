@@ -210,6 +210,8 @@ export interface SharingEntry {
 		rules: string[];
 		/** New, waiting for its device's live edits before its first 30 seconds start. */
 		waiting: boolean;
+		/** One of those that waits for the reader now, as it couldn't be told which note it belongs to (`HeldFile.unclear`; never from an older server). */
+		unclear?: true;
 		/** Made by an AI access that has the reader's Private files, and kept from everybody until they share it (`HeldFile` `agent-made`). */
 		agentMade?: true;
 		/** It waits for the reader to share it, as no note of theirs embeds it (`HeldFile.unshown`; never from an older server). */

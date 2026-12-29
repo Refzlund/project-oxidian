@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ERROR_MESSAGES, FindNotesAnswerSchema, InviteRequest, LIMITS, NoteTextsRequest, parse, ReminderStatusAnswerSchema, ReminderStatusRequest, statusFor, SubscriptionAnswerSchema, SubscriptionSchema, WidgetCommandSchema } from './index';
+import { ClientMessage, CommitRequest, ERROR_MESSAGES, FindNotesAnswerSchema, InviteRequest, LIMITS, MarkRequest, NoteTextsRequest, parse, ReminderStatusAnswerSchema, ReminderStatusRequest, statusFor, SubscriptionAnswerSchema, SubscriptionSchema, WidgetCommandSchema } from './index';
 import { protocolJsonSchema } from '../scripts/json-schema';
 
 const cmd = (value: unknown) => parse(WidgetCommandSchema, value);
@@ -140,4 +140,15 @@ test('notes/texts: a note small enough to send always fits an empty answer, and 
 	expect((LIMITS.noteTextsBytes * 4) / 3).toBeLessThan(16 * 1024 * 1024);
 	expect(parse(NoteTextsRequest, { ids: Array.from({ length: LIMITS.noteTextsBatch }, () => 'a') })).not.toBeNull();
 	expect(parse(NoteTextsRequest, { ids: Array.from({ length: LIMITS.noteTextsBatch + 1 }, () => 'a') })).toBeNull();
+});
+
+test("a mark and a commit name the start of sync they're from by a plain word, or not at all; an edit mark says no more than that", () => {
+	for (const said of [{}, { run: 'aZ09_-start' }, { run: 'aZ09_-start', caughtUp: true }]) {
+		expect(parse(MarkRequest, { n: 1, ...said })).toEqual({ n: 1, ...said });
+		expect(parse(ClientMessage, { t: 'mark', n: 1, ...said })).toEqual({ t: 'mark', n: 1, ...said });
+	}
+	const ops = [{ op: 'delete', fileId: 'a', base: 1 }];
+	expect(parse(CommitRequest, { ops, marker: 0, run: 'start' })).toMatchObject({ run: 'start' });
+	expect(parse(CommitRequest, { ops })).not.toHaveProperty('run');
+	for (const run of ['~start', '', 7, 'x'.repeat(200)]) expect([parse(MarkRequest, { n: 1, run }), parse(CommitRequest, { ops, run })]).toEqual([null, null]);
 });

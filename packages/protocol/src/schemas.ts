@@ -157,6 +157,17 @@ export const CommitOpSchema = v.variant('op', [
 	v.object({ op: v.literal('folder'), from: path, to: path, unseen: v.optional(v.boolean()), read: v.optional(count), joined })
 ]);
 
+/**
+ * A word that sync on this device made up as it started, for nobody but the server: a mark tells by it whether it's from the same start
+ * as the new files that wait for it. A server from before it doesn't know it; a device from before it, and an agent's machine, say none.
+ */
+const run = v.optional(id);
+/**
+ * Whatever this device's folder held as this start of sync began has gone up before this mark, embeds in notes too: from here on the
+ * server can tell which note a new file of an earlier start belongs to, or that it can't be told.
+ */
+const caughtUp = v.optional(v.boolean());
+
 export const CommitRequest = v.object({
 	ops: v.pipe(v.array(CommitOpSchema), v.minLength(1), v.maxLength(LIMITS.commitBatch)),
 	/**
@@ -168,7 +179,8 @@ export const CommitRequest = v.object({
 	 * This device sends a mark once the commit is answered: its new attachments wait for that mark rather than the
 	 * long hold (an embed typed while the commit was on its way comes with it).
 	 */
-	markAfter: v.optional(v.boolean())
+	markAfter: v.optional(v.boolean()),
+	run
 });
 
 export const NoteUpdateRequest = v.object({ update: b64 });
@@ -185,7 +197,7 @@ export const LayoutRequest = v.object({
 });
 
 /** A device without a socket: its live edits up to `n` went over HTTP and were answered. */
-export const MarkRequest = v.object({ n: count });
+export const MarkRequest = v.object({ n: count, run, caughtUp });
 
 /** Whether the server's repository may update it on its own schedule. */
 export const AutoUpdateRequest = v.object({ on: v.boolean() });
@@ -438,7 +450,7 @@ export const ClientMessage = v.variant('t', [
 	 */
 	v.object({ t: v.literal('close'), file: id, left: v.optional(v.boolean()) }),
 	/** Every live note edit this device made, up to the n-th, has been sent before this message. */
-	v.object({ t: v.literal('mark'), n: count }),
+	v.object({ t: v.literal('mark'), n: count, run, caughtUp }),
 	v.object({ t: v.literal('subscribe'), sub: SubscriptionSchema }),
 	v.object({ t: v.literal('unsubscribe'), id })
 ]);
@@ -455,7 +467,8 @@ export type ClientMessage = v.InferOutput<typeof ClientMessage>;
 export type ServerMessage =
 	/** `mark`: how many of this device's live note edits the server has (see the commit marker). */
 	/** `version`: the server's release (0.1.17+; older servers send none). */
-	| { t: 'welcome'; person: string; device: string; head: number; mark: number; version?: string; notices?: PersonNotice[] }
+	/** `owed`: new files of this device wait for a mark of it, so it sends one once it has caught up, also with no edit to tell of. */
+	| { t: 'welcome'; person: string; device: string; head: number; mark: number; version?: string; notices?: PersonNotice[]; owed?: true }
 	/** A notice for this person, as it happens (0.1.19+). */
 	| { t: 'notice'; notice: PersonNotice }
 	| { t: 'head'; head: number }

@@ -1742,3 +1742,121 @@ describe('a presence alone', () => {
 		note.close();
 	});
 });
+
+describe('which start of sync a mark is from, and whether it has caught up', () => {
+	/** Notes over a server that keeps what each mark says; `online`: over a socket. */
+	function start({ online = false, forAgent = false, store = new MemoryStore() } = {}) {
+		const marks: { n: number; run?: string; caughtUp?: true }[] = [];
+		const api: { run?: string; forAgent: boolean; mark: (n: number, caughtUp?: true) => Promise<void> } = {
+			forAgent,
+			mark: async (n, caughtUp) => void marks.push({ n, run: api.run, caughtUp })
+		};
+		const conn = {
+			connected: online,
+			send: (data: string | Uint8Array) => {
+				const { t, ...mark } = JSON.parse(data as string) as { t: string; n: number };
+				if (t === 'mark') marks.push(mark);
+				return true;
+			}
+		};
+		let timers: (() => void)[] = [];
+		const clock = { now: () => 0, after: (_: number, fn: () => void) => (timers.push(fn), () => (timers = timers.filter((t) => t !== fn))) };
+		const notes = new NoteDocs(api as unknown as Api, store, conn as unknown as Connection, clock, () => {}, { name: 'd', color: '#000' });
+		/** Whatever is due goes out. */
+		const pass = async () => {
+			for (let i = 0; i < 3; i++) {
+				for (const fn of timers.splice(0)) fn();
+				await notes.saved();
+				await Bun.sleep(1);
+			}
+		};
+		return { api, marks, notes, pass, store };
+	}
+
+	test('each start has a word of its own, and goes on with it through a new connection', async () => {
+		const s = start({ online: true });
+		await s.notes.load();
+		const { run } = s.api;
+		expect(run).toMatch(/^[\w-]{8,}$/);
+		s.notes.welcomed(0);
+		s.notes.disconnected();
+		s.notes.welcomed(0);
+		s.notes.markAfterCommit();
+		await s.pass();
+		expect([s.marks, s.api.run]).toEqual([[{ n: 0, run }], run]);
+		await s.notes.load();
+		expect(s.api.run).not.toBe(run);
+		const next = start({ store: s.store });
+		await next.notes.load();
+		expect(new Set([run, s.api.run, next.api.run]).size).toBe(3);
+		// It is written down nowhere.
+		expect(JSON.stringify([...s.store.data])).not.toContain(run!);
+	});
+
+	test("an agent's machine has none", async () => {
+		const s = start({ forAgent: true });
+		await s.notes.load();
+		s.notes.markAfterCommit();
+		expect(s.marks).toEqual([{ n: 0, run: undefined, caughtUp: undefined }]);
+	});
+
+	test('files wait on the server for a mark: one goes once the folder was looked through, and one alone', async () => {
+		for (const first of ['welcome', 'pass']) {
+			const s = start({ online: true });
+			await s.notes.load();
+			if (first === 'pass') s.notes.caughtUp();
+			else s.notes.welcomed(0, true);
+			await s.pass();
+			expect(s.marks).toEqual([]);
+			if (first === 'pass') s.notes.welcomed(0, true);
+			else s.notes.caughtUp();
+			await s.pass();
+			expect(s.marks).toEqual([{ n: 0, run: s.api.run, caughtUp: true }]);
+			s.notes.caughtUp();
+			await s.pass();
+			expect(s.marks).toHaveLength(1);
+		}
+	});
+
+	test('none wait, or the server is one that does not say: no mark goes', async () => {
+		const s = start({ online: true });
+		await s.notes.load();
+		s.notes.welcomed(0);
+		s.notes.caughtUp();
+		await s.pass();
+		expect(s.marks).toEqual([]);
+	});
+
+	test('a new start has not caught up, whatever the last one had', async () => {
+		const s = start({ online: true });
+		await s.notes.load();
+		s.notes.caughtUp();
+		await s.notes.load();
+		s.notes.welcomed(0, true);
+		s.notes.markAfterCommit();
+		await s.pass();
+		expect(s.marks).toEqual([{ n: 0, run: s.api.run }]);
+	});
+
+	test('with no socket: a mark from before it has caught up is followed by one that says so', async () => {
+		const s = start();
+		await s.notes.load();
+		s.notes.caughtUp();
+		await s.pass();
+		expect(s.marks).toEqual([]);
+
+		const next = start();
+		await next.notes.load();
+		next.notes.markAfterCommit();
+		await next.pass();
+		next.notes.caughtUp();
+		await next.pass();
+		expect(next.marks).toEqual([
+			{ n: 0, run: next.api.run, caughtUp: undefined },
+			{ n: 0, run: next.api.run, caughtUp: true }
+		]);
+		next.notes.markAfterCommit();
+		await next.pass();
+		expect(next.marks).toHaveLength(3);
+	});
+});

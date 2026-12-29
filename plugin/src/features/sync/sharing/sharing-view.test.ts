@@ -18,7 +18,7 @@ import type { SharingPorts } from './model.svelte'
 import { Sayings } from './sayings'
 import { obsidianStandIns as standIns } from '../../../testing/obsidian-stand-ins'
 import { compileSvelte, type CompiledSvelte } from '../../../testing/rune-modules'
-import { AGENT_MADE } from '../held'
+import { AGENT_MADE, unclearText } from '../held'
 import { ABOUT_COPIES, ABOUT_PRIVATE, notMarkedText, whyNotMarked } from './wording'
 
 // ── Obsidian's Menu, recorded ──
@@ -463,11 +463,11 @@ describe('files an AI made', () => {
 	const shared: string[] = []
 	let lost = false
 	let unreachable = false
-	const mine = (fileId: string) => ({ access: [{ person: 'basia', level: 'hidden', pending: null, held: waiting.has(fileId), loosenAt: null }], settings: [], rules: [], property: false, ...(waiting.has(fileId) ? { agentMade: true } : {}) })
+	const mine = (fileId: string) => ({ access: [{ person: 'basia', level: 'hidden', pending: null, held: waiting.has(fileId), loosenAt: null }], settings: [], rules: [], property: false, ...(waiting.has(fileId) ? (fileId === 'New.png' ? { waiting: true, unclear: true } : { agentMade: true }) : {}) })
 	beforeAll(() => {
 		ports.load = async () => {
 			if (unreachable) throw new SyncError('network')
-			const entries = ['Made.md', 'Table.csv'].map((path) => ({ path, fileId: path, owner: ME, level: 'edit', mine: mine(path) }))
+			const entries = ['Made.md', 'Table.csv', 'New.png'].map((path) => ({ path, fileId: path, owner: ME, level: 'edit', mine: mine(path) }))
 			return { ...(await load()), tree: { ...tree, entries: [...tree.entries, ...entries] } as unknown as SharingTree }
 		}
 		ports.release = async (id) => {
@@ -485,7 +485,7 @@ describe('files an AI made', () => {
 	beforeEach(async () => {
 		told.length = asked.length = shared.length = 0
 		lost = unreachable = false
-		for (const path of ['Made.md', 'Table.csv']) waiting.add(path)
+		for (const path of ['Made.md', 'Table.csv', 'New.png']) waiting.add(path)
 		await model.load()
 	})
 	const panel = () => target.querySelector('aside')!.textContent!.replace(/\s+/g, ' ')
@@ -508,6 +508,16 @@ describe('files an AI made', () => {
 		await share('Made.md')
 		expect([shared, asked, told]).toEqual([['Made.md'], [], []])
 		expect(panel()).not.toContain(AGENT_MADE)
+	})
+
+	test('a new picture that no note is known of says so, and nothing of a device that is waited for', async () => {
+		model.reveal('New.png')
+		flush()
+		expect(panel()).toContain(unclearText(1))
+		expect(panel()).not.toContain('waiting for the device it was made on')
+		await share('New.png')
+		expect([shared, asked]).toEqual([['New.png'], ["New.png: It isn't a note, so others get it at once."]])
+		expect(panel()).not.toContain(unclearText(1))
 	})
 
 	test('one that is no note is asked about first: others get it at once', async () => {

@@ -193,6 +193,8 @@ function fileNode(entry: SharingEntry, me: PersonId, skew: number): FileNode {
 /** One of the reader's own files: who else gets it now, and what's about to change. */
 function ownStatus(entry: SharingEntry, skew: number): { status: Status; opensAt: number | null } {
 	const mine = entry.mine!
+	// (Its device is waited for no more: it's for its owner to share.)
+	if (mine.unclear) return { status: 'held', opensAt: null }
 	if (mine.waiting) return { status: 'new', opensAt: null }
 	const covered = mine.property || mine.settings.length > 0 || !!mine.unreadable
 	// What an AI made and its person then marked Private is Private, whatever else it waits for.

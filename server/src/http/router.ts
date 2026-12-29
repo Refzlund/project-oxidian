@@ -341,7 +341,7 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		const reads = req.ops.flatMap((op) => (op.op === 'put' && (isBasePath(op.path) || isNotePath(op.path)) ? op.chunks.map((c) => c.hash) : []));
 		const lacks = new Set(reads.length ? ((await call('missing', p, reads)) as string[]) : []);
 		const facts = await Promise.all(req.ops.map((op) => wholeFileFacts(platform, vaultId, op, lacks)));
-		return json({ results: await call('commit', p, req.ops, facts, req.marker ?? null, req.markAfter === true, true) });
+		return json({ results: await call('commit', p, req.ops, facts, req.marker ?? null, req.markAfter === true, true, req.run ?? null) });
 	}
 	if (method === 'GET' && rest === 'changes') {
 		const since = Number(url.searchParams.get('since') ?? 0);
@@ -442,8 +442,8 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		return json({ ok: true });
 	}
 	if (method === 'POST' && rest === 'mark') {
-		const req = await body<{ n: number }>(MarkRequest);
-		await call('mark', p, req.n);
+		const req = await body<{ n: number; run?: string; caughtUp?: boolean }>(MarkRequest);
+		await call('mark', p, req.n, req.run, req.caughtUp);
 		return json({ ok: true });
 	}
 	if (method === 'GET' && rest === 'rules') return json({ rules: await call('rules', p) });

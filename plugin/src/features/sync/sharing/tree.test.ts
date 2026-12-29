@@ -41,6 +41,7 @@ const tree: SharingTree = {
 		own('Family/Rules.md', { access: editByAll.map((a, i) => (i ? { ...a, level: 'read' } : a)), rules: ['fam'] }),
 		own('Fresh.md', { access: hiddenFromAll.map((a) => ({ ...a, pending: 'edit', loosenAt: 21_000 })) }),
 		own('Waiting.md', { access: hiddenFromAll, waiting: true }),
+		own('Unclear.png', { access: hiddenFromAll, waiting: true, unclear: true }),
 		own('Held.md', { access: hiddenFromAll.map((a) => ({ ...a, held: true })) }),
 		theirs('Carls/Read.md', 'carl', 'read')
 	]
@@ -57,6 +58,8 @@ describe('statuses', () => {
 		expect(node<FileNode>('Fresh.md').status).toBe('becoming')
 		expect(node<FileNode>('Fresh.md').opensAt).toBe(21_000)
 		expect(node<FileNode>('Waiting.md').status).toBe('new')
+		// (No device is waited for any more: it's for me to share.)
+		expect(node<FileNode>('Unclear.png').status).toBe('held')
 		expect(node<FileNode>('Held.md').status).toBe('held')
 	})
 
@@ -178,7 +181,7 @@ describe('folders', () => {
 
 	test('folders come first, then names in natural order', () => {
 		const names = root.children.map((c) => c.name)
-		expect(names).toEqual(['Carls', 'Family', 'Journal', 'Notes', 'Old', 'Fresh.md', 'Held.md', 'Waiting.md'])
+		expect(names).toEqual(['Carls', 'Family', 'Journal', 'Notes', 'Old', 'Fresh.md', 'Held.md', 'Unclear.png', 'Waiting.md'])
 	})
 })
 
@@ -254,7 +257,7 @@ describe('confirms', () => {
 describe('rows and filters', () => {
 	test('only expanded folders show their contents', () => {
 		const top = visibleRows(root, new Set(), NO_FILTER).map((r) => r.node.path)
-		expect(top).toEqual(['Carls', 'Family', 'Journal', 'Notes', 'Old', 'Fresh.md', 'Held.md', 'Waiting.md'])
+		expect(top).toEqual(['Carls', 'Family', 'Journal', 'Notes', 'Old', 'Fresh.md', 'Held.md', 'Unclear.png', 'Waiting.md'])
 		const open = visibleRows(root, new Set(['Journal']), NO_FILTER)
 		expect(open.map((r) => `${r.depth}:${r.node.path}`).slice(2, 6)).toEqual(['0:Journal', '1:Journal/Deep', '1:Journal/Hers.md', '1:Journal/Monday.md'])
 	})

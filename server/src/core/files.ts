@@ -567,7 +567,7 @@ export class Files {
 		const holdMs = kind === 'empty-note' ? (chosen ?? LIMITS.holdMs) : !older && (kind === 'note' || waits) ? (atOnce ? 0 : LIMITS.newFileHoldMs) : LIMITS.holdMs;
 		this.sql.run('UPDATE files SET hold_ms = ? WHERE file_id = ?', holdMs, fileId);
 		// A note waits for the edits ahead of it too: they may be its own (typed as it was made).
-		if (from && (from.ahead || waits)) this.sql.run('UPDATE files SET wait_device = ?, wait_mark = ? WHERE file_id = ?', from.device, from.mark, fileId);
+		if (from && (from.ahead || waits)) this.sql.run('UPDATE files SET wait_device = ?, wait_mark = ?, wait_run = ? WHERE file_id = ?', from.device, from.mark, from.run, fileId);
 	}
 
 	/** Whether a new file may be a closed one of its owner's, for all its device says (`holdNew`). */
@@ -1099,6 +1099,8 @@ export interface Hold {
 	ahead: boolean;
 	/** The device sends a mark after each commit with new attachments, which they wait for (see `Files.holdNew`). */
 	markAfter: boolean;
+	/** The start of sync it's from (`CommitRequest.run`); null: it doesn't say. */
+	run: string | null;
 }
 
 /** A base whose facts the Worker should read (`Files.basesToRead`): its id, current content hash, size and chunks. */

@@ -6,7 +6,7 @@ import { agentOf } from './access';
 import { nameOf } from './attachments';
 import { embedsOf } from './files';
 import { factsOf } from './notes';
-import { getFile, type FileRow } from './rows';
+import { getFile, OVER, type FileRow } from './rows';
 import type { NoteSegments } from './segments';
 import { embedsOfPath, normaliseTarget, type Editor, type Sharing } from './sharing';
 import type { Sql } from './sql';
@@ -128,6 +128,11 @@ export class LastShown {
 		if (this.isAttachment(row) && !(again && this.isListed(row.file_id)) && this.isUnshown(row)) this.list(row, !embedsOfPath(row.path).some((embed) => this.known.has(embed)));
 	}
 
+	/** A new file waits for its owner from now on, as nothing says which note it belongs to (`Sharing.isLeft`). */
+	left(row: FileRow): void {
+		this.list(row);
+	}
+
 	/** The edits that a new file waited for are here (`Sharing.marked`), or it was moved: if it goes on waiting, it does so for its owner. */
 	arrived(fileId: string): void {
 		const row = this.isListed(fileId) ? getFile(this.sql, fileId) : null;
@@ -136,16 +141,25 @@ export class LastShown {
 
 	/**
 	 * Somebody's attachments that wait for them alone. Nobody else has one, and it's held back from them, or it would open by its place and no
-	 * note of theirs embeds it.
+	 * note of theirs embeds it, or none that it surely belongs to (`Sharing.isLeft`).
 	 */
 	waiting(owner: string): Set<string> {
-		const rows = this.sql.all<FileRow>('SELECT f.* FROM meta m JOIN files f ON f.file_id = substr(m.key, ?) WHERE m.key >= ? AND m.key < ? AND f.owner = ? AND f.deleted = 0', FILE.length + 1, ...rangeOf(FILE), owner);
-		return new Set(rows.filter((row) => !this.sharing.isHad(row.file_id) && !this.sharing.settingsCovering(row).length && (this.sharing.heldFrom(row.file_id).length > 0 || this.isUnshown(row))).map((row) => row.file_id));
+		return new Set(this.listedOf(owner).filter((row) => this.isWaiting(row)).map((row) => row.file_id));
 	}
 
-	/** Whether somebody has any, and somebody to share it with. */
+	/** Whether somebody has any, and somebody to share it with. (Asked at each start and each change of what waits: the first one found is enough.) */
 	hasWaiting(person: string): boolean {
-		return this.sharing.people.others(person).length > 0 && this.waiting(person).size > 0;
+		return this.sharing.people.others(person).length > 0 && this.listedOf(person).some((row) => this.isWaiting(row));
+	}
+
+	/** Somebody's attachments that may wait for them alone: whether they do is worked out each time (`isWaiting`). */
+	private listedOf(owner: string): FileRow[] {
+		return this.sql.all<FileRow>('SELECT f.* FROM meta m JOIN files f ON f.file_id = substr(m.key, ?) WHERE m.key >= ? AND m.key < ? AND f.owner = ? AND f.deleted = 0', FILE.length + 1, ...rangeOf(FILE), owner);
+	}
+
+	private isWaiting(row: FileRow): boolean {
+		if (this.sharing.isHad(row.file_id) || this.sharing.settingsCovering(row).length) return false;
+		return this.sharing.heldFrom(row.file_id).length > 0 || (row.wait_mark === OVER ? this.sharing.opensTo(row) : this.isUnshown(row));
 	}
 
 	/** Who may see what was set anew: attachments of these people may wait for them only since then. */

@@ -738,7 +738,7 @@ export class SyncEngine {
 					this.knowsCopies = null;
 					this.sendColor();
 					this.notes.reopenAll();
-					this.notes.welcomed(msg.mark ?? 0);
+					this.notes.welcomed(msg.mark ?? 0, msg.owed);
 					if (msg.head > this.position) this.pull();
 				} else this.notes.handle(msg);
 			},
@@ -8324,6 +8324,7 @@ export class SyncEngine {
 			this.progressOf.lookFailed = null;
 			const { notTried, pullFailed } = this.progressOf;
 			this.lastPass.whole = this.started && !this.signedOut && this.scanFinished && notTried === 0 && pullFailed === null;
+			if (this.lastPass.whole) this.notes.caughtUp();
 		} catch (e) {
 			// PROPAGATE: reported by the queue as ever; only what stopped the pass is kept, for `flush` and the status.
 			this.cutBy(e);

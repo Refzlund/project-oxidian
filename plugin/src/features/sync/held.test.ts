@@ -48,6 +48,22 @@ test('files that were moved where Oxidian didn’t see it are listed together, w
 	expect([moved('Open/a.md'), moved('Open/c.png')].map(shareWarning)).toEqual([null, "It isn't a note, so others get it at once."])
 })
 
+test('new files that no note is known of are listed together, and say when others get them and what sharing does', () => {
+	const unclear = (path: string): HeldFile => ({ ...file({ path, fileId: path, embedded: false, unclear: true }) })
+	const { groups, rest } = heldGroups([unclear('Pics/a.png'), file({ path: 'c.png' }), unclear('Pics/b.png')])
+	expect(rest.map((f) => f.path)).toEqual(['c.png'])
+	expect(groups.map((g) => [g.title, g.files.map((f) => f.path)])).toEqual([['New, and no note is known of', ['Pics/a.png', 'Pics/b.png']]])
+	expect(groups[0].why).toBe(
+		"These files are new, and Oxidian can't tell which notes they belong to, as sync stopped soon after they came. Others get each of them when a note of yours that they can see shows it, or when you share it."
+	)
+	const one = "This file is new, and Oxidian can't tell which note it belongs to, as sync stopped soon after it came. Others get it when a note of yours that they can see shows it, or when you share it."
+	expect([describeHeld(unclear('a.png')), heldGroups([unclear('a.png')]).groups[0].why]).toEqual([one, one])
+	// Its device is waited for no more, and it may be in a note: neither is said.
+	for (const text of [groups[0].why, one]) expect(text).not.toContain('waiting for the edits')
+	expect(shareWarning(unclear('a.png'))).toBe("It isn't a note, so others get it at once, as far as your rules let them.")
+	expect(shareAllQuestion(groups[0].files)).toBe('Share the 2 files listed here, as they are now? Others get them at once.')
+})
+
 test('sharing all: those listed and no other, and one that is refused stops none', async () => {
 	const asked: string[] = []
 	const tried = await shareAll(['a.md', 'b.md', 'c.md'].map((path) => made(path)), async (id) => {

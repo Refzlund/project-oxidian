@@ -322,7 +322,11 @@ export class Api {
 	/** Admins: whether the server's repository may update it on its schedule (a setting of the whole server). */
 	setServerAutoUpdate = (on: boolean) => this.authed('server/auto-update', { method: 'POST', body: JSON.stringify({ on }) });
 
-	mark = (n: number) => this.authed('mark', { method: 'POST', body: JSON.stringify({ n }) });
+	/** This start of sync, for the server alone (`CommitRequest.run`): never shown, logged or told of. None on an agent's machine. */
+	run?: string;
+
+	/** `caughtUp`: `MarkRequest.caughtUp`. */
+	mark = (n: number, caughtUp?: true) => this.authed('mark', { method: 'POST', body: JSON.stringify({ n, run: this.run, caughtUp }) });
 
 	/** A note's segments, in order (a note in one segment: its file id). */
 	noteLayout = (fileId: string) => this.authed<{ layout: number; keys: string[] }>(`notes/${fileId}/layout`);
@@ -402,7 +406,7 @@ export class Api {
 		this.trace('send', { ops: ops.length, first: opLabel(ops[0]) });
 		// Sent whenever given, 0 too, with `markAfter`: every commit with a marker is followed by a mark once its new
 		// attachments are in (`NoteDocs.markAfterCommit`), which servers 0.1.35+ hold them for rather than 30 seconds.
-		const body = marker !== undefined ? { ops, marker, markAfter: true } : { ops };
+		const body = marker !== undefined ? { ops, marker, markAfter: true, run: this.run } : { ops };
 		const { results } = await this.authed<{ results: CommitResult[] }>('commit', { method: 'POST', body: JSON.stringify(body) });
 		this.trace('ack', { ops: ops.length, ok: results.filter((r) => r.ok).length, first: opLabel(ops[0]) });
 		if (results.some((result) => result.ok && result.waits)) this.waiting(ops, results);
@@ -525,6 +529,11 @@ export interface HeldFile {
 	agent?: { agentId: string; name: string };
 	/** The device whose live edits it waits for. */
 	device: string | null;
+	/**
+	 * `waiting`: that device has started anew since, and it couldn't be told which note the file belongs to. It goes once a note of its owner's
+	 * shows it. Never from an older server.
+	 */
+	unclear?: boolean;
 	/** False for an attachment no note of its owner embeds: sharing it then follows the rules alone. */
 	embedded: boolean;
 	/** `held`: it began to wait as no note of its owner's embedded it. By now one may (`embedded`). Never from an older server. */

@@ -423,7 +423,7 @@ test('a Private folder renamed, new files first: nothing reads every file, nor e
 		.filter(([query]) => /\bleft_closed\b|came_from c/.test(query))
 		.flatMap(([query, args]) => (all.call(sql, `EXPLAIN QUERY PLAN ${query}`, ...(args as never[])) as { detail: string }[]).map(({ detail }) => ({ detail, query })));
 	// (Seen at all: the files in their first wait, and what a device asks of those that went.)
-	expect(plans.filter(({ detail }) => /INDEX (access_loosen|files_wait_device)/.test(detail))).toHaveLength(2);
+	expect(plans.filter(({ detail }) => /INDEX (access_loosen|files_wait_mark)/.test(detail))).toHaveLength(2);
 	expect(plans.filter(({ detail }) => detail.includes('INDEX left_closed_path')).length).toBeGreaterThan(0);
 	// A SCAN is every row, by way of an index too. By its person alone, `left_closed` is a month of deletes.
 	expect(plans.filter(({ detail }) => /^SCAN|left_closed USING PRIMARY KEY \(person=\?\)$/.test(detail))).toEqual([]);
