@@ -92,3 +92,23 @@ test('where one that is due fails, a view knows of those before it', () => {
 	expect([first, second].map(v.has)).toEqual([true, false]);
 	expect(inView(v)).toEqual(['One/first.png']);
 });
+
+test('notes are read again first: what waited goes by what they say then', () => {
+	const v = vault();
+	type Read = { facts: string };
+	const { segments, sql, factsReread } = v.core as unknown as { segments: { create(...of: unknown[]): Read }; sql: { run(query: string): void }; factsReread: object };
+	const create = segments.create.bind(segments);
+	segments.create = (...of) => {
+		const read = create(...of);
+		return { ...read, facts: JSON.stringify({ ...JSON.parse(read.facts), properties: {} }) };
+	};
+	const note = v.note('Plan.md', '---\nPrivate: true\n---\n![[plan.png]]\n');
+	segments.create = create;
+	v.round();
+	const mine = v.picture('One/plan.png');
+	sql.run("DELETE FROM meta WHERE key = 'notes_read'");
+	Object.assign(factsReread, { finished: false, retried: false });
+	v.round();
+	expect([note, mine].map(v.has)).toEqual([false, false]);
+	expect(v.told().filter(([file]) => file === mine)).toEqual([]);
+});

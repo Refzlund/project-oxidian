@@ -397,20 +397,21 @@ export class VaultCore {
 	}
 
 	/**
-	 * Opens up files whose wait is over, reads a batch of stored notes' facts again while that is due
-	 * (facts-reread.ts), and tells everyone the log moved. Called before every request and by the alarm.
+	 * Reads a batch of stored notes' facts again while that is due (facts-reread.ts), opens up files whose
+	 * wait is over, and tells everyone the log moved. Called before every request and by the alarm.
 	 */
 	tick(): void {
 		this.rulesAgain.list();
-		if (this.sharing.tick() > 0) {
-			this.enforceOpen();
-			this.announceHead();
-		}
 		if (this.sharing.embedAccess.step(this.meter)) {
 			this.enforceOpen();
 			this.announceHead();
 		}
 		if (this.factsReread.step(this.meter) > 0) {
+			this.enforceOpen();
+			this.announceHead();
+		}
+		// After those: what waited is worked out by what notes say now.
+		if (this.sharing.tick() > 0) {
 			this.enforceOpen();
 			this.announceHead();
 		}
