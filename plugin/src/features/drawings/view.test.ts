@@ -7,7 +7,7 @@ import { lastHere } from '../../shared/disk-seen'
 import { toldAfter } from '../../shared/not-saved'
 import type { CommentsStore as Store } from '../comments/store.svelte'
 import { defaultSettings } from '../../settings/settings'
-import { drawingBlock, readDrawingNote, type ParsedDrawing } from './format'
+import { drawingBlock, readDrawingNote, writeDrawingNote, type ParsedDrawing } from './format'
 import type { DrawingElement } from './model'
 
 /*
@@ -176,6 +176,9 @@ const pin: DrawingElement = { id: 'pz81q0ad', type: 'comment', x: 92, y: 7.5, w:
 
 /** A drawing note's text holding `elements`, with `after` following the block (a comments section, say). */
 const noteText = (elements: DrawingElement[], after = '') => `---\noxidian-drawing: true\n---\n${drawingBlock({ version: 1, elements })}\n${after}`
+
+/** The same as a view saves it. */
+const written = (elements: DrawingElement[]) => writeDrawingNote(noteText(elements), { version: 1, elements })
 
 /** An element no note's text can be made with: JSON has no big integers. */
 const unwritable = { ...rect, id: 'odd', x: 1n } as unknown as DrawingElement
@@ -936,7 +939,7 @@ describe('two people in one drawing, live', () => {
 	test('bound anew before the file was saved, what others wrote over one’s own words meanwhile stands, and nobody is told', async () => {
 		const start = [{ ...rect, text: 'Start' }, { ...rect, id: 'r2' }]
 		const { view, session } = await openView({ Anew: noteText(start) }, 'Anew')
-		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId: 'one' })
 		view.liveAttach(link())
 		const from = notices.length
 		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, text: 'Mine' } : e)))
@@ -956,7 +959,7 @@ describe('two people in one drawing, live', () => {
 	test('the same with a change of the file while it wasn’t bound: what others did after that stands too', async () => {
 		const start = [{ ...rect, text: 'Start' }, { ...rect, id: 'r2' }]
 		const { vault, view, session } = await openView({ Anew: noteText(start) }, 'Anew')
-		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId: 'one' })
 		const at = (text: string, x: number) => noteText([{ ...rect, text }, { ...rect, id: 'r2', x }])
 		view.liveAttach(link())
 		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, text: 'Mine' } : e)))
@@ -970,28 +973,83 @@ describe('two people in one drawing, live', () => {
 		expect(session.drawing.elements).toMatchObject([{ text: 'Mine' }, { x: 12 }])
 	})
 
-	test('the same, and the note has none of it after all: one’s own words are sent again', async () => {
+	test('the same, and the note has none of it: whoever took it out had it, so it stays gone', async () => {
 		const start = noteText([{ ...rect, text: 'Start' }])
-		const { view, session } = await openView({ Anew: start }, 'Anew')
-		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false })
+		const { vault, view, session } = await openView({ Anew: start }, 'Anew')
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId: 'one' })
 		view.liveAttach(link())
-		session.edit((els) => els.map((e) => ({ ...e, text: 'Mine' })))
+		const from = notices.length
+		session.edit((els) => [...els.map((e) => ({ ...e, text: 'Mine' })), { ...rect, id: 'r3' }])
 		view.liveSent(view.liveText())
 		view.liveAttach(null)
 		view.liveAttach(link())
-		expect(view.liveIncoming(start)).toBe(true)
-		expect(elementsIn(view.liveText())).toMatchObject([{ text: 'Mine' }])
+		// (Never only not arrived: what was sent is in this device's document first, and what the server refuses of it is kept beside the vault.)
+		expect(view.liveIncoming(start)).toBe(false)
+		expect(view.liveText()).toBe(start)
+		await view.save()
+		expect(vault.disk('Anew')).toBe(start)
+		expect(notices.slice(from)).toEqual([])
 	})
 
-	test('bound to another note than before, which never had them: one’s own words are sent there', async () => {
+	test('let go before the file was saved, what one takes back oneself stays gone as it is bound anew', async () => {
+		const start = written([rect])
+		const { view, session } = await openView({ Anew: start }, 'Anew')
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId: 'one' })
+		view.liveAttach(link())
+		const before = session.drawing.elements
+		session.edit((els) => [...els.map((e) => ({ ...e, x: 5 })), { ...rect, id: 'r3' }])
+		const sent = view.liveText()
+		view.liveSent(sent)
+		view.liveAttach(null)
+		session.edit(() => before)
+		await view.save()
+		view.liveAttach(link())
+		expect(view.liveIncoming(sent)).toBe(true)
+		expect(view.liveText()).toBe(start)
+	})
+
+	test('let go once more before the note said what it holds: what others wrote meanwhile stands, and nobody is told', async () => {
 		const start = [{ ...rect, text: 'Start' }, { ...rect, id: 'r2' }]
 		const { view, session } = await openView({ Anew: noteText(start) }, 'Anew')
-		const link = (fileId: string) => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId })
-		view.liveAttach(link('one'))
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId: 'one' })
+		view.liveAttach(link())
+		const from = notices.length
+		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, text: 'Mine' } : e)))
+		view.liveSent(view.liveText())
+		for (const next of [null, link(), null, link()]) view.liveAttach(next)
+		expect(view.liveIncoming(noteText([{ ...rect, text: 'Hers' }, start[1]]))).toBe(false)
+		expect(session.drawing.elements).toMatchObject([{ text: 'Hers' }, {}])
+		expect(notices.slice(from)).toEqual([])
+	})
+
+	test('let go, and shown again after another drawing: what the note said before counts no more', async () => {
+		const start = noteText([{ ...rect, text: 'Start' }])
+		const { vault, view, session } = await openView({ Anew: start, Other: noteText([pin]) }, 'Anew')
+		const link = () => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId: 'one' })
+		view.liveAttach(link())
+		session.edit((els) => els.map((e) => ({ ...e, text: 'Mine' })))
+		const mine = view.liveText()
+		view.liveSent(mine)
+		view.liveAttach(null)
+		await view.loadFile(vault.file('Other'))
+		expect(vault.disk('Other')).toBe(noteText([pin]))
+		vault.outside('Anew', start)
+		await view.loadFile(vault.file('Anew'))
+		view.liveAttach(link())
+		// (Shown as the file has it, nothing was changed here: compared with what the note said then, this would take the words out for everybody.)
+		expect(view.liveIncoming(mine)).toBe(false)
+		expect(view.liveText()).toBe(mine)
+	})
+
+	test.each(['two', undefined])('bound to another note than before, or one that isn’t known (%s), which may never have had them: one’s own words are sent there', async (other) => {
+		const start = [{ ...rect, text: 'Start' }, { ...rect, id: 'r2' }]
+		const { view, session } = await openView({ Anew: noteText(start) }, 'Anew')
+		const link = (fileId?: string) => ({ changed() {}, awareness: new Awareness(new Y.Doc()), readOnly: false, fileId })
+		view.liveAttach(link(other && 'one'))
 		session.edit((els) => els.map((e) => (e.id === 'r1' ? { ...e, text: 'Mine' } : e)))
 		view.liveSent(view.liveText())
 		view.liveAttach(null)
-		view.liveAttach(link('two'))
+		view.liveAttach(link(other))
 		expect(view.liveIncoming(noteText([start[0], { ...start[1], x: 5 }]))).toBe(true)
 		expect(session.drawing.elements).toMatchObject([{ text: 'Mine' }, { x: 5 }])
 	})
