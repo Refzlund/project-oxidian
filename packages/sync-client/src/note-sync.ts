@@ -58,13 +58,17 @@ async function textIn(ctx: Ctx, path: string, fileId: string): Promise<string> {
  *   once more after that: what is agreed on later than this only has more in common, and merges.
  * @param disk - what was read from the file
  * @param before - what was agreed on before `disk` was read, at the last try: that merges as well, at worst with a conflict copy too many
- * @returns null: the file holds something else by now, or is gone (moved, it was written under its new name). It's to be read again, with what it is
- *   compared with
+ * @returns null: the file holds something else by now, or is gone from there (renamed, say). It's to be read again, with what it is compared with
  */
 async function agreedWith(ctx: Ctx, path: string, fileId: string, disk: string, before?: string): Promise<string | null> {
 	if (before !== undefined) return before;
 	const last = (await agreed(ctx, fileId)) ?? '';
-	return (await ctx.fs.stat(path)) && (await ctx.fs.readText(path)) === disk ? last : null;
+	const now = await ctx.fs.readText(path).catch(async (e: unknown) => {
+		// (Gone, or gone as it was read. Any other failure is the caller's to tell.)
+		if (await ctx.fs.stat(path)) throw e;
+		return null;
+	});
+	return now === disk ? last : null;
 }
 
 /** Writes a note that has no record here yet, as `VaultFs.replaceText`. */
@@ -161,11 +165,13 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false, tri
 	const last = await agreedWith(ctx, path, rec.fileId, text, before);
 	if (last === null) {
 		const now = await ctx.fs.stat(path);
-		// (Opened meanwhile, the file is the editor's, and the opening reads in what was saved before that. Gone, its own event sees to it.)
-		return now && !ctx.held.has(rec.fileId) ? readIn(ctx, path, now, true, tries - 1) : undefined;
+		// (Gone, its own event sees to it.)
+		return now ? readIn(ctx, path, now, true, tries - 1) : undefined;
 	}
 	const saved = await savedBy(ctx, path, rec.fileId, text, last);
 	const texts = await ctx.notes.texts(rec.fileId);
+	// (Opened meanwhile, the file is the editor's: what was saved before that is read in by the opening, `readSaved`.)
+	if (ctx.held.has(rec.fileId)) return;
 	const current = joinTexts(texts);
 	// Deleted here while it was read: that may be the text of another file, which has its name by now.
 	if (ctx.tree.leftFile(rec.fileId)) return ctx.again(path);
@@ -694,6 +700,8 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	if (last === null) return how;
 	const saved = await savedBy(ctx, path, fileId, disk, last);
 	const texts = await ctx.notes.texts(fileId);
+	// (As in `readIn`.)
+	if (ctx.held.has(fileId)) return null;
 	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, saved, joinTexts(texts))) ? null : { ...how, base: undefined };
 }
 
