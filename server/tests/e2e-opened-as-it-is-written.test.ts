@@ -107,6 +107,24 @@ describe('she opens a note just as a program saved it, and his line arrives befo
 		await allHave(HIS, PROGRAM);
 	});
 
+	for (const isThrough of [true, false])
+		test(`and she deletes it${isThrough ? '' : ' that moment'}: nothing comes back without his line, and what is deleted has it`, async () => {
+			const { note, read } = await opening();
+			const fileId = basia.engine.fileIdOf(NOTE)!;
+			basia.fs.files.delete(NOTE);
+			basia.engine.fileDeleted(NOTE);
+			if (isThrough) await until(() => !arthur.fs.files.has(NOTE));
+			read.letGo();
+			(await note)?.release();
+			await world.settle();
+			// (Deleted once his line was in her file, it goes for both.)
+			expect([arthur, basia].map((d) => [...d.fs.files.keys()].filter((path) => path.endsWith('.md')))).toEqual([[], []]);
+
+			// He takes it back.
+			await arthur.engine.restoreDeletedNote(fileId);
+			await allHave(HIS, PROGRAM);
+		});
+
 	test('and the program takes the file away and puts it back: it stays', async () => {
 		const { note, read } = await opening();
 		const text = textOf(basia);
