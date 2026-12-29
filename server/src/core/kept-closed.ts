@@ -65,6 +65,8 @@ export interface Change {
 	now: Standing;
 	/** When a wait of its owner's own that starts now, or starts again, ends. */
 	until: number;
+	/** `other`: its owner's own move, which no device saw (`UNSEEN`, sharing.ts). Whoever could read it before gets it as after any move. */
+	unseen?: boolean;
 }
 
 /**
@@ -72,7 +74,7 @@ export interface Change {
  * @param had - what was kept of it
  * @returns null when nothing is
  */
-export function keepClosed(had: Kept | null, { by, stood, now, until }: Change): Kept | null {
+export function keepClosed(had: Kept | null, { by, stood, now, until, unseen }: Change): Kept | null {
 	const kept: Kept = { ...(had ?? NOTHING), was: null };
 	const waits = kept.until !== null;
 
@@ -82,7 +84,7 @@ export function keepClosed(had: Kept | null, { by, stood, now, until }: Change):
 		// From Private to unreadable too: an agent that worked on it before may see one of those.
 		if (before.says === 'private' && now.says !== 'private') kept.says = 'private';
 		if (before.says === 'unread' && now.says === 'open') kept.says = 'unread';
-		if (loosens(before.level, now.level)) Object.assign(kept, { level: before.level, byNotes: !loosens(before.itself ?? before.level, now.itself ?? now.level) || undefined });
+		if (loosens(before.level, now.level) && !(unseen && before.level !== 'hidden')) Object.assign(kept, { level: before.level, byNotes: !loosens(before.itself ?? before.level, now.itself ?? now.level) || undefined });
 		// Their edit during the owner's own wait only makes it longer, unless what the owner left unreadable is open by it.
 		if (waits) kept.until = stood.says === 'unread' && now.says === 'open' ? null : until;
 	}

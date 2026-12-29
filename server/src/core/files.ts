@@ -605,8 +605,11 @@ export class Files {
 	}
 
 	private apply(reader: Reader, op: CommitOp, notes: NoteSink, facts: WorkerFacts | WorkerBaseFacts | null): CommitResult {
-		const editor = editorFor(reader, op);
-		return this.sharing.agentPrivacy.telling(this.mayOpenOrHide(editor, op, facts), editor, () => this.applyOne(reader, op, notes, facts));
+		const { agentPrivacy } = this.sharing;
+		const files = this.mayOpenOrHide(editorOf(reader), op, facts);
+		// Of all that a move touches: each file goes by whose it is.
+		const unseen = op.op === 'rename' && op.unseen ? files.filter((id) => editorFor(reader, op, getFile(this.sql, id)?.owner) === UNSEEN) : [];
+		return agentPrivacy.telling(unseen, UNSEEN, () => agentPrivacy.telling(files, editorOf(reader), () => this.applyOne(reader, op, notes, facts)));
 	}
 
 	/**
@@ -994,7 +997,7 @@ export class Files {
 		// A new path can match other rules (by folder, by name), and change which embeds point at it. Whoever loses it by that
 		// is told it left the place they knew, never the new one.
 		this.sharing.embedAccess.named(row.file_id, row.path, editorOf(reader));
-		this.sharing.changed(row.file_id, editorFor(reader, op), false, row.path);
+		this.sharing.changed(row.file_id, editorFor(reader, op, row.owner), false, row.path);
 		// Once it's worked out who sees it where it is now.
 		if (key !== row.path_key) {
 			this.tellWitnesses(row.file_id, row.path, leaving);
@@ -1011,8 +1014,12 @@ export class Files {
 	}
 }
 
-/** Who makes a change, for sharing: a move no device saw is nobody's word to open anything (`UNSEEN`). */
-const editorFor = (reader: Reader, op: CommitOp): Editor => (op.op === 'rename' && op.unseen && !reader.agent ? UNSEEN : editorOf(reader));
+/**
+ * Who makes a change to a file of `owner`'s, for sharing: a move no device saw is nobody's word to open what is the mover's own (`UNSEEN`). To
+ * somebody else's file it's the mover's change, as any.
+ */
+const editorFor = (reader: Reader, op: CommitOp, owner?: string): Editor =>
+	op.op === 'rename' && op.unseen && !reader.agent && owner === reader.person ? UNSEEN : editorOf(reader);
 
 /** Most files `deletedFiles` lists of a person's, and most of their agents'. */
 const DELETED_MAX = 200;

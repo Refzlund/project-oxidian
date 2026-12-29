@@ -9,7 +9,7 @@ import { inFolder } from './folder-state';
 import { keepClosed, UNTIL_READ, type Change, type Standing } from './kept-closed';
 import type { NoteHistory } from './note-history';
 import { getFile, OVER, pathKey, type FileRow, type NoteRef } from './rows';
-import { factsOf, normaliseTarget, REREAD, type Editor, type Sharing } from './sharing';
+import { factsOf, normaliseTarget, REREAD, UNSEEN, type Editor, type Sharing } from './sharing';
 import type { Sql } from './sql';
 
 /*
@@ -552,14 +552,14 @@ export class AgentPrivacy {
 	private lookAt(id: string, editor: Editor, agents: readonly AgentReader[]): Watched {
 		const row = getFile(this.sql, id);
 		const seen = agents.map((reader) => this.seenBy(reader, row));
-		if (!row) return { by: 'system', stood: null, seen, embedded: false };
+		if (!row) return { by: 'system', stood: null, unseen: false, seen, embedded: false };
 		// A note nobody ever read before says nothing of what its person wants, nor does a picture that no note was found to show: it goes by its
 		// first reading.
 		const isFirst = editor === REREAD && (this.isNote(row) ? !row.facts : this.isUnshown(row));
 		const by = editor === null || isFirst ? 'system' : byOthers(row, editor) ? 'other' : 'owner';
 		// What someone invited would get matters only when it isn't its owner's change.
 		const stood: Standing = by === 'other' ? this.standing(row, by) : { says: this.itself(row, ''), level: 'edit' };
-		return { by, stood, seen, embedded: !this.isNote(row) && this.notesNaming(row).length > 0 && this.saysPrivate(row, '') };
+		return { by, stood, unseen: editor === UNSEEN, seen, embedded: !this.isNote(row) && this.notesNaming(row).length > 0 && this.saysPrivate(row, '') };
 	}
 
 	/** Once a change is made: what it opened up is kept closed or waits, and who gained or lost a file by it is told. */
@@ -582,14 +582,14 @@ export class AgentPrivacy {
 		this.sharing.agentMade.closes(() => live.map((row) => row.file_id));
 	}
 
-	private keep(row: FileRow, { by, stood }: Watched): void {
+	private keep(row: FileRow, { by, stood, unseen }: Watched): void {
 		const { keptClosed } = this.sharing;
 		const had = keptClosed.of(row.file_id);
 		// What waits to be shared goes on waiting, whichever notes show it by now, until its place or its own words close it.
 		if (this.sharing.agentMade.goesOnWaiting(row)) return;
 		// Nothing was kept, and nothing its owner may not open at once was there: most changes are this one.
 		if (!stood || (!had && (by === 'system' || (by === 'owner' && stood.says !== 'private')))) return;
-		keptClosed.set(row.file_id, keepClosed(had, { by, stood, now: this.standing(row, by), until: this.quietUntil(row) }));
+		keptClosed.set(row.file_id, keepClosed(had, { by, stood, now: this.standing(row, by), until: this.quietUntil(row), unseen }));
 	}
 
 	/** Its owner's own opening of a file waits this long from now: for its agents as for people, once it can be read. */
@@ -873,6 +873,8 @@ interface Watched {
 	by: Change['by'];
 	/** Null: there was no such file. */
 	stood: Standing | null;
+	/** `Change.unseen` (kept-closed.ts). */
+	unseen: boolean;
 	/** To each of `Watch.agents`. */
 	seen: ('outside' | 'kept' | 'seen')[];
 	/** A picture only Private notes embedded. */

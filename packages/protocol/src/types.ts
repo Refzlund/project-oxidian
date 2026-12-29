@@ -146,7 +146,8 @@ export type CommitOp =
 	  }
 	| { op: 'delete'; fileId: FileId; base: number }
 	/**
-	 * `unseen`: the device found it moved, with nothing that told of it. What that would open waits for its owner to share it. `read`: how far
+	 * `unseen`: the device found it moved, with nothing that told of it. What that would open to whoever
+	 * couldn't see it waits for its owner to share it. `read`: how far
 	 * the device had read the log when its person moved it. A file that was closed after that waits as well.
 	 */
 	| { op: 'rename'; fileId: FileId; to: string; base: number; unseen?: boolean; read?: number }

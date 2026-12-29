@@ -7,7 +7,7 @@ import type { Attachments } from './attachments';
 import { embedsOf } from './files';
 import type { Meter } from './meter';
 import { getFile, type FileRow, type NoteRef } from './rows';
-import { isShut, normaliseTarget } from './sharing';
+import { isShut, normaliseTarget, UNSEEN } from './sharing';
 import type { Sql } from './sql';
 
 /*
@@ -260,7 +260,8 @@ export class EmbedAccess {
 			const has = this.ofNote(person, note);
 			return note.file_id === via || has.now !== 'hidden' || (has.soon !== 'hidden' && this.host.madeBy(maker, note.file_id));
 		});
-		const byOther = editor !== null && editor !== row.owner && !itsOwn;
+		// (Whoever has it already gets more of it by a move that no device saw as by any: sharing.ts.)
+		const byOther = editor !== null && editor !== row.owner && !itsOwn && !(editor === UNSEEN && level !== 'hidden');
 		/** Somebody else puts the file in a note: that note counts no more later than now. */
 		const theirs = byOther && via !== undefined && naming.sure.some((note) => note.file_id === via);
 		const quietly = { pending: by.now, loosen_at: this.now() + LIMITS.loosenQuietMs };

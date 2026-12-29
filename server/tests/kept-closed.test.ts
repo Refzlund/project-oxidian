@@ -35,6 +35,17 @@ test('opened by someone else: kept as strict as it was', () => {
 		expect([before, now, after(null, 'other', before, now)]).toEqual([before, now, want]);
 });
 
+test("its owner's own move that no device saw: kept only where nobody could read it", () => {
+	const moved = (had: Kept | null, stood: Standing, now: Standing) => keepClosed(had, { by: 'other', stood, now, until: LATER, unseen: true });
+	expect(moved(null, ruled, open)).toEqual(kept('hidden'));
+	expect(moved(null, ruled, read)).toEqual(kept('hidden'));
+	expect(moved(null, secret, open)).toEqual(kept('hidden', 'private'));
+	expect(moved(null, read, open)).toBeNull();
+	// What somebody else's change kept of it stays, as after any move.
+	expect(moved(kept('read'), read, open)).toEqual(kept('read'));
+	expect(moved(kept('hidden'), read, open)).toEqual(kept('hidden'));
+});
+
 test('kept until it is as strict again by itself, whoever changes it', () => {
 	const had = kept('hidden', 'private');
 	for (const by of ['owner', 'system'] as const) {

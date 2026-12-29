@@ -51,7 +51,9 @@ export const REREAD = Symbol('read again by a newer reader');
 
 /**
  * The editor of a move that no device saw (`CommitOp` `unseen`): its owner moved the file, but Oxidian wasn't there to say what that opens.
- * Stricter applies at once; looser is held until they share it, as for someone else's change (left-closed.ts).
+ * Stricter applies at once; whoever couldn't see it before is kept from it until they share it, as for someone else's change (left-closed.ts).
+ * → KEY: only those. To whoever could, only to read it perhaps, it's a move of its owner's like any other: nothing is shown to them by it.
+ * → KEY: only for what is the mover's own. A move of somebody else's file, or one that touches it, is the mover's change as any (`Files.apply`).
  */
 export const UNSEEN = Symbol('moved where no device saw it');
 
@@ -782,7 +784,7 @@ export class Sharing implements EmbedAccessHost {
 				// Someone else's change once tried to open this up; it stays as strict until the owner says so.
 			} else if (keptClosed && this.leftClosed.waits(fileId, person) !== false) {
 				this.change(fileId, person, prev.level, null, null, 1);
-			} else if (editor === row.owner || editor === null) {
+			} else if (editor === row.owner || editor === null || (editor === UNSEEN && prev.level !== 'hidden')) {
 				// A new file still in its first hold waits that hold again (typing into a note made empty); any other
 				// opening up by its owner, 30 quiet seconds.
 				this.change(fileId, person, prev.level, target, this.now() + (this.newFileHeld(row) ? this.holdOf(row) : LIMITS.loosenQuietMs), 0);
@@ -790,6 +792,8 @@ export class Sharing implements EmbedAccessHost {
 				// Someone else's change (or a reread) during the owner's wait: the wait stands, and it never ends
 				// looser than the owner's own change asked for (see tick). Not the wait for a note that embeds it (no time, and no
 				// device it waits for), unless that is the agent's own: its owner's may close it still, so what opens it by another is held.
+				// After a move of its owner's that no device saw, it ends as open as the new place is: they were to have the file by then.
+				if (editor === UNSEEN) this.change(fileId, person, prev.level, target, prev.loosen_at, 0);
 			} else {
 				// Someone else's change, or a reread: held until the owner shares it as it is now.
 				this.change(fileId, person, prev.level, null, null, 1);
