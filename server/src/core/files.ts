@@ -97,6 +97,15 @@ export class Files {
 	}
 
 	/**
+	 * Leaves out of the log what the round under way wrote for one person about a file (`Sharing.tick`), from `first` to `last`: nobody can have
+	 * read it yet. The file's own line stays as nobody's, `hidden`: it's told to no one, and `asKnown` goes by it.
+	 */
+	takeBack(person: string, fileId: string, first: number, last: number): void {
+		this.sql.run("UPDATE log SET action = 'hidden', person = '' WHERE seq >= ? AND seq <= ? AND person = ? AND file_id = ?", first, last, person, fileId);
+		this.sql.run('DELETE FROM log WHERE seq >= ? AND seq <= ? AND person = ?', first, last, person);
+	}
+
+	/**
 	 * Which of these chunks the reader has to send before a file of theirs can hold them. A chunk being cleaned up counts as
 	 * missing (so it's uploaded again, and a commit can't use it until the clean-up is done); a present one is marked as
 	 * offered, so clean-up leaves it alone for a day.

@@ -947,8 +947,33 @@ export class Sharing implements EmbedAccessHost {
 		}
 	}
 
-	/** Opens up what's due. Each is worked out again from the file as it is now. Returns how many opened. */
+	/** While `tick` goes on: the log's entries that say somebody has a file from now on, first and last, by person and file. */
+	private told: Map<string, [first: number, last: number]> | null = null;
+
+	/**
+	 * Opens up what's due. Each is worked out again from the file as it is now. Returns how many opened.
+	 * → KEY: people are told, and views look, once the round is done: of what is so then. Nothing is read or sent before that, as all of it
+	 *   is one call without a wait in it.
+	 */
 	tick(): number {
+		const failed: unknown[] = [];
+		const opened = this.files.through(() => {
+			this.told = new Map();
+			try {
+				return this.openDue();
+			} catch (error) {
+				// Each one due is written by itself: what was done before this one is news all the same.
+				failed.push(error);
+				return 0;
+			} finally {
+				this.told = null;
+			}
+		});
+		if (failed.length) throw failed[0];
+		return opened;
+	}
+
+	private openDue(): number {
 		// First: what is worked out again below would start its wait anew.
 		let opened = this.embedAccess.tick();
 		const due = this.sql.all<AccessRow>('SELECT * FROM access WHERE loosen_at IS NOT NULL AND loosen_at <= ?', this.now());
@@ -1547,9 +1572,18 @@ export class Sharing implements EmbedAccessHost {
 
 	/** @param was - where it was when they last saw it */
 	private tellPerson(person: string, row: FileRow, has: boolean, was = row.path): void {
-		if (has) this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, person);
-		else this.files.log(row.file_id, 'hidden', was, null, person);
-		this.files.touchClashes(row.file_id, was, person);
+		const { files, told } = this;
+		const key = `${person} ${row.file_id}`;
+		const since = has ? undefined : told?.get(key);
+		if (since) {
+			files.takeBack(person, row.file_id, ...since);
+			told!.delete(key);
+		} else {
+			const first = told && has ? files.head() + 1 : 0;
+			files.log(row.file_id, !has ? 'hidden' : row.kind === 'note' ? 'note' : 'put', has ? row.path : was, null, person);
+			files.touchClashes(row.file_id, was, person);
+			if (told && has) told.set(key, [first, files.head()]);
+		}
 		if (!this.isNote(row)) this.embedAccess.seen(person, row, has);
 		if (!has) this.agentMade.closes(() => [row.file_id]);
 	}
