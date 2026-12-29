@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { online, until, World, type TestDevice } from './harness';
-import { copies } from './saved-meanwhile';
+import { copies, heldLine } from './saved-meanwhile';
 
 /*
 	──────────────────────────────
@@ -13,6 +13,7 @@ import { copies } from './saved-meanwhile';
 setDefaultTimeout(60_000);
 
 const NOTE = 'Note.md';
+const RENAMED = 'Renamed.md';
 const START = '# Budget\n\nRent is 100.\n\nA line between.\n\nFood is 7.\n';
 const HIS = 'His line, which nobody took out.';
 const MORE = 'More of his.';
@@ -23,6 +24,8 @@ const withHis = (text: string) => text.replace('Rent is 100.\n', `Rent is 100.\n
 let world: World;
 let arthur: TestDevice;
 let basia: TestDevice;
+/** Holds what the server says to Basia's device, and lets it all through, in order. */
+let line: { hold(): void; release(): void };
 afterEach(() => world.stop());
 
 /** Where something waits until it's let go. */
@@ -43,7 +46,9 @@ async function sharing(): Promise<void> {
 	world = new World();
 	arthur = await world.setup('Arthur');
 	await online(arthur);
-	basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia');
+	const held = heldLine();
+	line = held;
+	basia = await world.join(await arthur.engine.api.invite('person'), 'Basia', "Basia's laptop", 'Basia', { socket: held.socket });
 	await online(basia);
 	arthur.fs.put(NOTE, START);
 	await world.settle();
@@ -61,7 +66,7 @@ function asRead(then: () => Promise<void> | void, before?: () => Promise<void> |
 	};
 }
 
-const textOf = (d: TestDevice) => d.fs.text(NOTE)!;
+const textOf = (d: TestDevice, path = NOTE) => d.fs.text(path)!;
 function writes(d: TestDevice, edit: (text: string) => string): void {
 	d.fs.put(NOTE, edit(textOf(d)));
 	d.engine.fileChanged(NOTE);
@@ -72,8 +77,8 @@ const agreed = () => [...basia.store.data].find(([key]) => key.startsWith('text:
 async function allHave(...lines: string[]): Promise<void> {
 	await world.settle();
 	for (const d of [arthur, basia]) {
-		expect(lines.map((line) => [line, textOf(d).split(line).length - 1])).toEqual(lines.map((line) => [line, 1]));
-		expect(copies(d)).toEqual([]);
+		const [path, ...more] = [...d.fs.files.keys()].filter((path) => path === NOTE || path === RENAMED);
+		expect([lines.map((line) => [line, textOf(d, path).split(line).length - 1]), more, copies(d)]).toEqual([lines.map((line) => [line, 1]), [], []]);
 	}
 }
 
@@ -112,6 +117,8 @@ describe('she opens a note just as a program saved it, and his line arrives befo
 		};
 		read.letGo();
 		await until(() => isOpen() || records.reached);
+		// (Before he has the program's line, his at that place would be a conflict.)
+		await until(() => textOf(arthur).includes(PROGRAM));
 		writes(arthur, (text) => text.replace('Food is 7.\n', `Food is 7.\n${MORE}\n`));
 		if (!isOpen()) await until(() => textOf(basia).includes(MORE));
 		records.letGo();
@@ -132,6 +139,86 @@ describe('she opens a note just as a program saved it, and his line arrives befo
 			read.letGo();
 			const live = (await note)!;
 			expect(live.text.toString()).toContain(LATER);
+			live.close(() => textOf(basia));
+			await allHave(HIS, PROGRAM, LATER);
+		});
+
+	const hers = async () => {
+		await basia.fs.rename(NOTE, RENAMED);
+		basia.engine.fileRenamed(NOTE, RENAMED);
+	};
+	const his = async () => {
+		await arthur.fs.rename(NOTE, RENAMED);
+		arthur.engine.fileRenamed(NOTE, RENAMED);
+		await until(() => basia.fs.files.has(RENAMED));
+	};
+	for (const [who, renames, isThrough] of [
+		['she renames it', hers, true],
+		['she renames it that moment', hers, false],
+		['he renames it', his, true]
+	] as const)
+		test(`and ${who}: it stays, under the new name`, async () => {
+			const { note, read } = await opening();
+			await renames();
+			if (isThrough) await until(() => arthur.fs.files.has(RENAMED) && basia.engine.fileIdOf(RENAMED) !== null);
+			read.letGo();
+			// (By its old name there's no such note any more. Obsidian's pane has the new one by then, and sync opens that.)
+			(await note)?.release();
+			await basia.engine.idle();
+			const live = (await basia.engine.openNote(RENAMED))!;
+			expect(live.text.toString()).toContain(HIS);
+			live.close(() => textOf(basia, RENAMED));
+			await allHave(HIS, PROGRAM);
+			expect([arthur, basia].map((d) => d.fs.files.has(NOTE))).toEqual([false, false]);
+		});
+
+	test('and a second pane of it is quicker: what she types there stays too, before it is saved and after', async () => {
+		const { note, read } = await opening();
+		const other = (await basia.engine.openNote(NOTE))!;
+		other.text.insert(other.text.length, 'She types.\n');
+		const saved = textOf(basia);
+		basia.fs.put(NOTE, other.text.toString());
+		basia.engine.savedLive(other.fileId, saved, other.text.toString());
+		other.text.insert(other.text.length, 'She types on.\n');
+
+		read.letGo();
+		const live = (await note)!;
+		for (const pane of [live, other]) for (const line of [HIS, PROGRAM, 'She types.', 'She types on.']) expect(pane.text.toString()).toContain(line);
+		const end = other.text.toString();
+		basia.fs.put(NOTE, end);
+		live.close(() => end);
+		other.close(() => end);
+		await allHave(HIS, PROGRAM, 'She types.', 'She types on.');
+	});
+});
+
+describe('her phone stands still as she opens a note that a program just saved, and goes on once he wrote in it and the program saved it again', () => {
+	for (const first of ['what he wrote comes first', 'the opening goes on first'])
+		test(`${first}: the note opens, with all of it`, async () => {
+			await sharing();
+			const read = new Gate();
+			asRead(() => (read.reached ? undefined : read.wait()));
+			basia.fs.put(NOTE, `${START}${PROGRAM}\n`);
+			const note = basia.engine.openNote(NOTE);
+			await until(() => read.reached);
+			line.hold();
+			writes(arthur, withHis);
+			await arthur.engine.idle();
+			basia.fs.put(NOTE, `${textOf(basia)}${LATER}\n`);
+
+			const goesOn = performance.now();
+			basia.engine.nudge();
+			basia.engine.fileChanged(NOTE);
+			if (first === 'what he wrote comes first') {
+				line.release();
+				await until(() => textOf(basia).includes(HIS));
+			}
+			read.letGo();
+			const live = (await note)!;
+			expect(performance.now() - goesOn).toBeLessThan(5_000);
+			for (const line of [PROGRAM, LATER]) expect(live.text.toString()).toContain(line);
+			line.release();
+			await until(() => live.text.toString().includes(HIS));
 			live.close(() => textOf(basia));
 			await allHave(HIS, PROGRAM, LATER);
 		});

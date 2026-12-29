@@ -58,13 +58,13 @@ async function textIn(ctx: Ctx, path: string, fileId: string): Promise<string> {
  *   once more after that: what is agreed on later than this only has more in common, and merges.
  * @param disk - what was read from the file
  * @param before - what was agreed on before `disk` was read, at the last try: that merges as well, at worst with a conflict copy too many
- * @returns null: the file holds something else by now. It's to be read again, with what it is compared with
+ * @returns null: the file holds something else by now, or is gone (moved, it was written under its new name). It's to be read again, with what it is
+ *   compared with
  */
 async function agreedWith(ctx: Ctx, path: string, fileId: string, disk: string, before?: string): Promise<string | null> {
 	if (before !== undefined) return before;
 	const last = (await agreed(ctx, fileId)) ?? '';
-	// (Gone meanwhile, its own event sees to that.)
-	return !(await ctx.fs.stat(path)) || (await ctx.fs.readText(path)) === disk ? last : null;
+	return (await ctx.fs.stat(path)) && (await ctx.fs.readText(path)) === disk ? last : null;
 }
 
 /** Writes a note that has no record here yet, as `VaultFs.replaceText`. */
@@ -161,7 +161,7 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false, tri
 	const last = await agreedWith(ctx, path, rec.fileId, text, before);
 	if (last === null) {
 		const now = await ctx.fs.stat(path);
-		// (Opened meanwhile, the file is the editor's, and the opening reads in what was saved before that.)
+		// (Opened meanwhile, the file is the editor's, and the opening reads in what was saved before that. Gone, its own event sees to it.)
 		return now && !ctx.held.has(rec.fileId) ? readIn(ctx, path, now, true, tries - 1) : undefined;
 	}
 	const saved = await savedBy(ctx, path, rec.fileId, text, last);
