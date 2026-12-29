@@ -1258,6 +1258,52 @@ describe('sending: drafts', () => {
 		publisher.leave()
 	})
 
+	test.each(['given up', 'put down', 'gone by itself'] as const)('everybody goes while the file is read, and the pointer goes on: what waited of it with something in hand never goes (%s)', (how) => {
+		const { sent, source, clock, publisher, move, goes } = publishing()
+		source.body = { x: 1 }
+		publisher.nudge()
+		source.waitsFor = 'unread'
+		clock.advance(10)
+		move([2, 1])
+		// (Two so close that the second waits as the latest.)
+		clock.advance(1)
+		move([2.5, 1])
+		clock.advance(50)
+		goes()
+		move([3, 1])
+		clock.advance(50)
+		source.body = null
+		if (how === 'given up') publisher.cancel()
+		else if (how === 'put down') publisher.drop({ x: 3 })
+		source.waitsFor = null
+		publisher.changed()
+		clock.advance(1000)
+		expect(sent.at(-1)).toMatchObject({ [PLACE_FIELD]: { at: [3, 1] }, [DRAFT_FIELD]: null })
+		expect(alone(sent)).toEqual([])
+		publisher.leave()
+	})
+
+	test('those not heard from are no longer taken to be there, and the pointer goes on: what waited of it with something in hand never goes', () => {
+		const { own, theirs, sent, source, clock, publisher, move } = publishing()
+		removeAwarenessStates(own, [theirs.clientID], 'timeout')
+		own.setLocalState(own.getLocalState())
+		// (18.5 seconds after it was said again.)
+		clock.advance(18_450)
+		source.body = { x: 1 }
+		publisher.nudge()
+		clock.advance(10)
+		move([2, 1])
+		const before = sent.length
+		clock.advance(45)
+		move([3, 1])
+		source.body = null
+		publisher.cancel()
+		clock.advance(1000)
+		expect(sent.length).toBeGreaterThan(before)
+		expect(alone(sent)).toEqual([])
+		publisher.leave()
+	})
+
 	test('while it is withheld the pointer rests, and a run of its own begins after; with nothing in hand it goes on all the while', () => {
 		const { sent, source, clock, publisher, move } = publishing()
 		const across = (...way: number[]) => {

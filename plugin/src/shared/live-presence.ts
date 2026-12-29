@@ -544,6 +544,9 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (alone()) {
 			moving = false
 			unseen = values
+			// (What waits from before they went isn't where it is any more, and may be of what was in hand.)
+			samples = []
+			latest = null
 			return
 		}
 		seeHand()
