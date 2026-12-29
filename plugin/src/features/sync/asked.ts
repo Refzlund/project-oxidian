@@ -402,7 +402,7 @@ export class Asks {
 			await this.unanswer(id)
 			return
 		}
-		const from = `${stat.id} ${stat.mtime} ${stat.size}`
+		const from = nameOf(stat)
 		if (this.asked.get(id)?.from === from) return
 		// Another question under the same name, or one from before: the answer that is there is none to this. Until it's gone, this one isn't taken in.
 		this.asked.delete(id)
@@ -480,7 +480,8 @@ export class Asks {
 		// (Who sees files is asked once they have settled, for each question by itself.)
 		if (asksWho) return null
 		let size = 0
-		for (const path of openOf(asked)) size += isInside(path) ? ((await this.ports.disk.stat(path))?.size ?? 0) : 0
+		// (A link has no size of its own here: what it leads to may be large.)
+		for (const path of openOf(asked).filter(isInside)) size += (await this.ports.disk.stat(path))?.size ?? ((await this.ports.disk.isItself(path)) ? 0 : Infinity)
 		return size <= SMALL_BYTES ? pace : null
 	}
 
@@ -546,10 +547,12 @@ export class Asks {
 		const seen = all.length > 1 && isWanted() ? await this.whoSees(all.map(({ asked }) => asked), found, pace) : null
 		for (const { id, asked, open, ready, look, isThere } of all) {
 			if (!isThere()) continue
+			// → KEY: a look that ended meanwhile isn't in what the server said before, and the last word would go by it. So this one asks again, at once and with the
+			//   others that do. Not here by itself: that takes a request for each, and "nobody" would be told to those after it when it's no longer so.
+			if (all.length > 1 && isAboutFolders(asked) && asked.look !== look) continue
 			await this.alone(id, async () => {
 				const by = look ?? (ready.length === open.length ? await this.recentLook(only(found, ready), lastLook) : null)
-				// (A look that ended since isn't in what the server said before: such a question asks by itself, as the last word goes by that look.)
-				await this.conclude(asked, only(found, ready), look, by, pace, asked.look === look ? seen : null)
+				await this.conclude(asked, only(found, ready), look, by, pace, seen)
 			})
 		}
 	}
@@ -798,8 +801,9 @@ export class Asks {
 			const at = now()
 			const file = `${ASK_FOLDER}/${id}.answer.json`
 			try {
-				// (Taken back meanwhile: nobody would take the answer away until the next question.)
-				if (!(await disk.stat(`${ASK_FOLDER}/${id}.ask.json`))) return
+				// (Taken back meanwhile: nobody would take the answer away until the next question. Or it's the next one that is there, which this doesn't answer.)
+				const ask = await disk.stat(`${ASK_FOLDER}/${id}.ask.json`)
+				if (!ask || nameOf(ask) !== asked.from) return
 				await disk.write(`${file}.part`, JSON.stringify({ version: 1, at, done: last, ...says } satisfies Answer) + '\n')
 				await disk.rename(`${file}.part`, file)
 			} catch (e) {
@@ -817,6 +821,9 @@ const SURE_AT_ONCE: ReadonlySet<FileAnswer['state']> = new Set<FileAnswer['state
 
 /** Whether an answer needs no look: also of a path that can only be a folder, or that is none in the vault. */
 const isSure = (path: string, is: FileAnswer): boolean => SURE_AT_ONCE.has(is.state) || path.endsWith('/') || (is.state === 'refused' && is.reason === 'bad-path')
+
+/** By what a question's file is told from another of the same name. */
+const nameOf = ({ id, mtime, size }: { id: string; mtime: number; size: number }): string => `${id} ${mtime} ${size}`
 
 /** What is known of some paths alone. */
 const only = <Is>(all: ReadonlyMap<string, Is>, paths: readonly string[]): Map<string, Is> => new Map(paths.flatMap((path) => (all.has(path) ? [[path, all.get(path)!] as const] : [])))

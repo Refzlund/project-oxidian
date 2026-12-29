@@ -1421,6 +1421,72 @@ test('what the server said before a look had ended is not the last word by that 
 	expect((await answer('b'))!.files).toEqual({ 'B/': { state: 'folder', others: false, agents: false, agentsWhy: 'private' } })
 })
 
+test('what the server said of several folders is told at once: whoever had a look meanwhile asks again the next time, and holds up no other', async () => {
+	for (const name of ['A', 'B0', 'B1', 'B2']) await fs.mkdir(join(vault, name))
+	// B0 to B2 wait for a look, A comes while that is under way.
+	let look!: () => void
+	held = new Promise((resolve) => (look = resolve))
+	others = () => 'unknown'
+	for (const name of ['B0', 'B1', 'B2']) await ask(name, { paths: [`${name}/`], others: true })
+	await tick()
+	await tick()
+	expect(looks).toBe(1)
+	await ask('A', { paths: ['A/'], others: true })
+	await tick()
+	const { asked } = asks as unknown as { asked: Map<string, { look: unknown; next: number }> }
+	for (const one of asked.values()) one.next = 0
+
+	others = () => false
+	seen = []
+	/** What A/'s answer said when each request went. */
+	const doneThen: boolean[] = []
+	const real = ports()
+	const engine = real.engine()!
+	const slow: typeof engine.othersSee = async (paths) => {
+		doneThen.push(!!(await answer('A'))?.done)
+		const says = await engine.othersSee(paths)
+		if (seen.length === 1) {
+			look()
+			await until(() => asked.get('B2')!.look)
+		} else others = () => true
+		return says
+	}
+	;(asks as unknown as { ports: AskPorts }).ports.engine = () => ({ ...engine, othersSee: slow })
+	await tick()
+	expect(seen.map((paths) => paths.map(({ path }) => path))).toEqual([['B0/', 'B1/', 'B2/', 'A/']])
+	expect((await answer('A'))!).toMatchObject({ done: true, files: { 'A/': { others: false } } })
+	await tick()
+	// (In one request again, after A/ had its answer.)
+	expect(seen.slice(1).map((paths) => paths.length)).toEqual([3])
+	expect(doneThen).toEqual([false, true])
+	for (const name of ['B0', 'B1', 'B2']) expect((await answer(name))!.done).toBe(true)
+})
+
+test('the answer to a question is not written once another one lies there by its name, also before that is taken in', async () => {
+	let say!: (is: AtServer) => void
+	at = () => new Promise((resolve) => (say = resolve))
+	await ask('q', { paths: ['x.md'] })
+	const first = tick()
+	await until(() => say)
+	await fs.rm(join(folder(), 'q.answer.json'), { force: true })
+	await ask('q', { paths: ['x.md', 'y.md'] })
+	say(synced('old'))
+	await first
+	expect(await answer('q')).toBeNull()
+	at = () => synced('new')
+	await tick()
+	expect((await answer('q'))!).toMatchObject({ done: true, files: { 'x.md': synced('new'), 'y.md': synced('new') } })
+})
+
+test('a link shares no request: what it leads to may be large', async () => {
+	at = () => synced()
+	const real = ports()
+	asks = new Asks({ ...real, disk: { ...real.disk, isItself: async (path) => path !== 'link.md' } })
+	for (const name of ['link', 'a', 'b']) await ask(name, { paths: [`${name}.md`] })
+	await tick()
+	expect(alongs).toHaveLength(2)
+})
+
 test('an old answer is taken away before a question by its name is taken in, also one from before, and also when that fails at first', async () => {
 	const old = JSON.stringify({ version: 1, at: 1, done: true, files: { 'x.md': synced('old') } })
 	const real = ports()
