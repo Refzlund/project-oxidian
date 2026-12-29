@@ -1,5 +1,12 @@
 # @oxidian/relay
 
+## 0.1.21
+
+### Patch Changes
+
+- Updated dependencies [ed6088f]
+  - @oxidian/protocol@0.7.10
+
 ## 0.1.20
 
 ### Patch Changes

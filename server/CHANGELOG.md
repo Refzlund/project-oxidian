@@ -1,5 +1,23 @@
 # @oxidian/server
 
+## 0.11.19
+
+### Patch Changes
+
+- ed6088f: A file that a device moves out of a Private folder before it has caught up with your other devices waits under "Held back from others" until you share it.
+- Updated dependencies [ed6088f]
+  - @oxidian/protocol@0.7.10
+  - @oxidian/sync-client@0.6.18
+  - @oxidian/access@0.1.21
+  - @oxidian/cli@0.5.20
+  - @oxidian/content@0.1.21
+  - @oxidian/filters@0.1.21
+  - @oxidian/metadata@0.1.21
+  - @oxidian/notes@0.1.21
+  - @oxidian/paths@0.1.21
+  - @oxidian/drawing@0.2.18
+  - @oxidian/calendar@0.1.21
+
 ## 0.11.18
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @oxidian/protocol
 
+## 0.7.10
+
+### Patch Changes
+
+- ed6088f: A file that a device moves out of a Private folder before it has caught up with your other devices waits under "Held back from others" until you share it.
+
 ## 0.7.9
 
 ### Patch Changes
