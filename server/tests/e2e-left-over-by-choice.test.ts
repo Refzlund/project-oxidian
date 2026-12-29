@@ -372,7 +372,7 @@ describe('a file that another program keeps open', () => {
 		await end(basia);
 	}, 60_000);
 
-	const AGAIN: Record<string, (basia: Run) => Promise<Run>> = {
+	const AGAIN: Record<string, (basia: Run, clock: { ahead: number }) => Promise<Run>> = {
 		'at the next start': (basia) => whileClosed(basia, () => {}),
 		'when that program saves it': async (basia) => {
 			basia.fs.put(path, FILES[path]);
@@ -381,6 +381,10 @@ describe('a file that another program keeps open', () => {
 		},
 		'when she chooses anew, be it for another folder': async (basia) => {
 			await basia.engine.setDeviceMode('Keep', 'demand');
+			return basia;
+		},
+		'when the clock is set back': async (basia, clock) => {
+			clock.ahead -= 24 * 60 * MINUTE;
 			return basia;
 		}
 	};
@@ -397,7 +401,7 @@ describe('a file that another program keeps open', () => {
 			lock.letGo();
 			await settle(on, basia);
 			expect(Object.keys(has(basia))).toEqual(['Keep/x.md', path]);
-			basia = await act(basia);
+			basia = await act(basia, clock);
 			await settle(on, basia);
 			expect([has(basia), has(on.arthur)]).toEqual([X, WHOLE]);
 			await end(basia);

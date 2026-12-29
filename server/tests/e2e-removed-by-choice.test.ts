@@ -153,6 +153,27 @@ describe('another program has the file open', () => {
 		await end(basia);
 	});
 
+	test('so that it cannot even be looked at as she chooses: she is told so, it goes once that lets go of it, and he keeps his', async () => {
+		let held = false;
+		const basia = startFrom(on.whole, on.pairing, (disk, power, engine) => {
+			const vault = steppedVault(disk, power, engine);
+			return Object.assign(vault, {
+				async stat(at: string) {
+					if (held && at === path) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+					return disk.stat(at);
+				}
+			});
+		});
+		await basia.ready;
+		held = true;
+		const { removed, kept } = await chooses(basia);
+		expect([removed.includes(path), kept, hers(basia)]).toEqual([false, [{ path, reason: 'locked' }], [path]]);
+		held = false;
+		await settle(on, basia);
+		expect([hers(basia), his()]).toEqual([[], FILES]);
+		await end(basia);
+	});
+
 	test('and an older Oxidian ended as it was removing it: sync starts all the same, and it goes later', async () => {
 		const lock = locked(path);
 		const basia = startFrom(await leftBehind(path), on.pairing, lock.vault);
@@ -220,6 +241,25 @@ for (const path of PATHS)
 			saves(left, path);
 			const { basia, told } = await toldOf(left);
 			expect([hers(basia), beside(basia), told, his()]).toEqual([[], { [path]: SAVED[path] }, [`${path} in .oxidian/unsaved/${path}`], FILES]);
+			await end(basia);
+		});
+
+		test('and another program saves it right before it goes: what was saved is kept beside her vault, and she is told', async () => {
+			let isSaved = false;
+			const run = startFrom(await leftBehind(path), on.pairing, (disk, power, engine) => {
+				const vault = steppedVault(disk, power, engine);
+				return Object.assign(vault, {
+					async readText(at: string) {
+						const text = await disk.readText(at);
+						// (Nothing but the look at what it is reads it before that.)
+						if (at === path && !isSaved) disk.files.set(path, { bytes: new TextEncoder().encode(SAVED[path]), mtime: Date.now() + 5_000 });
+						isSaved ||= at === path;
+						return text;
+					}
+				});
+			});
+			const { basia, told } = await toldOf(on.whole, run);
+			expect([isSaved, hers(basia), beside(basia), told, his()]).toEqual([true, [], { [path]: SAVED[path] }, [`${path} in .oxidian/unsaved/${path}`], FILES]);
 			await end(basia);
 		});
 

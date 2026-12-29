@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { realClock, type Ports } from '@oxidian/sync-client';
+import { until } from './harness';
 import { at, ben, closed, held, hide, hideFile, move, pc, phone, put, start, stop, tell, texts, toldBen, world } from './renaming';
 
 /**
@@ -79,6 +81,23 @@ for (const [what, path, text, isPrivate] of [
 			pc.fs.files.delete(path);
 			pc.engine.fileDeleted(path);
 			await Bun.sleep(1500);
+			put({ [to]: more });
+			pc.engine.fileCreated(to, pc.fs.files.get(to)!.bytes.length);
+			await world.settle(4);
+			await Bun.sleep(1000);
+			await world.settle(4);
+			await seenByHer({ ...OPEN, [to]: more }, { ...OPEN, [to]: more, [path]: text, ...list });
+		}, 30_000);
+
+		test('deleted, and made anew in another folder a while later: a file that was closed to somebody stays closed', async () => {
+			await left();
+			await closed(() => {});
+			// (So long a missing file waits by itself: a moment here.)
+			(pc.engine as unknown as { ports: Ports }).ports.clock = { now: realClock.now, after: (ms, fn) => realClock.after(ms === 10_000 ? 250 : ms, fn) };
+			pc.fs.files.delete(path);
+			pc.engine.fileDeleted(path);
+			await until(() => pc.engine.fileIdOf(path) === null, 10_000);
+			const more = `${text}and a line\nand another\nbut me\n`;
 			put({ [to]: more });
 			pc.engine.fileCreated(to, pc.fs.files.get(to)!.bytes.length);
 			await world.settle(4);
