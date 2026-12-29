@@ -51,6 +51,22 @@ async function textIn(ctx: Ctx, path: string, fileId: string): Promise<string> {
 	return (await ctx.fs.stat(path)) ? ctx.fs.readText(path) : text;
 }
 
+/**
+ * @description What a note's file and its document last had in common, for a merge of what was read from the file.
+ * → KEY: an opening reads a note in beside the queue (`openNote`), which may write that note meanwhile. Compared with what was agreed on after
+ *   `disk` was read, all that came from others in between would read as taken out by her, and go for everyone, with no copy. So the file is read
+ *   once more after that: what is agreed on later than this only has more in common, and merges.
+ * @param disk - what was read from the file
+ * @param before - what was agreed on before `disk` was read, at the last try: that merges as well, at worst with a conflict copy too many
+ * @returns null: the file holds something else by now. It's to be read again, with what it is compared with
+ */
+async function agreedWith(ctx: Ctx, path: string, fileId: string, disk: string, before?: string): Promise<string | null> {
+	if (before !== undefined) return before;
+	const last = (await agreed(ctx, fileId)) ?? '';
+	// (Gone meanwhile, its own event sees to that.)
+	return !(await ctx.fs.stat(path)) || (await ctx.fs.readText(path)) === disk ? last : null;
+}
+
 /** Writes a note that has no record here yet, as `VaultFs.replaceText`. */
 async function putFirst(ctx: Ctx, { path, fileId, version }: Pick<TreeRecord, 'path' | 'fileId' | 'version'>, expected: string | null, text: string): Promise<boolean> {
 	if (ctx.gone) await ctx.gone.comes({ path, fileId, kind: 'note', version, hash: await textHash(text), size: 0 }, text);
@@ -112,11 +128,12 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
  * Brings what a note's file holds, as `stat` says it is, into its document (`syncNoteLocal`). It was there a moment ago: missing as
  * any of these write it, she deleted it since.
  */
-async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Promise<void> {
+async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false, tries = WRITE_TRIES): Promise<void> {
 	const rec = ctx.tree.get(path);
 	if (!byContent && unchanged(rec, stat)) return void ctx.inQuestion.delete(rec!.fileId);
 	if (rec && ctx.letGo.has(rec.fileId)) return writeNote(ctx, rec.fileId);
 	if (await ctx.leaving.stillWaits(path, stat)) return;
+	const before = rec && tries === 1 ? ((await agreed(ctx, rec.fileId)) ?? '') : undefined;
 	const text = rec ? await textIn(ctx, path, rec.fileId) : await ctx.fs.readText(path);
 	const hash = await textHash(text);
 	if (!rec) {
@@ -141,7 +158,12 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false): Pr
 	// reset) would read as an empty document, and the disk's edit merged into it would send the whole text again:
 	// the server's state comes first. Offline, that throws, and the edit waits for the next look.
 	if (!(await ctx.notes.hasState(rec.fileId))) await ctx.notes.sync(rec.fileId);
-	const last = (await agreed(ctx, rec.fileId)) ?? '';
+	const last = await agreedWith(ctx, path, rec.fileId, text, before);
+	if (last === null) {
+		const now = await ctx.fs.stat(path);
+		// (Opened meanwhile, the file is the editor's, and the opening reads in what was saved before that.)
+		return now && !ctx.held.has(rec.fileId) ? readIn(ctx, path, now, true, tries - 1) : undefined;
+	}
 	const saved = await savedBy(ctx, path, rec.fileId, text, last);
 	const texts = await ctx.notes.texts(rec.fileId);
 	const current = joinTexts(texts);
@@ -598,13 +620,13 @@ export async function writeNote(ctx: Ctx, fileId: string, file?: FileMeta, how: 
 	if (at !== undefined && (await ctx.fs.stat(at)) && ctx.waitsForMove(at, fileId, () => writeNote(ctx, fileId, file, how))) return;
 	const letGo = ctx.letGo.get(fileId);
 	let next: WriteHow | null = { ...letGo?.(), ...how };
-	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next);
+	for (let i = 0; i < WRITE_TRIES && next; i++) next = await writeOnce(ctx, fileId, file, next, i === WRITE_TRIES - 1);
 	// (Unless it was opened and let go again meanwhile.)
 	if (ctx.letGo.get(fileId) === letGo) ctx.letGo.delete(fileId);
 }
 
-/** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. */
-async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow): Promise<WriteHow | null> {
+/** `writeNote`, once. Returns null when it's done, or how to try again: the file was saved since it was read. `isLast`: that there is no other try. */
+async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, how: WriteHow, isLast: boolean): Promise<WriteHow | null> {
 	const { docWins = false, leaving = false, wanted = false, letsGo = false, base, editor, own } = how;
 	const rec = ctx.tree.byFile(fileId);
 	const path = rec?.path ?? file?.path;
@@ -628,6 +650,7 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 	// next to the moved file. The move's own change, read back from the server's log, writes it where it went.
 	if (!stat && rec && ctx.movingFrom(path)) return null;
 	if (!stat && rec && (await ctx.comesLater(path, true))) return null;
+	const before = isLast ? ((await agreed(ctx, fileId)) ?? '') : undefined;
 	const disk = stat ? await (rec ? textIn(ctx, path, fileId) : ctx.fs.readText(path)) : null;
 	// Already the same text: no write, so a note that was only looked at keeps its modified time (and its place
 	// in "recently changed" lists). Closing an editor lands here for every note opened without editing.
@@ -667,7 +690,9 @@ async function writeOnce(ctx: Ctx, fileId: string, file: FileMeta | undefined, h
 		return null;
 	}
 	// Tried again, it merges against what this try took into the document, no longer against `base`.
-	const saved = await savedBy(ctx, path, fileId, disk, asked?.had ?? base ?? (await agreed(ctx, fileId)) ?? '');
+	const last = asked?.had ?? base ?? (await agreedWith(ctx, path, fileId, disk, before));
+	if (last === null) return how;
+	const saved = await savedBy(ctx, path, fileId, disk, last);
 	const texts = await ctx.notes.texts(fileId);
 	return (await mergeIntoDoc(ctx, path, { ...rec, version }, texts, saved, joinTexts(texts))) ? null : { ...how, base: undefined };
 }
