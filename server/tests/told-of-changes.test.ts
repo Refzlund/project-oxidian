@@ -223,3 +223,25 @@ test('a conflict copy of a deleted file is known as one by the name that file ha
 	v.quiet();
 	expect(v.core.snapshot(basia).files.map((file) => file.path)).toEqual(['Site/b (conflict Anna 2027-01-15 0800).md']);
 });
+
+test('a file that is moved and replaced by another one at once is told as gone to those who had it', () => {
+	const v = vault();
+	const basia = v.join('Basia');
+	const put = (path: string, chunk: string, over: { fileId?: string; base: number | null } = { base: null }): CommitOp => {
+		v.core.chunkPresent(v.anna, chunk, 100);
+		return { op: 'put', path, ...over, hash: `all of ${chunk}`, size: 100, mtime: 1, chunks: [{ hash: chunk, size: 100 }] };
+	};
+	v.commit(v.anna, v.note('Site/a.md'), put('Other/x.png', 'x'), put('Kept/y.png', 'y'));
+	v.core.setPathSetting(v.anna, 'folder', 'Kept', 'hidden');
+	v.quiet();
+	const site = v.access([{ path: 'Site', level: 'edit' }]);
+	const other = v.access([{ path: 'Other', level: 'edit' }]);
+	v.commit(v.anna, v.remove('Kept/y.png'));
+	v.quiet();
+	for (const who of [basia, site, other]) v.told(who);
+
+	const { fileId, version } = v.at('Other/x.png');
+	v.commit(v.anna, v.move('Other/x.png', 'Site/x.png'), put('Site/x.png', 'y', { fileId, base: version + 1 }));
+	expect(v.at('Site/x.png').fileId).not.toBe(fileId);
+	expect([v.told(basia).says, v.told(site).says.filter((line) => line.startsWith('delete')), v.told(other).compares]).toEqual([['rename Site/x.png', 'delete Site/x.png'], [], true]);
+});

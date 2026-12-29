@@ -306,7 +306,9 @@ export class Files {
 		this.hold = hold;
 		this.device = device;
 		this.ownerCloses = null;
-		const deletes = ops.length > 1 ? ops.flatMap((op) => (op.op === 'delete' ? [op.fileId] : [])) : [];
+		// (A `put` may take the file there away, too, once an op before it has moved that: see `put`.)
+		const moves = ops.some((op) => op.op === 'rename' || op.op === 'folder');
+		const deletes = ops.length > 1 ? ops.flatMap((op) => (op.op === 'delete' || (moves && op.op === 'put' && op.fileId) ? [op.fileId!] : [])) : [];
 		const accesses = deletes.length ? this.agents.notEnded() : [];
 		this.sawFirst = accesses.length ? new Map(deletes.map((fileId) => [fileId, this.seenByAccesses(getFile(this.sql, fileId), accesses)])) : null;
 		return ops.map((op, i) => {
