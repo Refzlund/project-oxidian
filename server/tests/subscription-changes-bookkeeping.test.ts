@@ -204,6 +204,8 @@ describe('a look at many files of one view', () => {
 		const since = core.subscription(p, 'cal', undefined, had.version);
 		expect([since.since, paths(since.items)]).toEqual([undefined, ['Calendar/z.md']]);
 		const now = core.subscription(p, 'cal').version;
+		// (One version for all of them.)
+		expect(now).toBe(had.version + 1);
 		expect(core.subscription(p, 'cal', undefined, now)).toMatchObject({ since: now, items: [], removed: [] });
 	});
 

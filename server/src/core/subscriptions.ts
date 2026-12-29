@@ -96,8 +96,8 @@ export const NAMES_DUE = 10;
 
 	→ KEY: a save changes no name. It looks up the note's own aliases, and only when what it says of itself changed.
 	→ NOTE: an older server ignores these rows, and drops a subscription's when it registers it again. It doesn't add the
-	  names of what it works out: after a server was rolled back and brought forward, a note saved in between may keep its
-	  answer until it, or the view, changes, as every note did before.
+	  names of what it works out: after a server was rolled back and brought forward, a note saved in between, or one whose link's
+	  target changed in between, may keep its answer until it, the target or the view changes, as every note did before.
 */
 const PLACE = 'place:';
 const LINK = 'link:';

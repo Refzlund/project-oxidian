@@ -756,6 +756,23 @@ function reported(during: () => void): string[] {
 	return said;
 }
 
+test('a look that fails shortly before a view’s midnight is made again at midnight', () => {
+	const { core, anna, note, wait, waitUntil, settle, due } = vault();
+	settle();
+	core.subscribe(anna, view('Due == today() || Group.asFile()'));
+	note('People/Bo.md', group('Family'));
+	waitUntil('2027-01-15T23:40:00Z');
+	note('Family.md');
+	const { subs } = core as unknown as { subs: { evaluate: (sub: unknown, row: { path: string }) => unknown } };
+	const real = subs.evaluate.bind(subs);
+	subs.evaluate = (sub, row) => {
+		if (row.path === 'People/Bo.md') throw new Error('it fails');
+		return real(sub, row);
+	};
+	expect(reported(() => wait())).toHaveLength(1);
+	expect(due()).toBe(Date.parse('2027-01-16T00:00:00Z'));
+});
+
 test('a look that fails leaves its view as it was, and it is looked at again later; the others have their turns', () => {
 	const { core, sql, anna, note, wait, settle, stands, looks, due } = vault();
 	for (let i = 0; i < 6; i++) note(`People/${i}.md`, group('Family'));
