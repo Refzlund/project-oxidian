@@ -92,6 +92,14 @@ describe('editing', () => {
 		expect(fromClipboard('{"a":1}')).toBeNull()
 	})
 
+	// (mutant: pasted as shapes, and from then on nothing of that drawing could be saved)
+	test('a copy nested too deep to be written into a drawing is other text; one that is written there is pasted', () => {
+		const nested = (steps: number) => toClipboard([rect('a')]).replace('"id":"a"', `"id":"a","more":${'['.repeat(steps)}${']'.repeat(steps)}`)
+		expect(fromClipboard(nested(50_000))).toBeNull()
+		expect(commentsFromClipboard(nested(50_000).replace('"elements"', '"comments":{"pins":[],"lines":[]},"elements"'))).toBeNull()
+		expect(fromClipboard(nested(1000))?.map((el) => el.id)).toEqual(['a'])
+	})
+
 	test('history', () => {
 		const h = new History<number>()
 		h.push(1)

@@ -1,4 +1,5 @@
 import { longestRising } from '@oxidian/content';
+import { readLine } from './line';
 import { isElement, type DrawingElement } from './model';
 
 /*
@@ -65,7 +66,7 @@ function idOf(line: string): string | null {
 
 function elementOf(line: string): DrawingElement | null {
 	try {
-		const value: unknown = JSON.parse(line);
+		const value: unknown = readLine(line);
 		return isElement(value) ? value : null;
 	} catch (error) {
 		// (Broken by a merge, or typed in by hand: `ParsedDrawing.broken` keeps it.)

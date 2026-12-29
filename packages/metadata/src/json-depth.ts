@@ -29,6 +29,26 @@ export function nestedTooDeep(json: string): boolean {
 
 const [QUOTE, LIST, LIST_END, OBJECT, OBJECT_END] = [...'"[]{}'].map((c) => c.charCodeAt(0));
 
+const holdsMore = (value: unknown): value is object => typeof value === 'object' && value !== null;
+
+/**
+ * @description What still counts of a line of a block that is nested too deep to be written again: its fields that hold no list or
+ *   object in another. Nothing of a line that isn't JSON.
+ * @example flatFields('{"version":2,"day":[100,240],"more":[[]]}') // { version: 2, day: [100, 240] }
+ */
+export function flatFields(json: string): Record<string, unknown> {
+	let value: unknown;
+	try {
+		value = JSON.parse(json);
+	} catch (e) {
+		// RECOVER: half a line, which says nothing.
+		if (e instanceof SyntaxError) return {};
+		throw e;
+	}
+	if (!holdsMore(value)) return {};
+	return Object.fromEntries(Object.entries(value).filter(([, field]) => !(holdsMore(field) && Object.values(field).some(holdsMore))));
+}
+
 /** Where the text in quotes that starts at `from` ends: its closing quote, or -1 without one. */
 function endOfText(json: string, from: number): number {
 	let end = json.indexOf('"', from + 1);

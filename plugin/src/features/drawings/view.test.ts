@@ -1144,6 +1144,60 @@ describe('two people in one drawing, live', () => {
 		}
 	})
 
+	// (mutant: the line taken for a shape, so that nothing of the drawing could be written)
+	test('a line nested too deep to be written again stays in the note as it is, while two people go on drawing and each saves', async () => {
+		const deep = `{"id":"deep","type":"rectangle","x":0,"y":0,"w":9.999,"h":9, "more":${'['.repeat(50_000)}${']'.repeat(50_000)}}`
+		const lines = (text: string) => text.split('\n').filter((line) => line === deep).length
+		const { a, b } = await pair(noteText([rect]).replace('{"id":"r1"', `${deep}\n{"id":"r1"`))
+		const draw = (p: { session: SessionStandIn }, id: string) => p.session.edit((els) => [...els, { id, type: 'ellipse', x: 5, y: 5, w: 1, h: 1 }])
+		draw(a, 'hers')
+		await Bun.sleep(30)
+		draw(b, 'his')
+		await Bun.sleep(30)
+		await a.view.save()
+		await b.view.save()
+		await settle()
+		for (const text of [a.ytext.toString(), b.ytext.toString(), a.vault.disk('Sketch'), b.vault.disk('Sketch')]) {
+			expect(elementsIn(text).map((e) => e.id)).toEqual(['r1', 'hers', 'his'])
+			expect(lines(text)).toBe(1)
+		}
+		// Changed by another program while a change here isn't saved yet.
+		const { vault, view, session } = await openView({ Sketch: noteText([rect]).replace('{"id":"r1"', `${deep}\n{"id":"r1"`) }, 'Sketch')
+		draw({ session }, 'mine')
+		vault.outside('Sketch', vault.disk('Sketch').replace('"w":100', '"w":70'))
+		await settle()
+		await view.save()
+		expect(elementsIn(vault.disk('Sketch')).map((e) => [e.id, e.w])).toEqual([['r1', 70], ['mine', 1]])
+		expect(lines(vault.disk('Sketch'))).toBe(1)
+	})
+
+	// (Such lines are written after the shapes. One that isn't there yet, and that both move there at once, each writes anew.)
+	test('a line that can’t be read stays as two people away from each other change, delete and draw, and only once where it stands after the shapes', async () => {
+		const deep = `{"id":"deep","type":"rectangle","x":0,"y":0,"w":9,"h":9,"more":${'['.repeat(50_000)}${']'.repeat(50_000)}}`
+		const half = '{"id":"half","type":"rectangle","x":0,'
+		for (const [kept, isLast] of [[deep, true], [deep, false], [half, true], [half, false]] as const) {
+			const [r1, r2] = [rect, { ...rect, id: 'r2' }].map((el) => JSON.stringify(el))
+			const { a, b, offline, online } = await pair(noteText([rect, { ...rect, id: 'r2' }]).replace(`${r1}\n${r2}`, (isLast ? [r1, r2, kept] : [kept, r1, r2]).join('\n')))
+			const everywhere = () => [a.ytext.toString(), b.ytext.toString(), a.vault.disk('Sketch'), b.vault.disk('Sketch')]
+			const count = (text: string) => text.split('\n').filter((line) => line === kept).length
+			const apart = async (hers: string, his: string, change: (p: typeof a, id: string) => void) => {
+				offline()
+				change(a, hers)
+				change(b, his)
+				await settle()
+				online()
+				await until(() => a.ytext.toString() === b.ytext.toString() && [hers, his].every((id) => shapes(a)[id] && shapes(b)[id]))
+				for (const p of [a, b, a, b]) await p.view.save()
+				await settle()
+				if (isLast) expect(everywhere().map(count)).toEqual([1, 1, 1, 1])
+				expect(Math.min(...everywhere().map(count))).toBeGreaterThan(0)
+			}
+			await apart('hers1', 'his1', (p, id) => p.session.edit((els) => [...(p === a ? els.map((el) => (el.id === 'r1' ? { ...el, x: 5 } : el)) : els.filter((el) => el.id !== 'r2')), { ...rect, id }]))
+			await apart('hers2', 'his2', (p, id) => p.session.edit((els) => [...els, { ...rect, id }]))
+			for (const text of everywhere()) expect(elementsIn(text).map((el) => `${el.id} ${el.x}`).sort()).toEqual(['hers1 0', 'hers2 0', 'his1 0', 'his2 0', 'r1 5'])
+		}
+	})
+
 	/*
 		A view that throws. Up to 0.9.6 an error as another person's text arrived took it as read: the next change here wrote
 		the old drawing over theirs, for everybody. And nothing of the note was stored or sent any more (`LiveText`).

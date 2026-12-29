@@ -1,3 +1,4 @@
+import { nestedTooDeep } from '@oxidian/metadata'
 import { absolutePoints, boundsOf, contains, routeArrow, type LineOf, type Rect } from './geometry'
 import { routeLine } from './routing'
 import { hiddenIdeas, mindOf, withIdeas } from './mindmap'
@@ -717,8 +718,9 @@ export function toClipboard(elements: readonly DrawingElement[], comments?: Clip
 	return JSON.stringify(data)
 }
 
-/** The clipboard's own form, read; null for any other text. */
+/** The clipboard's own form, read; null for any other text, and for one nested too deep: pasted, nothing of the drawing could be saved. */
 function readClipboard(text: string): Record<string, unknown> | null {
+	if (nestedTooDeep(text)) return null
 	try {
 		const data = JSON.parse(text) as Record<string, unknown>
 		return data && data[clipboardKey] === 1 && Array.isArray(data.elements) ? data : null

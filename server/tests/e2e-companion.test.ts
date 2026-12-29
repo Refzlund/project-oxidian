@@ -189,6 +189,21 @@ test('ink: the first stroke makes the day note in the Ink Folder, two phones kee
 	expect((await command({ t: 'ink', day: '2026-12-12', remove: ['zz'] })).body).toEqual({ fileId: null, path: 'Calendar/Handwriting/2026-12-12.md', deleted: false });
 });
 
+test('ink: a line in the day’s note that is nested too deep to be written again stays in it as it is, and the phone goes on writing', async () => {
+	const path = 'Calendar/Handwriting/2026-12-15.md';
+	const deep = `{"id":"deep","type":"stroke","x":1,"y":1,"w":2,"h":2,"size":2,"points":[[0,0,0.5],[2,2,0.5]],"more":${'['.repeat(50_000)}${']'.repeat(50_000)}}`;
+	laptop.fs.put(path, `---\nStart: 2026-12-15\nInk: true\noxidian-drawing: true\n---\n\`\`\`oxidian-drawing\n{"version":1,"day":[100,240]}\n${deep}\n${JSON.stringify(stroke('aaaa1111'))}\n\`\`\`\n`);
+	await world.settle();
+	expect((await command({ t: 'ink', day: '2026-12-15', add: [stroke('bbbb2222', 30)] })).status).toBe(200);
+	await world.settle();
+	expect(parseInkDay(laptop.fs.text(path)!)).toMatchObject({ day: [100, 240], strokes: [{ id: 'aaaa1111' }, { id: 'bbbb2222' }] });
+	expect(laptop.fs.text(path)!.split('\n').filter((line) => line === deep)).toHaveLength(1);
+	// With its other strokes gone, the note isn't: the line is still in it.
+	expect((await command({ t: 'ink', day: '2026-12-15', remove: ['aaaa1111', 'bbbb2222'] })).body).toMatchObject({ deleted: false });
+	await world.settle();
+	expect(laptop.fs.text(path)).toContain(deep);
+});
+
 /** Lists in lists, `steps` of them. */
 const nested = (steps: number): unknown => JSON.parse('['.repeat(steps) + ']'.repeat(steps));
 

@@ -127,6 +127,20 @@ describe("Oxidian's own blocks", () => {
 		for (const other of ['plot', 'chart', 'drawings', 'drawing`']) expect(shows(drawing(image).replace('oxidian-drawing', `oxidian-${other}`))).toEqual(doubted('cat.png'));
 	});
 
+	// (mutant: read as any other line, which the plugin doesn't) The notes beside a PDF are read however deep they go, there too.
+	test('a line nested too deep to be written again is left alone, as half a line is', () => {
+		const more = (steps: number) => `,"more":${'['.repeat(steps)}${']'.repeat(steps)}`;
+		const image = (id: string, src: string) => `{"id":"${id}","type":"image","x":0,"y":0,"w":1,"h":1,"page":1,"map":0,"src":"${src}"`;
+		const [cat, dog] = [image('a', 'cat.png'), `${image('a', 'dog.png')}}`];
+		for (const end of ['', `${more(2000)}}`]) {
+			expect(shows(drawing(cat + end, dog))).toEqual([...doubted('cat.png'), 'dog.png']);
+			// The drawing's own line, with the elements in it; the next one that can be read is its own then.
+			expect(shows(drawing(`{"version":1,"elements":[${cat}}]${end}`, `{"version":1,"elements":[${dog}]}`))).toEqual([...doubted('cat.png'), 'dog.png']);
+		}
+		expect(shows(drawing(`${cat}${more(1400)}}`))).toEqual(['cat.png']);
+		expect(shows(drawing(`${cat}${more(2000)}}`).replace('oxidian-drawing', 'oxidian-pdf'))).toEqual(['cat.png']);
+	});
+
 	test('a fence that isn’t at its line’s start, or is a sample itself', () => {
 		const block = drawing({ type: 'image', src: 'cat.png' });
 		const each = (lead: string, first = lead) => shows(block.replace(/^(?=[`{])/gm, lead).replace(lead, first));

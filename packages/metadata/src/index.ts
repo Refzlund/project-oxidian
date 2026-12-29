@@ -9,4 +9,4 @@ export type { StoredFacts, ViewFacts } from './stored';
 export { FACTS_READER, stamp, storedFacts, viewFacts } from './stored';
 export type { YamlRead } from './frontmatter';
 export { jsonWithin, readYaml } from './frontmatter';
-export { DEEPEST_JSON, nestedTooDeep } from './json-depth';
+export { DEEPEST_JSON, flatFields, nestedTooDeep } from './json-depth';

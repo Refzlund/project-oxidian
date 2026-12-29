@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { DEEPEST_JSON, nestedTooDeep } from './json-depth';
+import { DEEPEST_JSON, flatFields, nestedTooDeep } from './json-depth';
 
 const lists = (steps: number) => '['.repeat(steps) + ']'.repeat(steps);
 /** Objects and lists by turns. */
@@ -31,4 +31,9 @@ test('brackets in a text are only text, whatever quotes and backslashes it has',
 	}
 	// (Cut short, it is no JSON, and is refused as that.)
 	expect(nestedTooDeep(`["${many}`)).toBe(false);
+});
+
+test('of a line nested too deep, the fields that aren’t nested count', () => {
+	expect(flatFields(`{"a":1,"b":null,"c":[1,2],"d":{"e":"f"},"g":[[]],"h":{"i":{}},"j":${lists(5000)}}`)).toEqual({ a: 1, b: null, c: [1, 2], d: { e: 'f' } });
+	for (const nothing of ['{"a":1', '', 'null', '5']) expect(flatFields(nothing)).toEqual({});
 });

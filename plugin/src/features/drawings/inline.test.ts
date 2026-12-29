@@ -126,10 +126,10 @@ const placeholderEngine = { placeholderOf: () => ({ size: 10 }), placeholderMayC
 /**
  * A block in `Plan.md`, with `Plan.md` open in an editor (read-only when asked, or none when `closed`) and
  * comments set up; `live`: the editor a real editor state, `engine`: sync's files on demand, `editing`: it is being edited,
- * `drawingNote`: the text of a drawing note, which this block is the drawing of.
+ * `drawing`: what the block holds, `drawingNote`: the text of a drawing note, which this block is the drawing of.
  */
-async function blockInOpenNote(readOnly = false, closed = false, { live: isLive = false, engine, editing = false, drawingNote }: { live?: boolean; engine?: typeof placeholderEngine; editing?: boolean; drawingNote?: string } = {}) {
-	const onDisk = drawingNote ?? `# Plan\n\n${drawingBlock({ version: 1, elements: [] })}\n`
+async function blockInOpenNote(readOnly = false, closed = false, { live: isLive = false, engine, editing = false, drawingNote, drawing = { version: 1, elements: [] } }: { live?: boolean; engine?: typeof placeholderEngine; editing?: boolean; drawingNote?: string; drawing?: ParsedDrawing } = {}) {
+	const onDisk = drawingNote ?? `# Plan\n\n${drawingBlock(drawing)}\n`
 	const disk = { text: onDisk, writes: 0, takes: 0 }
 	const scopes: string[] = []
 	const cm = editorWith(onDisk, readOnly)
@@ -337,4 +337,13 @@ describe("a drawing block's comment into a note that is only sync's placeholder 
 		await Bun.sleep(5)
 		expect([disk.writes, disk.text]).toEqual([0, onDisk])
 	})
+})
+
+test('a block with a line nested too deep to be written again: what is drawn in it is saved, and the line stays as it is (mutant: the line taken for a shape)', async () => {
+	const deep = `{"id":"deep","type":"rectangle","x":0,"y":0,"w":9,"h":9,"more":${'['.repeat(50_000)}${']'.repeat(50_000)}}`
+	const { disk, session } = await blockInOpenNote(false, true, { editing: true, drawing: { version: 1, elements: [], broken: [deep] } })
+	session.changed({ ...session.drawing, elements: [...session.drawing.elements, { id: 'mine', type: 'ellipse', x: 0, y: 0, w: 1, h: 1 }] })
+	;(session.host as unknown as { done(): void }).done()
+	await Bun.sleep(5)
+	expect(disk.text).toBe(`# Plan\n\n\`\`\`oxidian-drawing\n{"version":1}\n{"id":"mine","type":"ellipse","x":0,"y":0,"w":1,"h":1}\n${deep}\n\`\`\`\n`)
 })

@@ -1,5 +1,6 @@
 import { firstBreak, withBreaksOf } from '@oxidian/content';
 import { frontmatterBlock } from '@oxidian/metadata';
+import { readLine, settingsOf } from './line';
 import { drawingVersion, emptyDrawing, hasWords, isChart, isComment, isElement, textsOf, withoutFormatting, type Drawing, type DrawingElement } from './model';
 import { linesOver } from './record-lines';
 
@@ -105,9 +106,10 @@ export function parseDrawing(source: string): ParsedDrawing {
 		if (!line) continue;
 		let value: unknown;
 		try {
-			value = JSON.parse(line);
+			value = readLine(line);
 		} catch {
 			broken.push(raw.replace(/\r$/, ''));
+			if (!sawHeader) Object.assign(drawing, settingsOf(line));
 			continue;
 		}
 		if (isElement(value)) {

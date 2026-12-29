@@ -1,3 +1,4 @@
+import { nestedTooDeep } from './json-depth';
 import type { OwnLines, OwnMark } from './state';
 
 /*
@@ -80,7 +81,7 @@ export function ownChar(own: OwnLines, c: string, ends: string, closes: boolean,
 	}
 	const line = lineOf(text, own.under);
 	if (line === null || own.seen.length >= SEEN_MAX * SIGN) return false;
-	const value = read(line);
+	const value = read(line, own.kind);
 	if (value) KINDS[own.kind]!(value, own, show, embedsOf);
 	return true;
 }
@@ -91,8 +92,15 @@ function lineOf(text: string, under: OwnLines['under']): string | null {
 	return under === '-' && /^\S/.test(text) ? null : text;
 }
 
-function read(line: string): Json | null {
-	if (!/^\s*\{/.test(line)) return null;
+/** The blocks in which the plugin leaves a line alone that is nested too deep to be written again, as it does half a line. */
+const LEFT_ALONE = new Set(['drawing']);
+
+/**
+ * → NOTE: facts of a note from before lines nested too deep were left alone here say what they said then, until the note is
+ *   edited. Nobody writes such a line, so it isn't worth having every note read again (FACTS_READER).
+ */
+function read(line: string, kind: string): Json | null {
+	if (!/^\s*\{/.test(line) || (LEFT_ALONE.has(kind) && nestedTooDeep(line))) return null;
 	try {
 		const value: unknown = JSON.parse(line);
 		return isRecord(value) ? value : null;
