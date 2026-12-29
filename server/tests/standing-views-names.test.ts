@@ -30,6 +30,8 @@ function vault() {
 		expect(result).toMatchObject({ ok: true });
 		return result as Extract<CommitResult, { ok: true }>;
 	};
+	/** Has the server read the stored views again, as when it starts. */
+	const startAgain = () => void Object.assign(subs, { compiled: new Map(), loaded: false, namesAreKept: false });
 	return {
 		core,
 		sql,
@@ -64,7 +66,12 @@ function vault() {
 		/** Changes the text of every stored filter, and has the server read them again as when it starts. */
 		rewrite: (from: string, to: string) => {
 			sql.run('UPDATE subscriptions SET spec = replace(spec, ?, ?)', from, to);
-			Object.assign(subs, { compiled: new Map(), loaded: false });
+			startAgain();
+		},
+		/** The views as a server from before the names were kept leaves them, for this one to start with. */
+		fromBeforeNames: () => {
+			sql.run('DELETE FROM sub_deps');
+			startAgain();
 		},
 		due: () => sql.all<{ t: number | null }>('SELECT MIN(recheck_at) AS t FROM subscriptions')[0].t
 	};
@@ -196,11 +203,11 @@ test('what somebody may not see makes nobody look, and opening it up does', () =
 });
 
 test('a view from before the names were kept looks once, and knows them from then on', () => {
-	const { core, sql, anna, note, wait, settle, stands, looks } = vault();
+	const { core, anna, note, wait, settle, stands, looks, fromBeforeNames } = vault();
 	note('People/Bo.md', group('Groups/Family'));
 	settle();
 	core.subscribe(anna, FAMILY);
-	sql.run('DELETE FROM sub_deps');
+	fromBeforeNames();
 	note('Groups/Family.md');
 	wait();
 	expect(stands('view').paths).toEqual(['People/Bo.md']);
@@ -508,10 +515,10 @@ test('a tick goes through only so many files, whatever the filter, and the next 
 });
 
 test('views from before the names were kept have their first look one after another, however many names change', () => {
-	const { core, sql, anna, note, wait, looks, due } = vault();
+	const { core, anna, note, wait, looks, due, fromBeforeNames } = vault();
 	const ids = ['a', 'b', 'c', 'd'];
 	for (const id of ids) core.subscribe(anna, { id, filter: 'Kind == "event"' });
-	sql.run('DELETE FROM sub_deps');
+	fromBeforeNames();
 	note('Notes/One.md');
 	wait();
 	for (const id of ids) {
@@ -692,11 +699,11 @@ test('a target that is given the wanted name, or saved, or moved where somebody 
 });
 
 test('a note that asks for a name doesn’t make a view from before the names were kept know them all', () => {
-	const { core, sql, anna, note, wait, settle, stands } = vault();
+	const { core, sql, anna, note, wait, settle, stands, fromBeforeNames } = vault();
 	note('People/Bo.md', group('Family'));
 	settle();
 	core.subscribe(anna, view('Group.asFile()'));
-	sql.run('DELETE FROM sub_deps');
+	fromBeforeNames();
 	// Its look isn't due yet as this one is saved.
 	const { fileId } = note('People/Cy.md');
 	core.widgetCommand(anna, { t: 'set-properties', fileId, set: { Group: '[[Kin]]' } });

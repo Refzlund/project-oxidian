@@ -300,6 +300,11 @@ export class Subscriptions {
 	private readonly vaults = new Map<string, ReaderVault>();
 	private readonly formulas = new Map<string, Record<string, unknown> | undefined>();
 	private readonly budgets = new Map<string, WorkBudget>();
+	/**
+	 * Every subscription's names are known to be kept (NAMES_KNOWN), so none is asked for any more: only one from before they were kept lacks
+	 * them, and a new one has them as it's registered.
+	 */
+	private namesAreKept = false;
 	/** Each note's `textHash` looked up in this batch, by file id; null past `textHashMax`. */
 	private readonly hashes = new Map<string, string | null>();
 	/** The files lenient filters read in this batch, by file id and the path its reader sees (`lenientFileOf`). */
@@ -529,10 +534,11 @@ export class Subscriptions {
 				if (sub) this.lookLater(sub, due, wait);
 			}
 		};
-		const unknown = this.sql.all<{ device_id: string; sub_id: string }>(
+		const unknown = this.namesAreKept ? [] : this.sql.all<{ device_id: string; sub_id: string }>(
 			"SELECT device_id, sub_id FROM subscriptions s WHERE NOT EXISTS (SELECT 1 FROM sub_deps d WHERE d.device_id = s.device_id AND d.sub_id = s.sub_id AND d.file_id = '' AND d.dep_id = ?) ORDER BY rowid",
 			NAMES_KNOWN
 		);
+		this.namesAreKept = !unknown.length;
 		// Always in the same order, so that the next name that changes moves none of them forward.
 		unknown.forEach((d, i) => later([d], [ANY], NAMES_WAIT_MS + i * FIRST_LOOKS_APART_MS));
 		later(names.flatMap((name) => having(NAME + name)), [ANY], NAMES_WAIT_MS);
@@ -744,6 +750,7 @@ export class Subscriptions {
 		if (stale) {
 			this.compiled.clear();
 			this.loaded = false;
+			this.namesAreKept = false;
 		}
 		return out;
 	}
