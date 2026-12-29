@@ -93,19 +93,24 @@ export async function lastRead(ctx: Ctx, path: string): Promise<string> {
  *   note is held by then, so nothing else reads that in, and an editor bound to the document would take it out again.
  * → GOTCHA: merged against what was read before. Others' changes may be in the document by then, and aren't in the file (a
  *   held note's isn't written): against anything newer they would read as taken out.
+ * → GOTCHA: a program may take the file away for a moment as it saves. What it saved may be in no document then, and once it's back nobody
+ *   would read it in: a note that is open isn't looked at. So the note opens when its file is there again.
  * @param last - what was read in from the file before (`lastRead`)
  * → KEY: not another file that may have been put there: then the note isn't opened, and the file is looked at by itself (`putOver`).
+ * @returns false when it isn't to be opened now: for that, or as its file isn't there
  * @throws as `syncNoteLocal` does, when it may make no conflict copy now
  */
-export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise<void> {
+export async function readSaved(ctx: Ctx, fileId: string, last: string): Promise<boolean> {
 	for (;;) {
 		const rec = ctx.tree.byFile(fileId);
-		// (Deleted, or moved: its own event sees to that.)
 		const stat = rec && (await ctx.fs.stat(rec.path));
-		if (!rec || !stat) return;
+		if (!rec || !stat) return false;
 		const disk = await textIn(ctx, rec.path, fileId);
-		if (disk === last) return;
-		if ((await ctx.mayBe.elsewhere(rec, { hash: await textHash(disk), size: disk.length, text: disk })).length) return void ctx.inQuestion.set(fileId, { text: disk, had: last, putAt: stat.mtime });
+		if (disk === last) return true;
+		if ((await ctx.mayBe.elsewhere(rec, { hash: await textHash(disk), size: disk.length, text: disk })).length) {
+			ctx.inQuestion.set(fileId, { text: disk, had: last, putAt: stat.mtime });
+			return false;
+		}
 		await ctx.mayBe.textReplaced(rec, disk, last);
 		const saved = await savedBy(ctx, rec.path, fileId, disk, last);
 		const texts = await ctx.notes.texts(fileId);
@@ -165,8 +170,9 @@ async function readIn(ctx: Ctx, path: string, stat: Stat, byContent = false, tri
 	const last = await agreedWith(ctx, path, rec.fileId, text, before);
 	if (last === null) {
 		const now = await ctx.fs.stat(path);
-		// (Gone, its own event sees to it.)
-		return now ? readIn(ctx, path, now, true, tries - 1) : undefined;
+		// (Gone: what it held wasn't read in. The queue looks again as the file's own event comes, and an opening has
+		// `readSaved` to see whether it's back. Opened meanwhile, it's as below.)
+		return now && !ctx.held.has(rec.fileId) ? readIn(ctx, path, now, true, tries - 1) : undefined;
 	}
 	const saved = await savedBy(ctx, path, rec.fileId, text, last);
 	const texts = await ctx.notes.texts(rec.fileId);

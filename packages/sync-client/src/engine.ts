@@ -7953,22 +7953,23 @@ export class SyncEngine {
 		const read = await this.takenIn(path, async () => {
 			await syncNoteLocal(this.ctx, path, true);
 			last = await lastRead(this.ctx, path);
+			return true;
 		});
 		return read ? last : null;
 	}
 
-	/** Reads a note's file in for its opening. False when that can't be now: the note isn't opened. */
-	private async takenIn(path: string, read: () => Promise<void>): Promise<boolean> {
+	/** Reads a note's file in for its opening. False when that can't be now (`read` may say so too): the note isn't opened. */
+	private async takenIn(path: string, read: () => Promise<boolean>): Promise<boolean> {
 		try {
 			try {
-				await read();
+				return await read();
 			} catch (e) {
 				if (!(e instanceof ConflictCapError && e.kind === 'pass')) throw e;
 				// This pass already made its copies, but the person opening one file can't be a loop: its copy is made now.
 				const made = this.ctx.conflicts;
 				this.ctx.conflicts = 0;
 				try {
-					await read();
+					return await read();
 				} finally {
 					this.ctx.conflicts = made + this.ctx.conflicts;
 				}
@@ -7984,7 +7985,6 @@ export class SyncEngine {
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e), path });
 			return false;
 		}
-		return true;
 	}
 
 	/**

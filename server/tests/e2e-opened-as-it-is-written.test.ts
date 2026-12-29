@@ -112,15 +112,16 @@ describe('she opens a note just as a program saved it, and his line arrives befo
 		const text = textOf(basia);
 		basia.fs.files.delete(NOTE);
 		read.letGo();
-		const live = (await note)!;
-		expect(live.text.toString()).toContain(HIS);
+		expect(await note).toBeNull();
 		basia.fs.put(NOTE, text);
 		basia.engine.fileChanged(NOTE);
+		const live = (await basia.engine.openNote(NOTE))!;
+		expect(live.text.toString()).toContain(HIS);
 		live.close(() => textOf(basia));
 		await allHave(HIS, PROGRAM);
 	});
 
-	test('and the file goes just as the opening looks at it once more: the note opens', async () => {
+	test('and the file goes just as the opening looks at it once more: the note opens as soon as it is back', async () => {
 		const { note, read } = await opening();
 		const text = textOf(basia);
 		// (The next to read it is the opening.)
@@ -132,11 +133,12 @@ describe('she opens a note just as a program saved it, and his line arrives befo
 			return readText(path);
 		};
 		read.letGo();
-		const live = (await note)!;
-		expect(live.text.toString()).toContain(HIS);
+		expect(await note).toBeNull();
 		expect(basia.events.filter(({ type }) => type === 'error')).toEqual([]);
 		basia.fs.put(NOTE, text);
 		basia.engine.fileChanged(NOTE);
+		const live = (await basia.engine.openNote(NOTE))!;
+		expect(live.text.toString()).toContain(HIS);
 		live.close(() => textOf(basia));
 		await allHave(HIS, PROGRAM);
 	});
@@ -251,6 +253,47 @@ test('a second pane of it is quicker, and saved what she took out again just the
 	other.close(() => textOf(basia));
 	await allHave(PROGRAM);
 	expect(textOf(arthur)).toBe(`${START}${PROGRAM}\n`);
+});
+
+for (const puts of ['it back', 'a newer one there'] as const)
+	test(`a program saves a note as she opens it, takes the file away for a moment and puts ${puts}: what it saved stays`, async () => {
+		await sharing();
+		const read = new Gate();
+		asRead(() => (read.reached ? undefined : read.wait()));
+		// (Sync's queue hasn't been told of it.)
+		basia.fs.put(NOTE, `${START}${PROGRAM}\n`);
+		const note = basia.engine.openNote(NOTE);
+		await until(() => read.reached);
+		const text = textOf(basia);
+		basia.fs.files.delete(NOTE);
+		read.letGo();
+		const first = await note;
+		await Bun.sleep(40);
+		basia.fs.put(NOTE, puts === 'it back' ? text : `${text}${LATER}\n`);
+
+		// (Not opened without its file, the binding tries again.)
+		const live = first ?? (await basia.engine.openNote(NOTE))!;
+		basia.engine.fileChanged(NOTE);
+		live.close(() => textOf(basia));
+		await allHave(PROGRAM, ...(puts === 'it back' ? [] : [LATER]));
+	});
+
+test('a program saves a note as its opening waits for the server, and takes the file away just as that is read in: what it saved stays', async () => {
+	await sharing();
+	line.hold();
+	const note = basia.engine.openNote(NOTE);
+	const { ctx } = basia.engine as unknown as { ctx: { held: Set<string> } };
+	await until(() => ctx.held.size > 0);
+	const text = `${START}${PROGRAM}\n`;
+	basia.fs.put(NOTE, text);
+	basia.fs.files.delete(NOTE);
+	line.release();
+	const first = await note;
+	basia.fs.put(NOTE, text);
+	const live = first ?? (await basia.engine.openNote(NOTE))!;
+	basia.engine.fileChanged(NOTE);
+	live.close(() => textOf(basia));
+	await allHave(PROGRAM);
 });
 
 describe('her phone stands still as she opens a note that a program just saved, and goes on once he wrote in it and the program saved it again', () => {
