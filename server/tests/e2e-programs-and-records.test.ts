@@ -6,8 +6,8 @@ import { inItsView, written, type RecordView } from './record-view';
 
 /**
  * A program on Arthur's computer saves the file of a drawing, a spreadsheet or a PDF's annotations, or the server writes it (an earlier version
- * brought back, say), while Basia changes the same shape, cell or mark in its own view. Both put a whole line in the place of the old one (`ownRecordLinesOf`): one of the two is shown, the same one for
- * everybody, and every line can be read.
+ * brought back, say), while Basia changes the same shape, cell or mark in its own view. Both put a whole line in the place of the old one
+ * (`ownRecordLinesOf`): one of the two is shown, the same one for everybody, and every line can be read.
  *
  * All other text goes letter by letter, so that two changes in one line both stay. A block of shapes or cells in an ordinary note is such text,
  * too: people edit it through the note's text editor, by letters, and only letters from everybody leave a line that can be read.
@@ -227,16 +227,43 @@ describe('the server writes a line of it while Basia, who has no connection for 
 		await meanwhile(kind, path, view, () => helper.calls.tool('edit', { path, find: kind.is, replace: kind.program }));
 	});
 
-	test('a day of handwriting: a stroke is moved on a phone', async () => {
-		const stroke = { id: 'a', type: 'stroke', x: 10, y: 20, w: 20, h: 5, points: [[0, 0, 0.5], [20, 5, 0.5]], size: 2 };
-		const write = (one: object) => rawAs(world, arthur, 'POST', 'widget', { cmd: { t: 'ink', day: '2026-12-11', add: [one] } });
+	const stroke = { id: 'a', type: 'stroke', x: 10, y: 20, w: 20, h: 5, points: [[0, 0, 0.5], [20, 5, 0.5]], size: 2 };
+	/** A day with that stroke, how more is written on it on a phone, and the stroke's line. */
+	async function handwriting(day: string) {
+		const write = (one: object) => rawAs(world, arthur, 'POST', 'widget', { cmd: { t: 'ink', day, add: [one] } });
 		const { path } = (await write(stroke)).body as { path: string };
-		await write({ ...stroke, id: 'b' });
 		await world.settle();
 		const is = arthur.fs.text(path)!.split('\n').find((line) => line.includes('"id":"a"'))!;
+		return { path, write, is };
+	}
+
+	test('a day of handwriting: a stroke is moved on a phone', async () => {
+		const { path, write, is } = await handwriting('2026-12-11');
+		await write({ ...stroke, id: 'b' });
+		await world.settle();
 		const kind = { ...kinds[0], is, program: is.replace('"x":10', '"x":70'), hers: is.replace('"y":20', '"y":90') };
 		const { view } = await inItsView(basia, path);
 		await meanwhile(kind, path, view, () => write({ ...stroke, x: 70 }));
+	});
+
+	test('a day of handwriting: another stroke is written on a phone, and the one she moves had two lines: hers alone is left', async () => {
+		const { path, write, is } = await handwriting('2026-12-12');
+		const [hidden, hers] = [is.replace('"x":10', '"x":30'), is.replace('"y":20', '"y":90')];
+		arthur.fs.put(path, arthur.fs.text(path)!.replace(is, () => `${is}\n${hidden}`));
+		await world.settle();
+		const { view } = await inItsView(basia, path);
+		expect(view.text()).toContain(`${is}\n${hidden}\n`);
+		await offline(basia);
+		await write({ ...stroke, id: 'b' });
+		await until(() => arthur.fs.text(path)!.includes('"id":"b"'));
+		view.write(hers);
+		await online(basia);
+		await until(() => basia.engine.connected);
+		await world.settle();
+		expect(arthur.fs.text(path)).toBe(view.text());
+		expect(view.text()).toContain('"id":"b"');
+		expect(view.text().split('\n').filter((line) => recordOf(line) === recordOf(is))).toEqual([hers]);
+		view.live.close();
 	});
 });
 

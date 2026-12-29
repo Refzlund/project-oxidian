@@ -190,18 +190,20 @@ const MAX_LINE_EDITS = 1000;
  * @param wholeLines - widen every change to whole lines (`toWholeLines`), or only those this test picks (say, the
  *   ones that touch a record line: `recordLinesOf`)
  * @param recordOf - for text that has a line for each record: a record that loses one gets one (`writtenAnew`)
+ * @param tidies - `to` may lack lines of records that nobody changed in it: one that shows the same line as before gets none
  */
-export function changesBetween(from: string, to: string, wholeLines: boolean | ((change: TextChange) => boolean) = false, recordOf?: RecordOf): TextChange[] {
+export function changesBetween(from: string, to: string, wholeLines: boolean | ((change: TextChange) => boolean) = false, recordOf?: RecordOf, tidies = false): TextChange[] {
 	const changes = lineChanges(from, to, recordOf !== undefined);
 	if (!wholeLines) return changes;
 	const widened = changes.map((c) => (wholeLines === true || wholeLines(c) ? toWholeLines(from, c) : c));
 	if (!recordOf) return widened;
 	// (Ordinary text is no record, whatever it looks like.)
 	const isWhole = (at: number, remove: number) => wholeLines === true || wholeLines({ at, remove, insert: '' });
-	return writtenAnew(from, widened, (line, at, remove) => {
+	const recordAt = (line: string, at: number, remove: number) => {
 		const record = recordOf(line);
 		return record !== null && isWhole(at, remove) ? record : null;
-	});
+	};
+	return writtenAnew(from, widened, recordAt, tidies);
 }
 
 /** Which record a line is: the same for every line of one. Null for a line that is none (a fence, a header, prose). */
@@ -216,19 +218,23 @@ export type RecordOf = (line: string) => string | null;
  *   each left another one and took out the rest, and a shape was gone for everybody though nobody had deleted it.
  * → GOTCHA: only a record that has one line after `changes`. Lines a writer leaves side by side (a good one, and one that can't be read)
  *   would double each time two people write at the same moment. And only within a block: the next one can be a copy of this one.
- * → GOTCHA: it's for whoever changes the record. A writer that merely tidies up, and changed another one, should leave all lines of it
- *   where they are: a line written anew by that brings back what somebody else deletes, or changes, at that moment.
+ * → GOTCHA: it's for whoever changes the record: a line written anew by somebody who changed another one brings back what others delete, or
+ *   change, at that moment. A view that has this done leaves all lines of a record it didn't change where they are. A text from elsewhere
+ *   doesn't say what was changed in it, and may lack a line that isn't shown for no other reason than that (`tidies`). There a record counts
+ *   as changed only if the line that everybody sees, its first, says something else after. (By what it says: which of two alike goes is the
+ *   diff's choice.) Nothing is put in for a line that is only tidied away, so several who do that at once can still take out every line.
  * @param changes - in order, turning `from` into the new text, as the ones returned do
  * @param recordAt - the record of a line of `from` that starts at `at` and is `remove` long, or of one put in at `at` (`remove` is 0)
+ * @param tidies - see `changesBetween`
  */
-function writtenAnew(from: string, changes: TextChange[], recordAt: (line: string, at: number, remove: number) => string | null): TextChange[] {
+function writtenAnew(from: string, changes: TextChange[], recordAt: (line: string, at: number, remove: number) => string | null, tidies: boolean): TextChange[] {
 	const losing = new Set<string | null>();
 	for (const c of changes) eachLine(from, c.at, c.at + c.remove, (line, at) => losing.add(recordAt(line, at, line.length)));
 	losing.delete(null);
 	if (!losing.size) return changes;
 
-	/** By block and record: whether a line of it goes, how many it has after, and those of them that just stand. */
-	const records = new Map<string, { goes: boolean; left: number; standing: TextChange[] }>();
+	/** By block and record: its first line, whether one of it goes, how many it has after, and those of them that just stand. */
+	const records = new Map<string, { first?: string; goes: boolean; left: number; standing: TextChange[] }>();
 	const of = (block: string, record: string) => {
 		const name = `${block} ${record}`;
 		if (!records.has(name)) records.set(name, { goes: false, left: 0, standing: [] });
@@ -242,6 +248,7 @@ function writtenAnew(from: string, changes: TextChange[], recordAt: (line: strin
 			const record = recordAt(line, start, line.length);
 			if (record === null || !losing.has(record)) return;
 			const known = of(`${fences}`, record);
+			known.first ??= line;
 			known.left++;
 			known.standing.push({ at: start, remove: line.length, insert: line });
 		});
@@ -255,12 +262,15 @@ function writtenAnew(from: string, changes: TextChange[], recordAt: (line: strin
 		eachLine(from, c.at, c.at + c.remove, (line, start) => {
 			if (isFence(line, fences)) fences++;
 			const record = recordAt(line, start, line.length);
-			if (record !== null) of(`${fences}`, record).goes = true;
+			if (record === null) return;
+			const known = of(`${fences}`, record);
+			known.first ??= line;
+			known.goes = true;
 		});
 		at = c.at + c.remove;
 	}
 
-	const anew = [...records.values()].flatMap(({ goes, left, standing }) => (goes && left === 1 ? standing : []));
+	const anew = [...records.values()].flatMap(({ first, goes, left, standing }) => (goes && left === 1 && !(tidies && standing[0]?.insert === first) ? standing : []));
 	if (!anew.length) return changes;
 	const all: TextChange[] = [];
 	for (const c of [...changes, ...anew].sort((a, b) => a.at - b.at || a.remove - b.remove)) {
@@ -372,7 +382,11 @@ function lineChanges(from: string, to: string, records: boolean): TextChange[] {
  * replaced whole (see `toWholeLines`); given a test, only in the changes it picks (`changesBetween`, which has `recordOf` too).
  */
 export function setSegmentsText(texts: readonly Y.Text[], to: string, origin: unknown, wholeLines: boolean | ((change: TextChange) => boolean) = false, recordOf?: RecordOf): void {
-	const changes = changesBetween(joinTexts(texts), to, wholeLines, recordOf);
+	applyChanges(texts, changesBetween(joinTexts(texts), to, wholeLines, recordOf), origin);
+}
+
+/** Applies the changes that `changesBetween` found for the whole note to its segments, all in one transaction per segment document, with `origin`. */
+export function applyChanges(texts: readonly Y.Text[], changes: readonly TextChange[], origin: unknown): void {
 	if (!changes.length) return;
 	// Last first, so each change's offsets still hold when it applies.
 	const applyAll = () => {

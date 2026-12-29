@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { yUndoManagerKeymap } from 'y-codemirror.next'
 import { readFacts } from '@oxidian/metadata'
 import { joinTexts, ownRecordLinesOf, setSegmentsText } from '@oxidian/notes'
-import { until } from '../../../../server/tests/harness'
+import { offline, online, until } from '../../../../server/tests/harness'
 import { inItsView } from '../../../../server/tests/record-view'
 import { inAWorld, kinds, path, settled, together, type Kind } from '../../testing/block-people'
 import { hasDrawingFlag } from '../drawings/format'
@@ -23,9 +23,16 @@ const lineOf = (kind: Kind, text: string) => text.split('\n').find((line) => lin
 const records = (kind: Kind, text: string) => kind.find(text)[0].source.trim().split('\n').map((line) => JSON.parse(line) as { id?: string; x?: number; cell?: string; input?: string })
 /** What the lines of the first shape or cell say, where every line of the block can be read. */
 const values = (kind: Kind, text: string) => records(kind, text).filter(({ id, cell }) => id === 'first' || cell === 'A1').map(({ x, input }) => x ?? input).sort()
-/** What it says as she changes it (`HERS`), and what its two lines say with the program's. */
+/** What it says as she changes it (`HERS`), what it says as he or the program does, and what its two lines say with both. */
 const byHer = (kind: Kind) => (kind.what === 'drawing' ? 111 : 'HERS')
+const byHim = (kind: Kind) => (kind.what === 'drawing' ? 55 : '55 first')
 const bothLines = (kind: Kind) => (kind.what === 'drawing' ? [111, 55] : ['55 first', 'HERS'])
+/** A note of its own, in which that shape or cell has two lines: the one shown, and below it what she makes it (`HERS`). */
+function withTwoLines(kind: Kind, note: string): string {
+	const shown = lineOf(kind, note)
+	const hidden = kind.what === 'drawing' ? shown.replace('"x":0', '"x":111') : shown.replace('"first"', '"HERS"')
+	return note.replace(shown, () => `${shown}\n${hidden}`)
+}
 
 describe.each([...kinds])('a $what is saved on his computer while she changes the same thing in it', (kind: Kind) => {
 	const block = kind.block('first', 'n1', 'n2')
@@ -124,9 +131,7 @@ describe.each([...kinds])('a $what is saved on his computer while she changes th
 
 	test('it has two lines there, from an earlier such moment: she makes it what the hidden one says, as he takes that line out, and it stays', async () => {
 		const note = `---\n${kind.language}: true\n---\n${block}\n`
-		const shown = lineOf(kind, note)
-		const hidden = kind.what === 'drawing' ? shown.replace('"x":0', '"x":111') : shown.replace('"first"', '"HERS"')
-		const { his, hers } = await together(note.replace(shown, () => `${shown}\n${hidden}`))
+		const { his, hers } = await together(withTwoLines(kind, note))
 		await his.close()
 		const live = (await his.device.engine.openNote(path))!
 		await until(() => live.answered === true)
@@ -138,6 +143,42 @@ describe.each([...kinds])('a $what is saved on his computer while she changes th
 		expect(joinTexts(live.segments())).toBe(hers.text())
 		expect(values(kind, hers.text())).toEqual([byHer(kind)])
 		live.close()
+	}, 30_000)
+
+	test('it has two lines there, and she changes another one in place, as he changes it in its own view: what he did stands', async () => {
+		const { his, hers } = await together(withTwoLines(kind, `---\n${kind.language}: true\n---\n${block}\n`))
+		await his.close()
+		const { view } = await inItsView(his.device, path)
+		const session = await hers.edit()
+		session.set('n2', 'HERS')
+		session.host.done()
+		view.write(byProgram(kind, lineOf(kind, view.text())))
+		await settled()
+		expect(view.text()).toBe(hers.text())
+		expect(kind.names(view.text())[0]).toContain(kind.changed('n2', 'HERS'))
+		expect(values(kind, view.text())).toEqual([byHim(kind)])
+		view.live.close()
+	}, 30_000)
+
+	test('the same where another note shows it, and he has no connection for a while', async () => {
+		const { his, hers } = await together(withTwoLines(kind, `---\n${kind.language}: true\n---\n${block}\n`))
+		await Promise.all([his.close(), hers.close()])
+		const { view } = await inItsView(his.device, path)
+		const { session, goes } = await hers.embedded(kind)
+		await offline(his.device)
+		session.set('n2', 'HERS')
+		session.host.done()
+		await settled()
+		goes()
+		await settled()
+		view.write(byProgram(kind, lineOf(kind, view.text())))
+		await online(his.device)
+		await until(() => his.device.engine.connected)
+		await settled()
+		expect(view.text()).toBe(hers.device.fs.text(path)!)
+		expect(kind.names(view.text())[0]).toContain(kind.changed('n2', 'HERS'))
+		expect(values(kind, view.text())).toEqual([byHim(kind)])
+		view.live.close()
 	}, 30_000)
 })
 

@@ -325,6 +325,16 @@ describe('a record with several lines, after people changed it at the same momen
 		]);
 	});
 
+	test('in a text that may just lack lines, a record counts as changed when its first line says something else', () => {
+		const from = 'x=1\nx=2\nx=3\ny=1\n';
+		const changes = (to: string) => changesBetween(from, to, true, recordOf, true);
+		expect(changes('x=1\ny=1\n')).toEqual([{ at: 4, remove: 8, insert: '' }]);
+		expect(changes('x=1\ny=2\n')).toEqual([{ at: 4, remove: 12, insert: 'y=2\n' }]);
+		expect(changes('x=2\ny=1\n')).toEqual([{ at: 0, remove: 12, insert: 'x=2\n' }]);
+		// (Of two alike, below one that changed, the first goes with that one's line.)
+		expect(changesBetween('y=1\nx=1\nx=1\nz=1\n', 'y=2\nx=1\nz=1\n', true, recordOf, true)).toEqual([{ at: 0, remove: 8, insert: 'y=2\n' }]);
+	});
+
 	test('only within a block: a copy of it further down keeps its own line', () => {
 		const note = (a: string, b: string) => `\`\`\`oxidian-drawing\n${a}\`\`\`\nBetween\n\`\`\`oxidian-drawing\n${b}\`\`\`\n`;
 		expect(changesBetween(note('x=1\n', 'x=1\n'), note('x=2\n', 'x=1\n'), true, recordOf)).toEqual([{ at: 19, remove: 4, insert: 'x=2\n' }]);

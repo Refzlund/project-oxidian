@@ -2,7 +2,7 @@ import type * as Y from 'yjs';
 import { findSections } from '@oxidian/comments/section';
 import { frontmatterBlock, readFacts } from '@oxidian/metadata';
 import { pdfNoteLanguage, pdfOfNote } from './pdf-notes';
-import { joinTexts, setSegmentsText, type RecordOf, type TextChange } from './segments';
+import { applyChanges, changesBetween, joinTexts, type RecordOf, type TextChange } from './segments';
 
 /*
 	──────────────────────────────
@@ -69,19 +69,33 @@ export function ownRecordLinesOf(path: string, text: string): ((change: TextChan
 }
 
 /**
+ * @description The changes that make a note read `to`, for a note that is a drawing, a spreadsheet or a PDF's annotations itself
+ *   and a text that isn't from its own view: the lines of its records whole (`ownRecordLinesOf`).
+ * → KEY: such a text doesn't say which records were changed in it, and one that nobody changed can lack a line in it: a
+ *   spreadsheet's saves and a day's handwriting keep only the line of each that is shown. So a record counts as changed when
+ *   that line says something else (`changesBetween`'s `tidies`). What others do to any other one at that moment stands.
+ * @param path - the note's path
+ * @param from - the note's text now
+ * @returns the changes, in order; null for any other note, which is written letter by letter
+ */
+export function ownChangesBetween(path: string, from: string, to: string): TextChange[] | null {
+	const own = ownRecordLinesOf(path, from);
+	return own && changesBetween(from, to, own, recordOf, true);
+}
+
+/**
  * @description Makes a note's document read `text`, which somebody wrote elsewhere: a program that saved its file, Oxidian
  *   where the note isn't open (a drawing changed where another note shows it), or the server (an earlier version brought
  *   back, an agent's edit, handwriting from a phone). Letter by letter, so that what two people change in one line both
- *   stays; the lines of a drawing, a spreadsheet or a PDF's annotations whole (`ownRecordLinesOf`), as their own views
+ *   stays; the lines of a drawing, a spreadsheet or a PDF's annotations whole (`ownChangesBetween`), as their own views
  *   write them.
  * @param texts - the texts of the note's segments, in order
  * @param path - the note's path
  * @param origin - who does it, for whoever listens to the documents
  */
 export function writeNoteText(texts: readonly Y.Text[], path: string, text: string, origin: unknown): void {
-	const whole = ownRecordLinesOf(path, joinTexts(texts));
-	if (whole) setSegmentsText(texts, text, origin, whole, recordOf);
-	else setSegmentsText(texts, text, origin);
+	const from = joinTexts(texts);
+	applyChanges(texts, ownChangesBetween(path, from, text) ?? changesBetween(from, text), origin);
 }
 
 /** What a note is itself, by the language of its own block: from its name, as PDFs find theirs, and its properties, as Obsidian reads them. */

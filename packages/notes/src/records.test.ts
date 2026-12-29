@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as Y from 'yjs';
-import { ownRecordLinesOf, recordLinesOf, writeNoteText } from './records';
-import { changesBetween } from './segments';
+import { ownRecordLinesOf, recordLinesOf, recordOf, writeNoteText } from './records';
+import { changesBetween, setSegmentsText } from './segments';
 
 /** The changes a merged text makes, widened where they touch a record line (as a moved edit is written). */
 const written = (from: string, to: string) => changesBetween(from, to, recordLinesOf(from));
@@ -158,5 +158,52 @@ describe('two who write a note elsewhere at the same moment', () => {
 	test('a shape has two lines, and each takes out another one: the shape stays', () => {
 		const { text } = both(note(drawing, x1, x2), note(drawing, x1), note(drawing, x2));
 		expect(text).toContain('{"id":"a"');
+	});
+});
+
+describe.each([
+	{ what: 'a shape', kind: 'oxidian-drawing', line: (name: string, x: number) => `{"id":"${name}","x":${x}}`, records: recordOf },
+	// (A spreadsheet's view names no records.)
+	{ what: 'a cell', kind: 'oxidian-sheet', line: (name: string, x: number) => `{"sheet":"s1","cell":"${name}","input":${x}}`, records: undefined }
+])('$what has two lines, and a text from elsewhere, in which another was changed, has only what the first says', ({ kind, line, records }) => {
+	const note = (...lines: string[]) => `---\n${kind}: true\n---\n\`\`\`${kind}\n{"version":1}\n${lines.join('\n')}\n\`\`\`\n`;
+
+	/**
+	 * What the note reads once both have the other's: a text from elsewhere, and what its own view made of `before` at the same moment. The `ids`
+	 * say whose line goes first.
+	 */
+	const beside = (before: string, elsewhere: string, view: string, ids: readonly number[]): string => {
+		const first = new Y.Doc();
+		first.getText('t').insert(0, before);
+		const docs = ids.map((id) => {
+			const doc = new Y.Doc();
+			Y.applyUpdate(doc, Y.encodeStateAsUpdate(first));
+			doc.clientID = id;
+			return doc;
+		});
+		writeNoteText([docs[0].getText('t')], 'Note.md', elsewhere, 'disk');
+		expect(docs[0].getText('t').toString()).toBe(elsewhere);
+		setSegmentsText([docs[1].getText('t')], view, 'view', true, records);
+		const updates = docs.map((doc) => Y.encodeStateAsUpdate(doc));
+		for (const doc of docs) for (const update of updates) Y.applyUpdate(doc, update);
+		const [one, other] = docs.map((doc) => doc.getText('t').toString());
+		expect(other).toBe(one);
+		return one;
+	};
+
+	/** The note with `its` lines, and with `x` in the other one that is changed. */
+	const below = (its: string[], x: number) => note(...its, line('B3', 1), line('B4', x));
+	const above = (its: string[], x: number) => note(line('B1', x), ...its, line('B3', 1));
+	const [shown, hidden, hers] = [line('B2', 1), line('B2', 2), line('B2', 7)];
+	test.each([
+		{ where: 'one below it was changed', text: below, second: hidden, ids: [10, 20] },
+		{ where: 'one below it was changed', text: below, second: hidden, ids: [20, 10] },
+		// (Two people had given it the same.)
+		{ where: 'one above it was changed, and its lines are alike', text: above, second: shown, ids: [10, 20] },
+		{ where: 'one above it was changed, and its lines are alike', text: above, second: shown, ids: [20, 10] }
+	])('$where: what its view does to it at that moment stands ($ids)', ({ text, second, ids }) => {
+		const [before, elsewhere] = [text([shown, second], 1), text([shown], 5)];
+		expect(beside(before, elsewhere, text([hers], 1), ids)).toBe(text([hers], 5));
+		expect(beside(before, elsewhere, text([], 1), ids)).toBe(text([], 5));
 	});
 });
