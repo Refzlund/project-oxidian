@@ -88,7 +88,7 @@ test('each access is told of by itself, all that are new in one line, and beside
 	await d.tell(...first)
 	expect(d.said).toEqual([`Sync: 2 files that “Claude” made, 1 that “Codex” made and 1 that an AI made wait for you. Others don’t see them until you share them. ${SEE}`])
 	await d.tell(...first, made('e.md'), made('f.md', 'Third'), file('moved.md'))
-	expect(d.said.slice(1)).toEqual([`Sync: others don’t see moved.md until you share it. ${SEE}`, `Sync: 1 file that “Third” made waits for you. Others don’t see it until you share it. ${SEE}`])
+	expect(d.said.slice(1)).toEqual([`Sync: others don’t see moved.md yet: it waits for you. ${SEE}`, `Sync: 1 file that “Third” made waits for you. Others don’t see it until you share it. ${SEE}`])
 })
 
 test('one line for all that came, once it’s quiet, and by what is in the list then', async () => {
@@ -109,7 +109,7 @@ test('it says which file of theirs each looks like a copy of, once, and of none 
 	d.list.files = [{ ...file('Mirror/a.md'), like: 'a.md' }, { ...file('Mirror/a.csv'), like: 'a.md' }, { ...file('b.md'), like: 'gone.md' }]
 	d.make().soon()
 	await d.quiet()
-	expect(d.said).toEqual(['Sync: others don’t see Mirror/a.md, Mirror/a.csv, b.md until you share them. They look like copies of In/a.md. See Settings → Oxidian → Sync → Held back from others.'])
+	expect(d.said).toEqual(['Sync: others don’t see Mirror/a.md, Mirror/a.csv, b.md yet: they wait for you. They look like copies of In/a.md. See Settings → Oxidian → Sync → Held back from others.'])
 })
 
 test('nothing in the list: nothing is said; nor of what was said before, on the next start either', async () => {
@@ -151,7 +151,7 @@ test('a file that made place for another is named, with where it is', async () =
 	tell.soon()
 	tell.gone('Open/a.md')
 	await d.quiet()
-	expect(d.said).toEqual(['Sync: others don’t see Open/a.md until you share it. The file that was there before, Open/a.md, is under Recently deleted. See Settings → Oxidian → Sync → Held back from others.'])
+	expect(d.said).toEqual(['Sync: others don’t see Open/a.md yet: it waits for you. The file that was there before, Open/a.md, is under Recently deleted. See Settings → Oxidian → Sync → Held back from others.'])
 })
 
 test('files that wait as no note shows them are told of once each; whatever else is held is not', async () => {
@@ -160,7 +160,7 @@ test('files that wait as no note shows them are told of once each; whatever else
 	await d.tell(unshown('a.png'), file('b.md', 'held'), file('c.png', 'waiting'))
 	await d.tell(unshown('a.png'), unshown('d.png'))
 	await d.tell(unshown('a.png'), unshown('d.png'))
-	expect(d.said).toEqual(['a.png', 'd.png'].map((path) => `Sync: others don’t see ${path} until you share it. ${SEE}`))
+	expect(d.said).toEqual(['a.png', 'd.png'].map((path) => `Sync: others don’t see ${path} yet: it waits for you. ${SEE}`))
 })
 
 test('200 new files that no note is known of: one notice, none at the next start, and none for one that waits for its device', async () => {
@@ -173,13 +173,13 @@ test('200 new files that no note is known of: one notice, none at the next start
 		device1.soon()
 	}
 	await d.quiet()
-	expect(d.said).toEqual([`Sync: others don’t see 200 files until you share them. ${SEE}`])
+	expect(d.said).toEqual([`Sync: others don’t see 200 files yet: they wait for you. ${SEE}`])
 	// Obsidian is opened again, and again.
 	await d.tell(...files)
 	await d.tell(...files)
 	expect(d.said).toHaveLength(1)
 	await d.tell(...files, unclear('one.png'))
-	expect(d.said.slice(1)).toEqual([`Sync: others don’t see one.png until you share it. ${SEE}`])
+	expect(d.said.slice(1)).toEqual([`Sync: others don’t see one.png yet: it waits for you. ${SEE}`])
 })
 
 test('notes that others don’t get as their properties can’t be read are told of once each, by name, and again when it comes to that again', async () => {

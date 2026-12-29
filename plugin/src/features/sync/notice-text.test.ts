@@ -58,15 +58,15 @@ test('files that wait to be shared: why, and where', () => {
 	const where = ' See Settings → Oxidian → Sync → Held back from others.'
 	const [journal, trip] = [{ folder: 'Journal', was: 'Diary' }, { folder: 'Trip', was: 'Travel' }]
 	expect(said({})).toBeNull()
-	expect(said({ files: ['Open/a.md'] })).toBe(`Sync: others don’t see Open/a.md until you share it.${where}`)
-	expect(said({ files: Array.from({ length: 1200 }, (_, i) => `${i}.md`) })).toBe(`Sync: others don’t see 1,200 files until you share them.${where}`)
-	expect(said({ folders: [journal], files: ['a.md', 'b.md'] })).toBe(`Sync: “Journal” is Private, as “Diary” was before. Others don’t see a.md, b.md until you share them.${where}`)
+	expect(said({ files: ['Open/a.md'] })).toBe(`Sync: others don’t see Open/a.md yet: it waits for you.${where}`)
+	expect(said({ files: Array.from({ length: 1200 }, (_, i) => `${i}.md`) })).toBe(`Sync: others don’t see 1,200 files yet: they wait for you.${where}`)
+	expect(said({ folders: [journal], files: ['a.md', 'b.md'] })).toBe(`Sync: “Journal” is Private, as “Diary” was before. Others don’t see a.md, b.md yet: they wait for you.${where}`)
 	expect(said({ files: ['Mirror/a.md'], like: ['In/a.md'], replaced: ['Mirror/a.md'] })).toBe(
-		`Sync: others don’t see Mirror/a.md until you share it. It looks like a copy of In/a.md. The file that was there before, Mirror/a.md, is under Recently deleted.${where}`
+		`Sync: others don’t see Mirror/a.md yet: it waits for you. It looks like a copy of In/a.md. The file that was there before, Mirror/a.md, is under Recently deleted.${where}`
 	)
-	expect(said({ files: ['a.md', 'b.md', 'c.md'], like: ['In/a.md', 'In/b.md'] })).toBe(`Sync: others don’t see a.md, b.md, c.md until you share them. They look like copies of In/a.md, In/b.md.${where}`)
+	expect(said({ files: ['a.md', 'b.md', 'c.md'], like: ['In/a.md', 'In/b.md'] })).toBe(`Sync: others don’t see a.md, b.md, c.md yet: they wait for you. They look like copies of In/a.md, In/b.md.${where}`)
 	expect(said({ folders: [journal, trip] })).toBe(`Sync: 2 folders are Private, as they were under the names they had before.${where}`)
-	expect(said({ files: ['a.md'], replaced: ['a.md'] })).toBe(`Sync: others don’t see a.md until you share it. The file that was there before, a.md, is under Recently deleted.${where}`)
+	expect(said({ files: ['a.md'], replaced: ['a.md'] })).toBe(`Sync: others don’t see a.md yet: it waits for you. The file that was there before, a.md, is under Recently deleted.${where}`)
 })
 
 test('starting over says nothing was deleted, and why, in plain words', () => {

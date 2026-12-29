@@ -65,7 +65,7 @@ export function waitsText({ files, like, folders, replaced }: { files: readonly 
 	const parts: string[] = []
 	if (folders.length === 1) parts.push(`“${folders[0].folder}” is Private, as “${folders[0].was}” was before.`)
 	if (folders.length > 1) parts.push(`${folders.length} folders are Private, as they were under the names they had before.`)
-	if (files.length) parts.push(`${parts.length ? 'Others' : 'others'} don’t see ${some(files)} until you share ${files.length === 1 ? 'it' : 'them'}.`)
+	if (files.length) parts.push(`${parts.length ? 'Others' : 'others'} don’t see ${some(files)} yet: ${files.length === 1 ? 'it waits' : 'they wait'} for you.`)
 	if (files.length && like.length) parts.push(files.length === 1 ? `${likeText(like[0])}.` : `They look like copies of ${some(like)}.`)
 	if (!parts.length && !replaced.length) return null
 	if (replaced.length) parts.push(`The ${replaced.length === 1 ? 'file that was there before' : 'files that were there before'}, ${some(replaced)}, ${replaced.length === 1 ? 'is' : 'are'} under Recently deleted.`)

@@ -137,7 +137,7 @@
 {/snippet}
 
 {#if said || files?.length || folders.length || unread.length}
-	<SettingItem name="Held back from others" heading description="Your files others don't get yet. Each waits for something only you can end.">
+	<SettingItem name="Held back from others" heading description="Your files others don't get yet.">
 		<button disabled={busy} onclick={refresh}>Refresh</button>
 	</SettingItem>
 	{#if said}<SettingItem name="Look at these again" description={said} />{/if}
