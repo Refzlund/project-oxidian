@@ -22,6 +22,7 @@
 */
 
 import type { AgentsGet, OthersSee } from '@oxidian/protocol'
+import { looksAtEachFully } from '@oxidian/sync-client'
 import type { AskedAlong, AskedPath, AtServer, ByteHash, Read, SyncEngine } from '@oxidian/sync-client'
 
 /** Where questions and answers lie, in the vault. */
@@ -54,6 +55,10 @@ const PORTION_MS = 500
 const OVERDUE_MS = 15_000
 /** What was found so far is told after a second, then two more, and so on up to this: each time the server is asked. */
 const TELL_AT_MOST_MS = 8_000
+/** Questions about no more paths and bytes than this can share a request, for so many paths in all. */
+const SMALL_PATHS = 10
+const SMALL_BYTES = 1024 * 1024
+const SHARED_PATHS = 50
 /** A file that was written this lately may be written again without its times telling. */
 const JUST_WRITTEN_MS = 3_000
 /**
@@ -145,6 +150,8 @@ interface Asked {
 	turns: Turn
 	/** Being worked on, or waiting for its turn. */
 	busy: boolean
+	/** Something failed as it shared a request: it shares none any more, so whatever it was holds up no other. */
+	alone: boolean
 	/** Which file it was read from: a new one of the same name is another question. */
 	from: string
 	paths: string[]
@@ -175,6 +182,16 @@ interface Asked {
 	/** What was written last, as text without its time, and when. */
 	written: string
 	writtenAt: number
+}
+
+/** A question, by its name. */
+type Named = [id: string, asked: Asked]
+
+/** What the server said of who sees some paths, for a question that shares the request: of those that are the places they name. */
+interface Seen {
+	all: AskedPath[]
+	others: ReadonlyMap<string, OthersSee>
+	agents: ReadonlyMap<string, AgentsGet>
 }
 
 /**
@@ -309,15 +326,16 @@ export class Asks {
 		for (const [id, asked] of this.asked) void this.write(id, asked)
 		if (this.running) return this.writes
 		this.running = true
+		let shared: Named[][] = []
 		try {
 			await this.takeIn()
+			shared = await this.share([...this.asked].filter(([, asked]) => !asked.busy))
 		} catch (e) {
 			this.failed('looking for questions', e)
 		} finally {
 			this.running = false
 		}
-		const free = [...this.asked].filter(([, asked]) => !asked.busy)
-		await Promise.all(free.map(([id, asked]) => this.alone(id, () => this.answer(id, asked))))
+		await Promise.all(shared.map((some) => this.alone(some.map(([id]) => id).join(), () => this.answer(some))))
 		this.lookNow()
 		await this.writes
 	}
@@ -386,8 +404,9 @@ export class Asks {
 		}
 		const from = `${stat.id} ${stat.mtime} ${stat.size}`
 		if (this.asked.get(id)?.from === from) return
-		// Another question under the same name: the answer to the last one is none to this.
-		if (this.asked.delete(id)) await this.unanswer(id)
+		// Another question under the same name, or one from before: the answer that is there is none to this. Until it's gone, this one isn't taken in.
+		this.asked.delete(id)
+		await this.unanswer(id)
 		if ([...this.asked.values()].filter((asked) => !asked.last).length >= MAX_ASKS) return
 
 		const small = stat.size <= MAX_BYTES
@@ -399,7 +418,7 @@ export class Asks {
 		const agents = ask?.agents ? new Map<string, AgentsGet>() : null
 		const says: Asked['says'] = ask ? { files: shown({ files, others, agents }) } : { error: 'bad-ask' }
 		if (ask) says.checked = 0
-		this.asked.set(id, { turns: { had: 0, waited: 0 }, busy: false, from, paths, files, checked: new Set(), others, sought: new Set(), agents, look: null, waits: false, mayBeClosed: true, looked: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
+		this.asked.set(id, { turns: { had: 0, waited: 0 }, busy: false, alone: false, from, paths, files, checked: new Set(), others, sought: new Set(), agents, look: null, waits: false, mayBeClosed: true, looked: false, tries: 0, next: 0, says, last: !ask, written: '', writtenAt: 0 })
 	}
 
 	/**
@@ -427,20 +446,67 @@ export class Asks {
 			.finally(() => (this.looking = false))
 	}
 
-	/** One step for a question, when there is one to do and it's its turn. */
-	private async answer(id: string, asked: Asked): Promise<void> {
-		if (this.isDue(asked)) {
-			asked.busy = true
-			await this.turns.begin(asked.turns)
+	/**
+	 * Puts those together that one request will do for: small ones about files, and those that ask the same about folders. Each other one is by itself.
+	 * → KEY: requests have a pace (`requests`), by which one may have to wait some seconds after the last. Of ten small questions, each with its own, the last
+	 *   waited for all the others.
+	 * → KEY: only so many folders as the engine still looks at each of as if it were asked about alone (where-it-was.ts). With more it looks at fewer files of
+	 *   each, and could miss that one is gone: "nobody sees it" would be said because others asked at the same moment.
+	 */
+	private async share(all: Named[]): Promise<Named[][]> {
+		const shared: { alike: string | null; some: Named[] }[] = []
+		for (const one of all) {
+			const [, asked] = one
+			// (RECOVER: what can't be looked at is asked about by itself, and its answer says so.)
+			const alike = this.isDue(asked) ? await this.alike(asked).catch(() => null) : null
+			const fits = (some: Named[]) => {
+				const paths = [...some, one].flatMap(([, { paths }]) => paths)
+				return paths.length <= SHARED_PATHS && (!isAboutFolders(asked) || looksAtEachFully(paths.map((path) => path.replace(/\/$/, ''))))
+			}
+			const room = alike === null ? undefined : shared.find((group) => group.alike === alike && fits(group.some))
+			if (room) room.some.push(one)
+			else shared.push({ alike, some: [one] })
+		}
+		return shared.map(({ some }) => some)
+	}
+
+	/** The same for all that can share a request; null for one that can't. */
+	private async alike(asked: Asked): Promise<string | null> {
+		const { paths, others, agents } = asked
+		if (asked.alone || paths.length > SMALL_PATHS) return null
+		const pace = this.paceOf(asked) === this.requests.first ? 'first' : 'again'
+		const asksWho = !!others || !!agents
+		if (isAboutFolders(asked)) return asksWho ? `${pace} ${!!others} ${!!agents}` : null
+		// (Who sees files is asked once they have settled, for each question by itself.)
+		if (asksWho) return null
+		let size = 0
+		for (const path of openOf(asked)) size += isInside(path) ? ((await this.ports.disk.stat(path))?.size ?? 0) : 0
+		return size <= SMALL_BYTES ? pace : null
+	}
+
+	/**
+	 * One step for some questions that share it, when there is one to do and it's their turn.
+	 * → KEY: it keeps the turn until who sees something has been answered, too: that is never asked twice at a time. The engine reads on in the server's log for it
+	 *   (`SyncEngine.movedThere`), and of two at once the slower would put a file's older place over its newer one: "nobody" of a folder that was moved.
+	 */
+	private async answer(some: Named[]): Promise<void> {
+		const { turns } = some[0][1]
+		if (some.some(([, asked]) => this.isDue(asked))) {
+			for (const [, asked] of some) asked.busy = true
+			await this.turns.begin(turns)
 			try {
 				// (Others had their turn meanwhile.)
-				if (this.asked.get(id) === asked && this.isDue(asked)) await this.step(id, asked)
+				const due = some.filter(([id, asked]) => this.asked.get(id) === asked && this.isDue(asked))
+				if (due.length) await this.step(due, turns)
+			} catch (e) {
+				for (const [, asked] of some) asked.alone = true
+				throw e
 			} finally {
-				asked.busy = false
+				for (const [, asked] of some) asked.busy = false
 				this.turns.end()
 			}
 		}
-		await this.write(id, asked)
+		for (const [id, asked] of some) await this.write(id, asked)
 	}
 
 	/** (Once for all of a step: what comes out of it makes it one that is asked again, and what it took would count there.) */
@@ -455,31 +521,65 @@ export class Asks {
 		return (!open.length || this.rested(open).length > 0) && this.paceOf(asked).mayGo(now)
 	}
 
-	private async step(id: string, asked: Asked): Promise<void> {
-		const { now } = this.ports
-		const pace = this.paceOf(asked)
-		const open = openOf(asked)
-		const some = this.rested(open)
-		const { look } = asked
+	private async step(some: Named[], turn: Turn): Promise<void> {
+		const pace = this.paceOf(some[0][1])
 		/** (Of now: one that ends later says nothing of what was found before.) */
 		const { lastLook } = this
+		const all = some.map(([id, asked]) => {
+			const open = openOf(asked)
+			return { id, asked, open, ready: this.rested(open), look: asked.look, isThere: () => this.asked.get(id) === asked }
+		})
+		const isWanted = () => all.some(({ isThere }) => isThere())
 
-		const found = await this.find(some, asked, pace, {
+		const found = await this.find([...new Set(all.flatMap(({ ready }) => ready))], turn, pace, {
 			goOn: async () => {
-				if (this.asked.get(id) === asked) await this.turns.pause(asked.turns)
-				return this.asked.get(id) === asked
+				if (isWanted()) await this.turns.pause(turn)
+				return isWanted()
 			},
 			soFar: (answers) => {
-				this.note(asked, answers, look)
-				asked.says = { checked: asked.checked.size, files: shown(asked) }
+				for (const { asked, ready, look } of all) {
+					this.note(asked, only(answers, ready), look)
+					asked.says = { checked: asked.checked.size, files: shown(asked) }
+				}
 			}
 		})
-		if (this.asked.get(id) !== asked) return
+		const seen = all.length > 1 && isWanted() ? await this.whoSees(all.map(({ asked }) => asked), found, pace) : null
+		for (const { id, asked, open, ready, look, isThere } of all) {
+			if (!isThere()) continue
+			await this.alone(id, async () => {
+				const by = look ?? (ready.length === open.length ? await this.recentLook(only(found, ready), lastLook) : null)
+				// (A look that ended since isn't in what the server said before: such a question asks by itself, as the last word goes by that look.)
+				await this.conclude(asked, only(found, ready), look, by, pace, asked.look === look ? seen : null)
+			})
+		}
+	}
+
+	/** Who sees the folders of some questions that ask the same: in one request, when one of them would ask now. */
+	private async whoSees(some: Asked[], found: ReadonlyMap<string, FileAnswer>, pace: Pace): Promise<Seen | null> {
+		const { engine, now } = this.ports
+		const sync = engine()
+		const [{ others, agents }] = some
+		const isRecent = (look: Look | null) => !!look && now() - look.ended <= LOOK_HOLDS_MS
+		if (!sync || !(others || agents) || !some.some((asked) => !others || asked.waits || asked.mayBeClosed || isRecent(asked.look ?? this.lastLook))) return null
+		// (What a folder is was found once and for all: it isn't looked for again.)
+		const files = new Map([...some.flatMap((asked) => [...asked.files]), ...found])
+		const all = await this.itself([...files.keys()], files, pace)
+		if (!all.length) return { all, others: new Map(), agents: new Map() }
+		if (others && agents) return { all, ...(await sync.othersAndAgents(all)) }
+		return { all, others: others ? await sync.othersSee(all) : new Map(), agents: agents ? await sync.agentsGet(all) : new Map() }
+	}
+
+	/**
+	 * Takes in what was found of a question's files, and finds the rest of its answer.
+	 * @param look - what it went by when that was begun; `by`: what it goes by now
+	 */
+	private async conclude(asked: Asked, found: ReadonlyMap<string, FileAnswer>, look: Look | null, by: Look | null, pace: Pace, seen: Seen | null): Promise<void> {
+		const { now } = this.ports
 		const lookedMeanwhile = asked.look !== look
-		const by = look ?? (some.length === open.length ? await this.recentLook(found, lastLook) : null)
 		this.note(asked, found, by)
 		asked.look ??= by
-		const next = await this.see(asked, pace)
+		const { paths } = asked
+		const next = await this.see(asked, pace, seen && { all: seen.all.filter(({ path }) => paths.includes(path)), others: only(seen.others, paths), agents: only(seen.agents, paths) })
 		if (next === 'look' && !lookedMeanwhile) asked.look = null
 		asked.looked ||= next === 'device'
 		asked.last = next === 'nothing'
@@ -563,7 +663,7 @@ export class Asks {
 	}
 
 	/** What the answers for some paths are now. */
-	private async find(paths: string[], asked: Asked, pace: Pace, along: Pick<AskedAlong, 'goOn' | 'soFar'>): Promise<Map<string, FileAnswer>> {
+	private async find(paths: string[], turn: Turn, pace: Pace, along: Pick<AskedAlong, 'goOn' | 'soFar'>): Promise<Map<string, FileAnswer>> {
 		const { disk, engine, now, starting } = this.ports
 		const files = new Map(paths.map((path): [string, FileAnswer] => [path, { state: 'refused', reason: 'bad-path' }]))
 		const inside = paths.filter((path) => isInside(path.replace(/\/$/, '')))
@@ -582,7 +682,7 @@ export class Asks {
 		if (!names.length) return files
 		pace.went(now())
 		// (By its own reading, not by what others had of the disk meanwhile: many large questions at once would ask at nearly every turn.)
-		const own = () => now() - asked.turns.waited
+		const own = () => now() - turn.waited
 		let told = own()
 		let wait = 1000
 		const isDue = () => {
@@ -591,7 +691,7 @@ export class Asks {
 			wait = Math.min(wait * 2, TELL_AT_MOST_MS)
 			return true
 		}
-		const found = await sync.atServer(names, (path) => this.timed(path, asked.turns), { ...along, isDue, reads: this.known, sign: (path) => this.sign(path) })
+		const found = await sync.atServer(names, (path) => this.timed(path, turn), { ...along, isDue, reads: this.known, sign: (path) => this.sign(path) })
 		this.restNone(found)
 		for (const [path, is] of found) files.set(path, is)
 		return files
@@ -604,10 +704,11 @@ export class Asks {
 	 *   all have settled. It needs no look at everything, which can take minutes while much is being sent: sync looks at the folders themselves as it's asked
 	 *   (`SyncEngine.othersSee`), and says it of none that isn't certainly where the server has it.
 	 * → KEY: with the last word, and as often as it's asked for, each path is asked about again: what was said before may have changed.
+	 * @param seen - the server's word of just now, when it was asked for several questions; null: this one asks by itself
 	 * @returns what the question waits for: `files`, those that haven't settled; `look`, one at everything; `device`, something here that is still to be
 	 *   sent, moved or decided; or `nothing`: this was the last word
 	 */
-	private async see(asked: Asked, pace: Pace): Promise<'files' | 'look' | 'device' | 'nothing'> {
+	private async see(asked: Asked, pace: Pace, seen: Seen | null): Promise<'files' | 'look' | 'device' | 'nothing'> {
 		const { paths, files, others, agents, look, sought } = asked
 		const { engine, now } = this.ports
 		const settled = [...files.values()].every(isLast)
@@ -626,7 +727,7 @@ export class Asks {
 		let isSaid = false
 		const seeEarly = async (some: string[]) => {
 			for (const path of some) sought.add(path)
-			const says = await sync.othersSee(await this.itself(some, files, pace))
+			const says = seen?.others ?? (await sync.othersSee(await this.itself(some, files, pace)))
 			isSaid = paths.every((path) => says.get(path) === false || (says.get(path) === true && isSynced(path)))
 			if (isSaid) {
 				for (const path of paths) others!.set(path, says.get(path)!)
@@ -645,7 +746,7 @@ export class Asks {
 		if (!settled || !isRecent) {
 			// (Another look says no more while something waits here: first it's asked whether that is over.)
 			const early = settled ? (others && (asked.waits || asked.mayBeClosed) ? paths : []) : unseen().filter((path) => isSynced(path) && !sought.has(path))
-			const waits = early.length > 0 && pace.mayGo(now()) && (await seeEarly(early))
+			const waits = early.length > 0 && (seen || pace.mayGo(now())) && (await seeEarly(early))
 			if (!settled) return 'files'
 			if (isSaid && !agents) return 'nothing'
 			if (!isSaid && unseen().length) return asked.waits && waits ? 'device' : 'look'
@@ -653,18 +754,18 @@ export class Asks {
 
 		const isKnown = isRecent || isSaid
 		const rest = others ? paths.filter((path) => !fresh.has(path)) : []
-		const all = await this.itself(agents ? paths : rest, files, pace)
+		const all = seen?.all ?? (await this.itself(agents ? paths : rest, files, pace))
 		if (!all.length) {
 			// (None is the place it names any more.)
 			for (const path of rest) others!.set(path, 'unknown')
 			return 'nothing'
 		}
 		// (Asked for both, in one request.)
-		const says = agents && rest.length ? await sync.othersAndAgents(all) : { others: rest.length ? await sync.othersSee(all) : [], agents: agents ? await sync.agentsGet(all) : [] }
-		const seen = new Map(says.others)
-		asked.waits = isKnown && rest.some((path) => seen.get(path) === 'unknown')
+		const says = seen ?? (agents && rest.length ? await sync.othersAndAgents(all) : { others: rest.length ? await sync.othersSee(all) : [], agents: agents ? await sync.agentsGet(all) : [] })
+		const saw = new Map(says.others)
+		asked.waits = isKnown && rest.some((path) => saw.get(path) === 'unknown')
 		for (const path of rest) {
-			const is = seen.get(path) ?? 'unknown'
+			const is = saw.get(path) ?? 'unknown'
 			others!.set(path, is === false && (asked.waits || !isKnown) ? 'unknown' : is)
 		}
 		if (asked.waits) return 'device'
@@ -716,6 +817,12 @@ const SURE_AT_ONCE: ReadonlySet<FileAnswer['state']> = new Set<FileAnswer['state
 
 /** Whether an answer needs no look: also of a path that can only be a folder, or that is none in the vault. */
 const isSure = (path: string, is: FileAnswer): boolean => SURE_AT_ONCE.has(is.state) || path.endsWith('/') || (is.state === 'refused' && is.reason === 'bad-path')
+
+/** What is known of some paths alone. */
+const only = <Is>(all: ReadonlyMap<string, Is>, paths: readonly string[]): Map<string, Is> => new Map(paths.flatMap((path) => (all.has(path) ? [[path, all.get(path)!] as const] : [])))
+
+/** Whether a question is about folders alone, as docs/sync-status.md has them written. */
+const isAboutFolders = ({ paths }: Asked): boolean => paths.every((path) => path.endsWith('/'))
 
 /** The paths that a question still has to know more of. */
 const openOf = ({ paths, files }: Asked): string[] => paths.filter((path) => !isLast(files.get(path)!))

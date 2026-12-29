@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { foldersInPlace, type AtItsPlace, type KnownThere } from './where-it-was';
+import { foldersInPlace, looksAtEachFully, type AtItsPlace, type KnownThere } from './where-it-was';
 
 const file = (path: string, more: Partial<KnownThere> = {}): KnownThere => ({ path, missing: false, ...more });
 const gone = (path: string): KnownThere => file(path, { missing: true });
@@ -46,4 +46,21 @@ test('up to 2000 files of a folder are all looked at; of more, and of many folde
 	const many = Array.from({ length: 1500 }, (_, i) => Array.from({ length: 30 }, (_, j) => file(`${i}/${j}.md`))).flat();
 	const all = await look(Array.from({ length: 1500 }, (_, i) => `${i}`), many);
 	expect([all.inPlace.length, all.looks]).toEqual([1500, 30_000]);
+});
+
+test('so few folders that each is looked at as if it were alone: with one more, a file that is gone may be missed', async () => {
+	const files = Array.from({ length: 1500 }, (_, i) => file(`Diary/${String(i).padStart(4, '0')}.md`));
+	const isGone = (n: number) => (path: string): AtItsPlace => (path === files[n].path ? 'nothing' : 'same');
+	const misses = async (folders: string[]) => {
+		let missed = 0;
+		for (let n = 0; n < files.length; n += 101) if ((await look(folders, files, isGone(n))).inPlace.includes('Diary')) missed++;
+		return missed;
+	};
+	const few = ['Diary', 'diary', ...Array.from({ length: 9 }, (_, i) => `Other ${i}`)];
+	expect([looksAtEachFully(few), await misses(few)]).toEqual([true, 0]);
+	// (Those above count, too.)
+	const more = ['Diary', ...Array.from({ length: 9 }, (_, i) => `Other/${i}`)];
+	expect(looksAtEachFully(more)).toBe(false);
+	expect(await misses([...more, ...Array.from({ length: 10 }, (_, i) => `More/${i}`)])).toBeGreaterThan(0);
+	expect(looksAtEachFully(['Diary', ...Array.from({ length: 8 }, (_, i) => `Other/${i}`)])).toBe(true);
 });

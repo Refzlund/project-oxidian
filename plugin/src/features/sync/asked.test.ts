@@ -300,8 +300,6 @@ for (const waits of [false, true])
 			await fs.utimes(join(folder(), `${id}.ask.json`), now, now)
 		}
 		let answers = 0
-		let repeats = 0
-		at = () => (repeats++, { state: 'waiting' })
 		await put('folder', { paths: ['Closed/'], others: true })
 		for (let turn = 0; turn < 900; turn++) {
 			if (waits && turn % 5 === 0) await put(`file${(turn / 5) % 10}`, { paths: [`Work/${turn}.md`] })
@@ -316,8 +314,8 @@ for (const waits of [false, true])
 		expect(answers).toBeGreaterThan(50)
 		// (By the test's clock that is 17 to 20 minutes: some 13 a minute for first answers, as many for what is asked again, and what goes free at first.)
 		expect(seen.length).toBeLessThan(330)
-		expect(seen.length + repeats).toBeLessThan(waits ? 600 : 330)
-		if (waits) expect(repeats).toBeGreaterThan(50)
+		expect(seen.length + alongs.length).toBeLessThan(waits ? 600 : 330)
+		if (waits) expect(alongs.length).toBeGreaterThan(50)
 	}, 120_000)
 
 test('an answer that is not the last is renewed, also while a large file is being read', async () => {
@@ -1184,13 +1182,302 @@ test('what is known needs no rest, also in the middle of a long reading, and is 
 	expect(alongs[0].reads.size).toBe(0)
 })
 
+/** Questions that came all at once, once pace is slow: only one request goes at a turn, and the next some seconds later. */
+async function slowPace(): Promise<void> {
+	at = () => synced()
+	for (let i = 0; i < 20; i++) {
+		await ask(`before${i}`, { paths: [`${i}/`], others: true })
+		await tick()
+		await fs.rm(join(folder(), `before${i}.ask.json`))
+	}
+	// (Until the next one may go.)
+	await tick(5000)
+	seen = []
+	alongs = []
+}
+
+test('small questions that come together have one request, each with its own answer, and do not wait for one another', async () => {
+	await slowPace()
+	at = (path) => (path === '3.md' ? { state: 'waiting' } : synced(path))
+	others = ({ path }) => path === '4/' || false
+	await fs.mkdir(join(vault, '4'))
+	for (let i = 0; i < 10; i++) {
+		await ask(`folder${i}`, { paths: [`${i}/`], others: true })
+		await ask(`file${i}`, { paths: [`${i}.md`, 'all.md'] })
+	}
+	await tick()
+	await tick(3000)
+	expect(alongs.length).toBeLessThanOrEqual(2)
+	expect(seen.map((asked) => asked.length)).toEqual([10])
+	for (let i = 0; i < 10; i++) {
+		expect([i, (await answer(`folder${i}`))!]).toMatchObject([i, { done: true, files: { [`${i}/`]: i === 4 ? { state: 'folder', others: true } : { state: 'missing', others: false } } }])
+		expect((await answer(`file${i}`))!).toMatchObject({ done: i !== 3 })
+		expect((await answer(`file${i}`))!.files).toEqual({ [`${i}.md`]: i === 3 ? { state: 'waiting' } : synced(`${i}.md`), 'all.md': synced('all.md') })
+		expect(Object.keys((await answer(`folder${i}`))!.files!)).toEqual([`${i}/`])
+	}
+})
+
+test('folders that somebody sees, or may see, are asked about together after a look as well; and while that takes long, no more often than each by itself', async () => {
+	const names = ['Open', 'Maybe', 'More']
+	for (const name of names) await fs.mkdir(join(vault, name))
+	others = ({ path }) => (path === 'Maybe/' ? undefined : true)
+	let look!: () => void
+	held = new Promise((resolve) => (look = resolve))
+	for (const agents of [false, true]) for (const name of names) await ask(`${name}${agents}`, { paths: [`${name}/`], others: true, agents })
+	const from = later
+	while (later - from < 5 * 60_000) await tick(5000)
+	expect([seen.length, askedOfBoth.length, looks]).toEqual([1, 1, 1])
+	look()
+	await Bun.sleep(1)
+	await tick()
+	await tick()
+	expect([seen.length, askedOfBoth.length]).toEqual([2, 2])
+	for (const agents of [false, true])
+		for (const name of names)
+			expect([name, (await answer(`${name}${agents}`))!]).toMatchObject([name, { done: true, files: { [`${name}/`]: { state: 'folder', others: name === 'Maybe' ? 'unknown' : true, ...(agents ? { agents: true } : {}) } } }])
+})
+
+test('what an AI access gets in some folders is asked together too, and never by a question that did not ask', async () => {
+	await slowPace()
+	gets = ({ path }) => (path === '1/' ? 'private' : true)
+	for (let i = 0; i < 4; i++) {
+		await ask(`both${i}`, { paths: [`${i}/`], others: true, agents: true })
+		await ask(`ai${i}`, { paths: [`${i}/`], agents: true })
+		await ask(`who${i}`, { paths: [`${i}/`], others: true })
+	}
+	for (let i = 0; i < 4; i++) await tick(3000)
+	expect([askedOfBoth.length, askedOfAgents.length, seen.length]).toEqual([1, 1, 1])
+	expect((await answer('both1'))!).toMatchObject({ done: true })
+	expect((await answer('both1'))!.files).toEqual({ '1/': { state: 'missing', others: false, agents: false, agentsWhy: 'private' } })
+	expect((await answer('ai1'))!.files).toEqual({ '1/': { state: 'missing', agents: false, agentsWhy: 'private' } })
+	expect((await answer('who1'))!.files).toEqual({ '1/': { state: 'missing', others: false } })
+	expect((await answer('both2'))!.files).toEqual({ '2/': { state: 'missing', others: false, agents: true } })
+})
+
+test('a question about a large file, or about many, shares no request: small ones would wait until it is read', async () => {
+	at = () => synced()
+	readTakes = () => 1
+	await fs.writeFile(join(vault, 'film.mp4'), new Uint8Array(1024 * 1024 + 1))
+	const hold = holdAt('film.mp4')
+	await ask('film', { paths: ['film.mp4'] })
+	await ask('many', { paths: HUNDRED })
+	for (const name of ['a', 'b']) await ask(name, { paths: [`${name}.md`] })
+	const all = tick()
+	await hold.reached
+	hold.go()
+	await all
+	expect(alongs).toHaveLength(3)
+	for (const name of ['film', 'many', 'a', 'b']) expect((await answer(name))!.done).toBe(true)
+})
+
+test('one question that cannot be looked into, whatever is wrong with it, stops no other', async () => {
+	await fs.mkdir(join(vault, 'Dir'))
+	const real = ports()
+	// As with a name that is too long, or a folder that may not be looked into.
+	const stat = (path: string) => (path.startsWith('bad') ? Promise.reject(new Error('EACCES')) : real.disk.stat(path))
+	asks = new Asks({ ...real, disk: { ...real.disk, stat } })
+	at = (path) => (path === 'bad.md' ? { state: 'unknown', reason: 'unreadable' } : path === 'bad also.md' ? { state: 'refused', reason: 'too-large' } : synced())
+	const error = console.error
+	console.error = () => {}
+	try {
+		// (That it's refused holds only by a look, and that needs the file's time.)
+		await ask('look', { paths: ['waits.md'] })
+		at = ((found) => (path: string) => (path === 'waits.md' && !looks ? { state: 'waiting' } : found(path)))(at)
+		await tick()
+		await ask('bad', { paths: ['bad.md'] })
+		await ask('worse', { paths: ['bad also.md'] })
+		await ask('good', { paths: ['good.md'] })
+		await ask('dir', { paths: ['Dir/'], others: true })
+		await tick()
+	} finally {
+		console.error = error
+	}
+	expect((await answer('bad'))!.files).toEqual({ 'bad.md': { state: 'unknown', reason: 'unreadable' } })
+	expect([(await answer('good'))!.done, (await answer('dir'))!.done]).toEqual([true, true])
+})
+
+test('of questions that share a request, one that fails in the end takes nothing from the others', async () => {
+	await fs.mkdir(folder(), { recursive: true })
+	at = () => synced()
+	await ask('look', { paths: ['waits.md'] })
+	at = () => ({ state: looks ? 'missing' : 'waiting' })
+	await tick()
+	const real = ports()
+	let isRead = false
+	const disk = { ...real.disk, stat: (path: string) => (isRead && path === 'bad.md' ? Promise.reject(new Error('EACCES')) : real.disk.stat(path)) }
+	;(asks as unknown as { ports: AskPorts }).ports.disk = disk
+	at = () => ((isRead = true), { state: 'missing' })
+	const error = console.error
+	console.error = () => {}
+	try {
+		alongs = []
+		for (const name of ['bad', 'good']) await ask(name, { paths: [`${name}.md`] })
+		await tick()
+	} finally {
+		console.error = error
+	}
+	expect(alongs).toHaveLength(2)
+	expect((await answer('good'))!).toMatchObject({ done: true, files: { 'good.md': { state: 'missing' } } })
+})
+
+test('folders share a request only as long as each is looked at as closely as by itself; the others have the next one', async () => {
+	await slowPace()
+	// (With those above them, 20 folders.)
+	for (let i = 0; i < 10; i++) await ask(`q${i}`, { paths: [`Top ${i}/In/`], others: true })
+	for (let i = 0; i < 3; i++) await tick(3000)
+	expect(seen.map((asked) => asked.length)).toEqual([5, 5])
+	for (let i = 0; i < 10; i++) expect((await answer(`q${i}`))!).toMatchObject({ done: true, files: { [`Top ${i}/In/`]: { others: false } } })
+})
+
+test('files share a request up to a number, and what is asked for the first time none with what is asked again', async () => {
+	at = (path) => (path.startsWith('wait') ? { state: 'waiting' } : synced())
+	for (let i = 0; i < 6; i++) await ask(`ten${i}`, { paths: Array.from({ length: 10 }, (_, n) => `${i}/${n}.md`) })
+	let asked: number[] = []
+	const real = ports()
+	const engine = real.engine()!
+	const counted: typeof engine.atServer = (paths, ...more) => (asked.push(paths.length), engine.atServer(paths, ...more))
+	asks = new Asks({ ...real, engine: () => ({ ...engine, atServer: counted }) })
+	await tick()
+	expect(asked).toEqual([50, 10])
+
+	await ask('waits', { paths: ['wait.md'] })
+	await tick()
+	asked = []
+	await ask('new', { paths: ['new.md'] })
+	await tick(5000)
+	expect(asked).toEqual([1, 1])
+})
+
+test('a question taken back stops neither the reading nor the answer of those it shares with, and is asked about no more', async () => {
+	at = () => synced()
+	readTakes = () => 300
+	const hold = holdAt('first.md')
+	await ask('back', { paths: ['first.md', 'second.md'] })
+	await ask('stays', { paths: ['third.md', 'fourth.md'] })
+	const shared = tick()
+	await hold.reached
+	await fs.rm(join(folder(), 'back.ask.json'))
+	await tick(0)
+	hold.go()
+	await shared
+	expect(alongs).toHaveLength(1)
+	expect((await answer('stays'))!).toMatchObject({ done: true, files: { 'third.md': synced(), 'fourth.md': synced() } })
+	expect(await answer('back')).toBeNull()
+
+	// By itself, taken back while it's looked for: nobody asks the server who sees it.
+	await fs.mkdir(join(vault, 'Dir'))
+	const real = ports()
+	let [isAsked, go] = [false, () => {}]
+	const held = new Promise<void>((resolve) => (go = resolve))
+	asks = new Asks({ ...real, disk: { ...real.disk, isFolder: async () => ((isAsked = true), await held, true) } })
+	await ask('gone', { paths: ['Dir/'], others: true })
+	const alone = tick()
+	await until(() => isAsked)
+	await fs.rm(join(folder(), 'gone.ask.json'))
+	await tick(0)
+	go()
+	await alone
+	expect(seen).toEqual([])
+})
+
+test('what the server said before a look had ended is not the last word by that look, also when it was asked for several', async () => {
+	for (const name of ['A', 'B']) await fs.mkdir(join(vault, name))
+	let look = () => {}
+	held = Promise.resolve()
+	// A/ has had its look, and waits for something here; B/ is new, and somebody sees it.
+	others = ({ path }) => (path === 'A/' ? 'unknown' : true)
+	gets = () => true
+	await ask('a', { paths: ['A/'], others: true, agents: true })
+	await tick()
+	await tick()
+	expect((await answer('a'))!.looked).toBe(true)
+	await tick(25_000)
+	held = new Promise((resolve) => (look = resolve))
+	await ask('b', { paths: ['B/'], others: true, agents: true })
+	await tick()
+	expect((await answer('b'))!.done).toBe(false)
+	// Both are asked about again in one request. The look ends meanwhile, and B/ is Private by then.
+	const internal = (asks as unknown as { asked: Map<string, { look: unknown; tries: number; next: number }> }).asked
+	const [a, b] = [internal.get('a')!, internal.get('b')!]
+	const real = ports()
+	const engine = real.engine()!
+	let isUnderWay = false
+	const slow: typeof engine.othersAndAgents = async (paths) => {
+		const says = await engine.othersAndAgents(paths)
+		if (paths.length > 1 && !isUnderWay) {
+			isUnderWay = true
+			others = ({ path }) => (path === 'A/' ? 'unknown' : false)
+			gets = () => 'private'
+			look()
+			await until(() => b.look)
+		}
+		return says
+	}
+	;(asks as unknown as { ports: AskPorts }).ports.engine = () => ({ ...engine, othersAndAgents: slow })
+	a.next = b.next = 0
+	await tick()
+	expect(isUnderWay).toBe(true)
+	await untilDone('b')
+	expect((await answer('b'))!.files).toEqual({ 'B/': { state: 'folder', others: false, agents: false, agentsWhy: 'private' } })
+})
+
+test('an old answer is taken away before a question by its name is taken in, also one from before, and also when that fails at first', async () => {
+	const old = JSON.stringify({ version: 1, at: 1, done: true, files: { 'x.md': synced('old') } })
+	const real = ports()
+	let fails = 1
+	const remove = (path: string) => (path.endsWith('q.answer.json') && fails-- > 0 ? Promise.reject(new Error('EPERM')) : real.disk.remove(path))
+	asks = new Asks({ ...real, disk: { ...real.disk, remove } })
+	const error = console.error
+	console.error = () => {}
+	try {
+		at = () => new Promise(() => {})
+		await ask('q', { paths: ['x.md'] })
+		await fs.writeFile(join(folder(), 'q.answer.json'), old)
+		await tick()
+		// Somebody was just reading it: the question isn't taken in yet.
+		expect(asksOf('q')).toBe(false)
+		void tick()
+		await until(() => asksOf('q'))
+	} finally {
+		console.error = error
+	}
+	expect((await answer('q'))?.files?.['x.md'].state).not.toBe('synced')
+})
+
+test('who sees something is never asked twice at a time: the engine reads on in the log of the server for it, and two would take each other for older', async () => {
+	await fs.writeFile(join(vault, 'film.mp4'), new Uint8Array(1024 * 1024 + 1))
+	at = () => synced()
+	readTakes = () => 600
+	let [atOnce, most] = [0, 0]
+	const real = ports()
+	const engine = real.engine()!
+	const once = <Of extends (...args: never[]) => Promise<unknown>>(ask: Of) => (async (...args: Parameters<Of>) => {
+		most = Math.max(most, ++atOnce)
+		await Bun.sleep(2)
+		atOnce--
+		return ask(...args)
+	}) as Of
+	asks = new Asks({ ...real, engine: () => ({ ...engine, othersSee: once(engine.othersSee), othersAndAgents: once(engine.othersAndAgents) }) })
+	const turns: Promise<void>[] = []
+	for (let i = 0; i < 6; i++) {
+		await ask(`folder${i}`, { paths: [`${i}/`], others: true })
+		await ask(`both${i}`, { paths: [`${i}/`], others: true, agents: true })
+		await ask(`film${i}`, { paths: ['film.mp4', `${i}.md`], others: true })
+		turns.push(tick())
+		await Bun.sleep(1)
+	}
+	await Promise.all(turns)
+	expect(seen.length + askedOfBoth.length).toBeGreaterThan(3)
+	expect(most).toBe(1)
+})
+
 test('an answer that is just being written is no answer to the next question by its name', async () => {
 	const real = ports()
 	const did: string[] = []
 	let go!: () => void
 	const held = new Promise<void>((resolve) => (go = resolve))
 	const rename = async (from: string, to: string) => {
-		if (!did.length) await (did.push('writes'), held)
+		if (!did.includes('writes')) await (did.push('writes'), held)
 		did.push('written')
 		await real.disk.rename(from, to)
 	}
@@ -1199,13 +1486,14 @@ test('an answer that is just being written is no answer to the next question by 
 	at = () => synced()
 	await ask('q', { paths: ['x.md'] })
 	const first = tick()
-	await until(() => did.length)
+	await until(() => did.includes('writes'))
 	await ask('q', { paths: ['another.md'] })
 	const second = tick()
 	await Bun.sleep(20)
 	go()
 	await Promise.all([first, second])
-	expect(did.slice(0, 3)).toEqual(['writes', 'written', 'taken away'])
+	// (The first time as the question is taken in: one from before may lie there.)
+	expect(did.slice(0, 4)).toEqual(['taken away', 'writes', 'written', 'taken away'])
 	await tick()
 	expect(Object.keys((await answer('q'))!.files!)).toEqual(['another.md'])
 })
@@ -1224,6 +1512,8 @@ test('one that fails gives the disk back', async () => {
 	}
 	await ask('bad', { paths: ['bad.md'] })
 	await ask('good', { paths: ['good.md'] })
+	// (They share a request, and then no more.)
+	await tick()
 	await tick()
 	expect((await answer('good'))!.done).toBe(true)
 })
@@ -1258,6 +1548,7 @@ test('while one of its files rests, a question does not go by a look that was be
 
 test('a file rests by how long reading it took, not by how long others had their turn meanwhile', async () => {
 	readTakes = (path) => (path === 'film.mp4' ? 10_000 : 100_000)
+	for (const path of ['film.mp4', 'longer.mp4']) await fs.writeFile(join(vault, path), new Uint8Array(1024 * 1024 + 1))
 	await ask('q1', { paths: ['film.mp4'] })
 	await ask('q2', { paths: ['longer.mp4'] })
 	await tick()

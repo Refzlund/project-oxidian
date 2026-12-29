@@ -18,6 +18,15 @@ const LOOK_MOST = 2000;
 const LOOK_AT_ALL = 20_000;
 const LOOK_LEAST = 20;
 
+/** A folder and those above it, but for the vault itself. */
+const around = (folder: string): string[] => foldersOf(`${foldPath(folder)}/`).slice(1);
+
+/** So many files of each folder are looked at, of so many folders with those above them. */
+const mostOfEach = (folders: number): number => Math.min(LOOK_MOST, Math.max(LOOK_LEAST, Math.floor(LOOK_AT_ALL / Math.max(1, folders))));
+
+/** Whether so few folders are asked about that each is looked at as closely as it can be: none has fewer of its files looked at for the others' sake. */
+export const looksAtEachFully = (folders: readonly string[]): boolean => mostOfEach(new Set(folders.flatMap(around)).size) === LOOK_MOST;
+
 /**
  * @description Which folders are certainly still where the vault has them, looked at on the disk now: of each of them, and of every folder above it, no
  *   known file is missing, and one is just as it was. The server's word about such a folder is about the one that is here.
@@ -29,8 +38,6 @@ const LOOK_LEAST = 20;
  * @returns whether a folder is among them. One in which nothing is known is where the ones above it are
  */
 export async function foldersInPlace<F extends KnownThere>(folders: Iterable<string>, files: Iterable<F>, look: (file: F) => Promise<AtItsPlace>): Promise<(folder: string) => boolean> {
-	/** The folders asked about and those above them, but for the vault itself. */
-	const around = (folder: string) => foldersOf(`${foldPath(folder)}/`).slice(1);
 	const inThem = new Map([...folders].flatMap(around).map((folder) => [folder, { here: [] as F[], isMissing: false }]));
 	for (const file of files) {
 		if (staysBehind(file.path)) continue;
@@ -46,7 +53,7 @@ export async function foldersInPlace<F extends KnownThere>(folders: Iterable<str
 		if (!seen.has(file)) seen.set(file, look(file));
 		return seen.get(file)!;
 	};
-	const most = Math.min(LOOK_MOST, Math.max(LOOK_LEAST, Math.floor(LOOK_AT_ALL / Math.max(1, inThem.size))));
+	const most = mostOfEach(inThem.size);
 	const inPlace = new Set<string>();
 	for (const [folder, { here, isMissing }] of inThem) {
 		if (isMissing) continue;
