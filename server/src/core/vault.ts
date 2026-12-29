@@ -102,6 +102,7 @@ import { FIRST_READ_PAGE, FirstReads } from './first-read';
 import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
 import { FactsReread, type NoteReread } from './facts-reread';
+import { RulesAgain } from './rules-again';
 import { NoteHistory, type NoteVersion } from './note-history';
 import { PdfNotes } from './pdf-note-joins';
 import { pdfOfNote, type JoinedPdfNotes } from '@oxidian/notes/pdf-notes';
@@ -269,6 +270,8 @@ export class VaultCore {
 	private readonly agentFiles: AgentFiles;
 	/** Stored notes' facts read again once after the reader changed (facts-reread.ts). */
 	private readonly factsReread: FactsReread;
+	/** Rules asked once more of notes that can't be read, after an update (rules-again.ts). */
+	private readonly rulesAgain: RulesAgain;
 	readonly configDir: string;
 	private readonly now: () => number;
 
@@ -388,7 +391,8 @@ export class VaultCore {
 			this.people.agents.changed(reader.agent, row.file_id, action, row.path, from);
 			this.nudge('agents', reader.person);
 		};
-		this.factsReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId), [this.sharing.shownLater]);
+		this.rulesAgain = new RulesAgain(sql, this.sharing);
+		this.factsReread = new FactsReread(sql, (fileId) => this.rereadFacts(fileId), [this.sharing.shownLater, this.rulesAgain]);
 		this.sharing.shownLater.isReading = () => this.factsReread.pending();
 	}
 
@@ -397,6 +401,7 @@ export class VaultCore {
 	 * (facts-reread.ts), and tells everyone the log moved. Called before every request and by the alarm.
 	 */
 	tick(): void {
+		this.rulesAgain.list();
 		if (this.sharing.tick() > 0) {
 			this.enforceOpen();
 			this.announceHead();
@@ -432,7 +437,9 @@ export class VaultCore {
 
 	/** A note is about to be edited, perhaps before it was read again. */
 	private readBefore(fileId: string): void {
-		if (!this.factsReread.first(fileId)) return;
+		const isChanged = this.factsReread.first(fileId);
+		this.rulesAgain.edits(fileId);
+		if (!isChanged) return;
 		this.enforceOpen();
 		this.announceHead();
 	}

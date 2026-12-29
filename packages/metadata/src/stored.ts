@@ -1,4 +1,4 @@
-import type { FileFacts, ParseError, Result } from './state';
+import type { FileFacts, InText, ParseError, Result } from './state';
 
 /**
  * The version of what this package reads from a note's text: raised whenever some text reads differently, which
@@ -6,7 +6,7 @@ import type { FileFacts, ParseError, Result } from './state';
  * facts-reread.ts). Kept with the facts as `reader` (`stamp`). 2: frontmatter read as Obsidian 1.15.1 reads it,
  * as YAML. 3: a frontmatter Obsidian's reader throws on leaves the note no metadata, as in Obsidian; facts carry
  * `reader`.
- * → NOTE: `saysPrivate` and `shows` came with none of their own: they change nothing a view reads, and the server
+ * → NOTE: `saysPrivate`, `shows` and `inText` came with none of their own: they change nothing a view reads, and the server
  *   reads the notes again by itself for them (facts-reread.ts).
  */
 export const FACTS_READER = 3;
@@ -14,8 +14,8 @@ export const FACTS_READER = 3;
 /** The reader version kept with facts (FACTS_READER); none on facts kept before version 3. */
 type Stamp = { reader?: number };
 
-/** Kept for a file whose facts couldn't be read: why, whether something in its block says that it's Private all the same, and the files it shows (see ParseError). */
-type Unread<E extends string> = { error: E; saysPrivate?: true; offTop?: true; shows?: string[] };
+/** Kept for a file whose facts couldn't be read: why, whether something in its block says that it's Private all the same, the files it shows, and what only its text has (see ParseError). */
+type Unread<E extends string> = { error: E; saysPrivate?: true; offTop?: true; shows?: string[]; inText?: InText };
 
 /**
  * A file's facts as the server keeps them (JSON): what was read; `{ error }` when nothing could be; or, for a note
@@ -46,8 +46,8 @@ export function stamp<T extends object>(facts: T): T & { reader: number } {
  */
 export function storedFacts(read: Result<FileFacts, ParseError>): StoredFacts {
 	if (read.ok) return stamp(read.value);
-	const { error, saysPrivate, offTop, shows, facts } = read.error;
-	const unread = { error, ...(saysPrivate && { saysPrivate }), ...(offTop && { offTop }), ...(shows && { shows }) };
+	const { error, saysPrivate, offTop, shows, inText, facts } = read.error;
+	const unread = { error, ...(saysPrivate && { saysPrivate }), ...(offTop && { offTop }), ...(shows && { shows }), ...(inText && { inText }) };
 	return stamp(facts ? { ...unread, ...facts } : unread);
 }
 

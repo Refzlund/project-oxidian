@@ -36,7 +36,7 @@ export type Status =
 export type Reason =
 	/** `unreadable`: something in it says so, while it can't be read as a whole. */
 	| { kind: 'property'; unreadable?: Unreadable }
-	/** It can't be read as a whole and says nothing of Private: whoever didn't have it doesn't get it. */
+	/** It can't be read as a whole and says nothing of Private: whoever didn't have it doesn't get it, and a rule may take it from others. */
 	| { kind: 'as-it-was'; why: Unreadable }
 	| { kind: 'file' }
 	| { kind: 'folder'; folder: string }

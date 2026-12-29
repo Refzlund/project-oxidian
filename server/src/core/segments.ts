@@ -16,10 +16,10 @@ interface SegFacts {
 }
 
 /**
- * Kept with a segment's facts (`by`), and raised when a reader finds more in one than the one before (`shows`, metadata's shows.ts), or
- * goes on from more (its end state). A note with a segment that another read is read whole.
+ * Kept with a segment's facts (`by`), and raised when a reader finds more in one than the one before (1: `shows`, metadata's shows.ts; 2:
+ * `inText`), or goes on from more (its end state). A note with a segment that another read is read whole.
  */
-const READ_BY = 1;
+const READ_BY = 2;
 
 /**
  * A note's segments: the layout (which segment documents, in order), and its facts read segment by segment with
@@ -330,7 +330,7 @@ export class NoteSegments {
  * Properties from the segment where the frontmatter closed; tags, links and embeds from all; unknown if any segment
  * is (failing closed). A frontmatter that gives no properties keeps the note's facts beside its error, as one read
  * whole would (`storedFacts`), and stamped as it would be; one Obsidian's reader throws on carries that to every
- * segment after it (the parser state's `noMetadata`), so all of them read as empty. One that couldn't be read is Private when any segment
+ * segment after it (the parser state's `noMetadata`), so all of them read as empty but for `inText`. One that couldn't be read is Private when any segment
  * says so, in properties that could be read included. What it shows (`shows`) is from all of them too: of an unknown one, whatever it embeds as well.
  */
 function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts {
@@ -343,9 +343,9 @@ function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts
 		const shows = joinShows([...all.map((f) => f.shows ?? []), embeds], new Set(listed));
 		return shows && { shows };
 	};
-	const unreadable = (error: string, facts?: FileFacts): NoteFacts => ({
+	const unreadable = (error: string, facts?: FileFacts, inText?: Pick<FileFacts, 'tags' | 'links' | 'embeds'>): NoteFacts => ({
 		private: wasPrivate,
-		facts: JSON.stringify(stamp({ error, ...(saysPrivate && { saysPrivate }), ...(all.some((f) => 'offTop' in f) && { offTop: true }), ...beside(facts?.embeds ?? []), ...facts }))
+		facts: JSON.stringify(stamp({ error, ...(saysPrivate && { saysPrivate }), ...(all.some((f) => 'offTop' in f) && { offTop: true }), ...beside(facts?.embeds ?? []), ...(inText && { inText }), ...facts }))
 	});
 	const bad = all.find((f, i): f is { error: string } => read[i] === null);
 	if (bad) return unreadable(bad.error);
@@ -362,7 +362,9 @@ function combine(segs: (SegFacts | undefined)[], wasPrivate: boolean): NoteFacts
 		embeds,
 		hasCode: ok.some((f) => f.hasCode)
 	};
-	if (unread) return unreadable(unread.error, facts);
+	const texts = all.flatMap((f) => ('inText' in f && f.inText ? [f.inText] : []));
+	const inText = { tags: uniq(texts.flatMap((f) => f.tags)), links: uniq(texts.flatMap((f) => f.links)), embeds: uniq(texts.flatMap((f) => f.embeds)) };
+	if (unread) return unreadable(unread.error, facts, texts.length ? inText : undefined);
 	return { private: isPrivate(facts.properties), facts: JSON.stringify(stamp({ ...facts, ...beside(embeds) })) };
 }
 

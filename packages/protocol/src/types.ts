@@ -316,8 +316,8 @@ export interface MarkedFolder {
 /**
  * What closes a note that can't be read as a whole.
  * - It says Private, in a line of properties that can't be read (`says-private`), or of some that aren't at its top (`off-top`).
- * - It says nothing of that, and stays as it was, so whoever didn't have it doesn't get it: its properties can't be read (`as-it-was`), or a
- *   link or a tag in it is too long to read (`long-link`).
+ * - It says nothing of that: its properties can't be read (`as-it-was`), or a link or a tag in it is too long to read (`long-link`). So
+ *   whoever didn't have it doesn't get it, nor does somebody for whom its owner has a rule that only its properties could answer.
  */
 export type Unreadable = 'says-private' | 'off-top' | 'as-it-was' | 'long-link';
 

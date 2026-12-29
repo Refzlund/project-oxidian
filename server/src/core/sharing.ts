@@ -1,7 +1,7 @@
-import { accessFor, agentSees, attachmentAccess, compileRule, loosest, type AccessFile, type AgentScope, type CompiledRule, type Rule } from '@oxidian/access';
+import { accessFor, agentSees, attachmentAccess, compileRule, loosest, ruleMatches, type AccessFile, type AgentScope, type CompiledRule, type Rule, type Unanswered } from '@oxidian/access';
 import { fileOf, IN_DOUBT, isInDoubt, SHOWS_ANY, withoutDoubt } from '@oxidian/metadata';
 import { adminOnly, classifyPath } from '@oxidian/paths';
-import { matchesOrError, ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
+import { ofNewFiles, type FilterAst, type Place } from '@oxidian/filters';
 import { EMPTY_FACTS, LEVEL_ORDER, LIMITS, randomId, stricter, SyncError, type Level, type PathSetting, type StoredRule } from '@oxidian/protocol';
 import { AGENT_EDITOR, agentOf, levelFor, type Reader } from './access';
 import { WAITING, WAITS, type AgentMade } from './agent-made';
@@ -53,7 +53,7 @@ export const UNSEEN = Symbol('moved where no device saw it');
 /** Who made a change, for `recompute`: a person or an agent (`editorOf`), null for the system, REREAD or UNSEEN. */
 export type Editor = string | null | typeof REREAD | typeof UNSEEN;
 /** Whoever is invited next, as a person's id: nobody's. */
-const NEWCOMER = '\u0000newcomer';
+export const NEWCOMER = '\u0000newcomer';
 const TRUE_AST: FilterAst = { expr: { k: 'lit', v: true }, source: 'true' } as FilterAst;
 
 interface AccessRow {
@@ -384,7 +384,7 @@ export class Sharing implements EmbedAccessHost {
 
 	/** What a file says a person may do with it, whatever waits or is held of it. `notes`: what they have of the notes that embed it. */
 	says(person: string, row: FileRow, notes: (note: NoteRef) => Level): Level {
-		return this.levelBy(person, row, 'edit', notes);
+		return this.levelBy(person, row, 'edit', notes, 'says-nothing');
 	}
 
 	/**
@@ -481,7 +481,7 @@ export class Sharing implements EmbedAccessHost {
 			this.cache.delete(owner);
 			this.files.marked(owner);
 			const rows = this.sql.all<FileRow>("SELECT * FROM files WHERE owner = ? AND deleted = 0 AND scope = 'vault'", owner);
-			this.agentMade.many(rows, () => rows.forEach((row) => this.recompute(row.file_id, owner)));
+			this.agentMade.many(rows, () => rows.forEach((row) => this.recompute(row.file_id, owner, false, undefined, false, undefined, true)));
 		});
 	}
 
@@ -597,14 +597,11 @@ export class Sharing implements EmbedAccessHost {
 
 	/** Ids of the owner's own rules whose filter matches a file, whoever they're for (for the Sharing view's "why"). */
 	rulesMatching(row: FileRow): string[] {
-		const facts = factsOf(row);
-		if ('error' in facts) return [];
+		const file = { path: row.path, facts: factsOf(row) };
+		// (Of a note that can't be read, those that match it whatever its properties say: for the rest, see `UnreadNotes.why`.)
 		return this.rulesFor(row)
 			.filter((r) => !r.id.startsWith(SETTING_RULE))
-			.filter((r) => {
-				const m = matchesOrError(r.ast, { path: row.path, facts }, {});
-				return !m.ok || m.value;
-			})
+			.filter((r) => ruleMatches(r, file))
 			.map((r) => r.id);
 	}
 
@@ -671,10 +668,10 @@ export class Sharing implements EmbedAccessHost {
 	 * Works out every other person's access to a file after something about it changed. `editor` is who made the
 	 * change (null: the system, such as a hand-over; REREAD: the file read again by a newer reader).
 	 * `created`: a new file, held from others at first. `was`: where it was before the move that asks for this. `making`: the
-	 * editor is making this file right now. `via`: the note whose change asks for this, of a picture. Returns the people whose
-	 * access got stricter.
+	 * editor is making this file right now. `via`: the note whose change asks for this, of a picture. `anew`: its owner's rules, or its
+	 * place among them, are new to it (`accessFor`). Returns the people whose access got stricter.
 	 */
-	recompute(fileId: string, editor: Editor, created = false, was?: string, making = false, via?: string): string[] {
+	recompute(fileId: string, editor: Editor, created = false, was?: string, making = false, via?: string, anew = was !== undefined || this.goingOver !== null): string[] {
 		const row = getFile(this.sql, fileId);
 		if (!row || row.deleted || row.scope === 'person') return [];
 		const agentId = agentOf(editor);
@@ -708,7 +705,7 @@ export class Sharing implements EmbedAccessHost {
 		const naming = this.isNote(row) ? null : this.embedAccess.naming(row);
 		for (const person of this.others(row.owner)) {
 			const prev = this.row(fileId, person);
-			const target = this.target(person, row, prev?.level ?? null);
+			const target = this.target(person, row, prev?.level ?? null, anew);
 			// Before the rest, so that nobody is told of a file they don't get after all.
 			const had = prev?.level ?? 'hidden';
 			if (naming) this.embedAccess.settle(row, person, { now: had, soon: loosest([target, had, prev?.pending ?? 'hidden']) }, editor, { joins: !prev, via, maker: itsMaker && agentId !== null ? agentId : undefined, was, naming });
@@ -1250,8 +1247,8 @@ export class Sharing implements EmbedAccessHost {
 	}
 
 	/** An attachment's level for a person: the loosest of the notes (of its owner) that embed it. (Where they keep it, only its own words count.) */
-	private target(person: string, row: FileRow, previous: Level | null): Level {
-		const level = this.levelBy(person, row, previous, (note) => this.hasOf(person, note).now);
+	private target(person: string, row: FileRow, previous: Level | null, anew = false): Level {
+		const level = this.levelBy(person, row, previous, (note) => this.hasOf(person, note).now, anew ? 'hides' : 'keeps');
 		const isLeaving = level === 'hidden' && previous !== null && previous !== 'hidden' && !this.isNote(row);
 		return isLeaving && this.embedAccess.keeps(row.file_id, person) ? this.levelBy(person, row, previous, () => 'edit') : level;
 	}
@@ -1316,14 +1313,13 @@ export class Sharing implements EmbedAccessHost {
 		return row.kind === 'note' || classifyPath(row.path, { configDir: this.configDir }) === 'note';
 	}
 
-	/** `noteLevel`: what the person has of a note that embeds an attachment. */
-	private levelBy(person: string, row: FileRow, previous: Level | null, noteLevel: (note: NoteRef) => Level): Level {
-		// A Private mark hides the file whatever else holds: even a note whose frontmatter can't be read, where
-		// `accessFor` would otherwise keep its earlier level before looking at any rule.
+	/** `noteLevel`: what the person has of a note that embeds an attachment. `unanswered`: see `accessFor`. */
+	private levelBy(person: string, row: FileRow, previous: Level | null, noteLevel: (note: NoteRef) => Level, unanswered?: Unanswered): Level {
+		// A Private mark hides the file whatever else holds.
 		if (row.scope === 'vault' && row.owner !== person && this.settingsCovering(row).length) return 'hidden';
 		const file: AccessFile = { path: row.path, owner: row.owner, scope: row.scope, facts: factsOf(row) };
 		const rules = this.rulesFor(row);
-		if (this.isNote(row)) return accessFor(person, file, rules, previous);
+		if (this.isNote(row)) return accessFor(person, file, rules, previous, unanswered);
 		const embedders = this.embedders(row);
 		if (!embedders.length) return attachmentAccess(person, file, rules, row.embedded_ever ? [] : null, previous);
 		return attachmentAccess(person, file, rules, [loosestOf(embedders, noteLevel)], previous);

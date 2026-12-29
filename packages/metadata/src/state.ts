@@ -20,8 +20,13 @@ export type { FileFacts };
  * (first-lines.ts). `facts` is then what the note has as Obsidian reads it, properties at its top included.
  *
  * `shows`: the files the note shows all the same, but for those `facts` has as embeds (shows.ts).
+ *
+ * `inText`: the tags, links and embeds of its text, where Obsidian keeps none of them and `facts` neither (`noMetadata`): for sharing rules,
+ * and never for a view. Without any, nothing.
  */
-export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; saysPrivate?: true; offTop?: true; shows?: string[]; facts?: FileFacts };
+export type ParseError = { error: 'frontmatter' | 'unknown'; message: string; saysPrivate?: true; offTop?: true; shows?: string[]; inText?: InText; facts?: FileFacts };
+/** What stands in a note's text, below its properties, of what its facts have from there. */
+export type InText = Pick<FileFacts, 'tags' | 'links' | 'embeds'>;
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
 /** Longest partial link target or tag the reader holds between pieces. */

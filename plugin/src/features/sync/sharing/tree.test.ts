@@ -141,7 +141,7 @@ describe('statuses', () => {
 			expect(shareConfirm(folder, names, ME)).toContain('0 files in Work')
 		}
 		const { note } = withOne([hiddenFromAll[0], ...editByAll.slice(1)])
-		expect([note.status, asItWasText(note, 'as-it-was')]).toEqual(['limited', "Its properties can't be read, so whoever didn't have it doesn't get it yet."])
+		expect([note.status, asItWasText(note, 'as-it-was')]).toEqual(['limited', "Its properties can't be read, so not everybody gets it yet."])
 	})
 
 	test('the countdown is moved to my clock', () => {

@@ -8,7 +8,7 @@ import { metered, WorkBudget } from './bases/work';
 import { PatternRoom } from './pattern-limits';
 import { tooLarge } from './nesting';
 
-export type { Expr } from './expr';
+export { walk, type Expr } from './expr';
 export type { BasesExpr } from './bases/parse';
 export type { FilterVault } from './bases/links';
 export { WorkBudget, type Meter } from './bases/work';

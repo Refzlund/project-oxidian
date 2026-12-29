@@ -112,7 +112,7 @@ export const unreadableText = (why: Unreadable) => `Private: ${WHAT[why]}`
 export const unreadableHelp = (why: Unreadable) => `${why === 'off-top' ? 'They say' : 'A line in them says'} Private, so nobody else gets this note. ${putRight(why)} Then it goes by what they say.`
 
 /** The sentence for a note that nobody else gets, or not everybody, as it can't be read as a whole, while it says nothing of Private. */
-export const asItWasText = (node: TreeNode, why: Unreadable): string => `${WHAT[why][0].toUpperCase()}${WHAT[why].slice(1)}, so ${isClosed(node) ? "others don't get it yet" : "whoever didn't have it doesn't get it yet"}.`
+export const asItWasText = (node: TreeNode, why: Unreadable): string => `${WHAT[why][0].toUpperCase()}${WHAT[why].slice(1)}, so ${isClosed(node) ? "others don't get it yet" : 'not everybody gets it yet'}.`
 /** What its person does about that. */
 export const asItWasHelp = (why: Unreadable) => `${putRight(why)} Then others get it, as far as your rules let them. To keep it from them, choose Private first.`
 

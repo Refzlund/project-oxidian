@@ -21,8 +21,8 @@ const OURS = 'older_runs';
 /** Stands on their list, and is no note's id. */
 const NO_NOTE = '-';
 
-/** What a server knows to look at again: 1, the files that notes show (facts-reread.ts READS). */
-const KNOWS = 1;
+/** What a server knows to look at again: 1, the files that notes show (facts-reread.ts READS); 2, what rules say of notes that can't be read (rules-again.ts). */
+const KNOWS = 2;
 
 interface Seen {
 	times: number;

@@ -206,7 +206,7 @@ describe("notes that can't be read list what they show all the same", () => {
 
 	test('a property that Obsidian keeps no metadata for', () => {
 		const read = readFacts('n.md', `---\nprivate: true\nsee: "[x]()"\ncover: cat.png\n---\n${body}`);
-		expect(storedFacts(read)).toEqual({ error: 'frontmatter', saysPrivate: true, shows: ['cat.png', 'b.png', 'pic.png'], properties: {}, tags: [], links: [], embeds: [], hasCode: false, reader: 3 });
+		expect(storedFacts(read)).toEqual({ error: 'frontmatter', saysPrivate: true, shows: ['cat.png', 'b.png', 'pic.png'], inText: { tags: [], links: [], embeds: ['pic.png'] }, properties: {}, tags: [], links: [], embeds: [], hasCode: false, reader: 3 });
 	});
 
 	test("a block that isn't YAML", () => {

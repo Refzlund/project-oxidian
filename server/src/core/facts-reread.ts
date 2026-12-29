@@ -19,7 +19,7 @@ import type { Sql } from './sql';
 	  can read as not private now, and only its owner may open it.
 
 	→ KEY: who gets the files that notes show can be said only once every note has been read. So that isn't worked out
-	  on the way but after it, in steps of its own (`LastStep`, shown-later.ts).
+	  on the way but after it, in steps of its own (`LastStep`: shown-later.ts, rules-again.ts).
 	→ KEY: where the pass has got to is kept in `meta` (`notes_read`), so a restart carries on where it stopped,
 	  and a finished pass costs nothing: not even a database read, once this object knows it's done.
 	→ KEY: every request and socket message runs a step first, so the pass must never fail them: a note's own
@@ -56,7 +56,7 @@ export interface NoteReread {
 	chars: number;
 }
 
-/** What follows once every note has been read (shown-later.ts). */
+/** What follows once every note has been read (shown-later.ts, and then rules-again.ts). */
 export interface LastStep {
 	/**
 	 * As much of it as one step takes. It keeps its own place in the database.
@@ -68,8 +68,8 @@ export interface LastStep {
 	over?(): void;
 }
 
-/** Raised when notes have to be read again though FACTS_READER stays: 1, for the files they show beside their embeds, and `saysPrivate`. */
-const READS = 1;
+/** Raised when notes have to be read again though FACTS_READER stays: 1, for the files they show beside their embeds, and `saysPrivate`; 2, for `inText`. */
+const READS = 2;
 /** What `meta` keeps the pass's place under. (Older servers have theirs elsewhere: older-server.ts.) */
 const KEY = 'notes_read';
 

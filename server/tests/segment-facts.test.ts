@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
+import * as Y from 'yjs';
 import { FACTS_READER } from '@oxidian/metadata';
 import { freshDocument } from '@oxidian/notes';
+import { LIMITS } from '@oxidian/protocol';
 import { factsOf, NoteHost } from '../src/core/notes';
 import { migrate } from '../src/core/schema';
 import { NoteSegments, splitPoint } from '../src/core/segments';
@@ -22,7 +24,7 @@ const cases: [string, string[]][] = [
 	['never closed: every line the body’s', ['---\nprivate: true\n#x\n', 'still open #y\n']],
 	['not YAML, closed in a later segment', ['---\nprivate: true\n', 'private: true\n---\n#t [[L]]\n']],
 	['closed in the first', ['---\nprivate: true\n---\n#a\n', '#b\n']],
-	['a link Obsidian throws on, closed in the first: no segment keeps anything', ['---\nsee: "[x]()"\n---\n#a\n', '#b [[L]] ![[p.png]]\n', '```dataviewjs\n```\n']],
+	['a link Obsidian throws on, closed in the first: no segment keeps anything', ['---\nsee: "[x]()"\n---\n#a\n', '#b [[L]] ![[p.png]]\n', '```dataviewjs\n```\n', '#a [[L]] ![[p.png]]\n']],
 	['a link Obsidian throws on, closed in a later segment', ['---\nsee:\n  - "[x]( )"\n', '---\n#a [[L]]\n', '#b\n']],
 	['a link Obsidian throws on, in a Private note', ['---\nprivate: true\nsee: "[x]()"\n---\n#a\n', '#b\n']],
 	['not YAML, and says nothing of Private', ['---\nstatus: a\nstatus: b\n---\n#t\n', '#u\n']],
@@ -90,6 +92,21 @@ test('reading a note again reads every segment, trusting none of the facts kept 
 	expect(read.chars).toBe(parts.join('').length);
 });
 
+test('an edit of a note that an older reader read, in one of its segments, reads all of them', () => {
+	const sql = bunSql();
+	migrate(sql);
+	const segments = new NoteSegments(sql, new NoteHost(sql));
+	const docs = ['---\nsee: "[x]()"\n---\n#first\n', 'middle [[Link]]\n', 'end #last\n'].map((p) => freshDocument(p));
+	segments.create('n', docs, 'Again.md');
+	sql.run("UPDATE seg_facts SET facts = json_set(json_remove(facts, '$.inText'), '$.by', 1)");
+	const doc = new Y.Doc();
+	Y.applyUpdate(doc, docs[2]!);
+	const before = Y.encodeStateVector(doc);
+	doc.getText('content').insert(0, '#more ');
+	const { facts } = segments.apply(segments.layout('n').keys[2]!, Y.encodeStateAsUpdate(doc, before), 'Again.md', true, false, LIMITS.segmentHardCap)!;
+	expect(JSON.parse(facts!.facts).inText).toEqual({ tags: ['first', 'more', 'last'], links: ['Link'], embeds: [] });
+});
+
 test('reading a note of one segment again reads its text whole', () => {
 	const sql = bunSql();
 	migrate(sql);
@@ -99,8 +116,8 @@ test('reading a note of one segment again reads its text whole', () => {
 	expect(segments.reread('one', 'One.md')).toEqual({ facts: factsOf('One.md', text, false), chars: text.length });
 });
 
-test("a note whose frontmatter Obsidian's reader throws on keeps no tags, links or embeds from any segment", () => {
+test("a note whose frontmatter Obsidian's reader throws on keeps no tags, links or embeds from any segment, but for what sharing rules ask of its text", () => {
 	const r = segmented(cases.find(([name]) => name.startsWith('a link Obsidian throws on, closed in the first'))![1]);
-	expect(JSON.parse(r.facts)).toEqual({ error: 'frontmatter', properties: {}, tags: [], links: [], embeds: [], shows: ['p.png'], hasCode: true, reader: FACTS_READER });
+	expect(JSON.parse(r.facts)).toEqual({ error: 'frontmatter', properties: {}, tags: [], links: [], embeds: [], shows: ['p.png'], inText: { tags: ['a', 'b'], links: ['L'], embeds: ['p.png'] }, hasCode: true, reader: FACTS_READER });
 	expect(r.private).toBe(true);
 });

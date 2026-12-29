@@ -29,7 +29,7 @@ function vaultWith(notes: number): Sql {
 const kept = (sql: Sql, key: string) => sql.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0]?.value;
 const progressOf = (sql: Sql) => JSON.parse(kept(sql, 'notes_read')!);
 /** A pass that is over, but for what is said of notes that failed. */
-const OVER = { reader: FACTS_READER, reads: 1, after: null, retry: [], failed: [], failedTwice: [], done: true, older: 1 };
+const OVER = { reader: FACTS_READER, reads: 2, after: null, retry: [], failed: [], failedTwice: [], done: true, older: 1 };
 
 /** The notes a pass read, in order, each reading as `read` says (default: unchanged, 10 characters). */
 function reading(sql: Sql, read: (fileId: string) => NoteReread = () => ({ changed: false, chars: 10 }), ...last: LastStep[]) {

@@ -23,9 +23,10 @@ test('kept facts name the reader version last, which a view passes on when kept,
 	expect(viewFacts({ error: 'frontmatter', properties: {}, ...BODY })).not.toHaveProperty('reader');
 });
 
-test("a frontmatter text Obsidian's reader throws on leaves the note no metadata, as in Obsidian, failing closed", () => {
+test("a frontmatter text Obsidian's reader throws on leaves the note no metadata, as in Obsidian, failing closed, and what its text has is kept apart", () => {
 	const note = '---\nprivate: false\nsee:\n  - a: "[x]( )"\n---\n#t [[L]] ![[p.png]]\n```dataviewjs\n```\n';
-	expect(storedFacts(readFacts('n.md', note))).toEqual({ error: 'frontmatter', shows: ['p.png'], properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
+	expect(storedFacts(readFacts('n.md', note))).toEqual({ error: 'frontmatter', shows: ['p.png'], inText: { tags: ['t'], links: ['L'], embeds: ['p.png'] }, properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
+	expect(storedFacts(readFacts('n.md', '---\nsee: "[x]()"\n---\nbody\n'))).not.toHaveProperty('inText');
 	expect(viewFacts(storedFacts(readFacts('n.md', note)))).toEqual({ properties: {}, tags: [], links: [], embeds: [], hasCode: true, reader: FACTS_READER });
 });
 

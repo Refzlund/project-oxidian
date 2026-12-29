@@ -1,6 +1,6 @@
 import type { Unreadable, UnreadNote } from '@oxidian/protocol';
 import type { FileRow } from './rows';
-import type { Sharing } from './sharing';
+import { NEWCOMER, type Sharing } from './sharing';
 import type { Sql } from './sql';
 
 /** `meta`: whether a person may have such notes (`MAY`), or was found to have none (`NONE`). Without a row it isn't known. By their id. */
@@ -10,7 +10,8 @@ const NONE = '0';
 
 /**
  * Notes that others don't get as they can't be read whole: something in them says Private (`@oxidian/metadata` ParseError `saysPrivate`), or
- * the note stays as it was, and that is closed. Nobody but their owner can put that right, so they're told of each.
+ * the note stays as it was, and that is closed, or is closed by a rule that only its properties could answer (`accessFor`). Nobody but their
+ * owner can put that right, so they're told of each.
  *
  * → KEY: `look` is asked wherever who sees a file is worked out, so `GET held` reads a person's files only when there may be one.
  */
@@ -76,11 +77,13 @@ export class UnreadNotes {
 		if (saysPrivate) return isLong ? null : 'says-private';
 		const stays = isLong ? 'long-link' : 'as-it-was';
 		const others = this.sharing.people.others(row.owner);
+		// (Closed by a mark, or a rule that matches it whatever its properties say, it isn't kept from them for this.)
+		const mayOpenTo = (person: string) => this.sharing.says(person, row, () => 'edit') !== 'hidden';
 		// Whoever is invited next wouldn't get it: that is said while nobody else is here.
-		if (!others.length) return this.sharing.opensTo(row) ? stays : null;
+		if (!others.length) return mayOpenTo(NEWCOMER) ? stays : null;
 		// (What is held until its owner shares it is told of as that.)
 		const open = this.sql.all<{ person_id: string }>("SELECT person_id FROM access WHERE file_id = ? AND (level != 'hidden' OR pending IS NOT NULL OR held = 1)", row.file_id).map((a) => a.person_id);
-		return others.some((person) => !open.includes(person) && this.sharing.opensTo(row, person)) ? stays : null;
+		return others.some((person) => !open.includes(person) && mayOpenTo(person)) ? stays : null;
 	}
 
 	private listed(row: FileRow): Unreadable | null {

@@ -75,7 +75,9 @@ function unreadable(st: ParserState, acc: Acc): ParseError | null {
 	if (st.failed === 'unknown') return { error: 'unknown', message: 'a link or tag is too long to read' };
 	if (st.noMetadata) {
 		const facts = { properties: {}, tags: [], links: [], embeds: [], hasCode: acc.hasCode };
-		return { error: 'frontmatter', message: "a property is a markdown link with no address: Obsidian keeps no metadata", facts };
+		const { tags, links, embeds } = acc.facts();
+		const inText = tags.length + links.length + embeds.length > 0 && { inText: { tags, links, embeds } };
+		return { error: 'frontmatter', message: "a property is a markdown link with no address: Obsidian keeps no metadata", ...inText, facts };
 	}
 	if (acc.badFrontmatter !== null) return { error: 'frontmatter', message: `the frontmatter gives no properties: ${acc.badFrontmatter}`, facts: acc.facts() };
 	if (acc.offTop) return { error: 'frontmatter', message: "properties that say Private aren't at the note's top", facts: acc.facts() };
