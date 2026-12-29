@@ -217,6 +217,21 @@ test('a view from before the names were kept looks once, and knows them from the
 	expect(looks()).toEqual([]);
 });
 
+test('a server that starts with a view from before the names were kept looks for what it asks', () => {
+	const made = note('Groups/Family.md', '');
+	const { core, sql, anna, commit, settle } = vault();
+	commit(note('People/Bo.md', group('Groups/Family')));
+	settle();
+	core.subscribe(anna, FAMILY);
+	sql.run('DELETE FROM sub_deps');
+	const clock = { now: 1_800_100_000_000 };
+	const started = new VaultCore(sql, { conns: () => [], now: () => clock.now, noteLogMs: 0 });
+	expect(started.commit(anna, [made], [], null, false, true)).toMatchObject([{ ok: true }]);
+	clock.now += NAMES_WAIT_MS;
+	started.tick();
+	expect(started.subscription(anna, 'view').items.map((item) => item.path)).toEqual(['People/Bo.md']);
+});
+
 test('a view that asks for more names than are kept looks at any name’s change, but seldom', () => {
 	const { core, sql, anna, note, wait, settle, stands, looks } = vault();
 	note('Hub.md');
