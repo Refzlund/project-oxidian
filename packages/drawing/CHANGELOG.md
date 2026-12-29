@@ -1,5 +1,13 @@
 # @oxidian/drawing
 
+## 0.2.17
+
+### Patch Changes
+
+- Updated dependencies [09518ec]
+  - @oxidian/content@0.1.20
+  - @oxidian/metadata@0.1.20
+
 ## 0.2.16
 
 ### Patch Changes

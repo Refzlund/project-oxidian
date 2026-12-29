@@ -1,5 +1,12 @@
 # @oxidian/filters
 
+## 0.1.20
+
+### Patch Changes
+
+- Updated dependencies [22b478f]
+  - @oxidian/protocol@0.7.9
+
 ## 0.1.19
 
 ### Patch Changes

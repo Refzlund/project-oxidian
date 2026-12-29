@@ -1,5 +1,25 @@
 # @oxidian/sync-client
 
+## 0.6.16
+
+### Patch Changes
+
+- 09518ec: Programs that ask Oxidian whether files are on the server (docs/sync-status.md) hear it much sooner when they ask about many files.
+  
+  - A question about one file no longer waits until a question about hundreds is through.
+  - Files that haven't changed since they were last read for a question aren't read again. The server is still asked about them each time.
+  - While files are still being read, the answer already tells what was found, and `checked` says how many files were looked at.
+- 7ea3a64: When somebody else has a PDF open too, your first marks in it are saved at once and stay on their screen. They used to vanish there after two seconds, and came back once you stopped drawing. Two people who start marking the same PDF at once share one annotations note, with no conflict copy. This needs a sync server of the same release or later.
+  
+  If your marks still aren't with the others after ten seconds although you're connected, Oxidian tells you.
+- Updated dependencies [09518ec]
+- Updated dependencies [22b478f]
+  - @oxidian/content@0.1.20
+  - @oxidian/notes@0.1.20
+  - @oxidian/protocol@0.7.9
+  - @oxidian/metadata@0.1.20
+  - @oxidian/paths@0.1.20
+
 ## 0.6.15
 
 ### Patch Changes

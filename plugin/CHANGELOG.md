@@ -1,5 +1,40 @@
 # @oxidian/plugin
 
+## 0.17.11
+
+### Patch Changes
+
+- 269f46d: When sync lets a drawing go for a moment, before it was saved, and somebody else changes your words in a shape meanwhile, theirs stay. Yours were put back over them, and you were told that two people had changed the shape at once. A shape that somebody deletes in that moment can still come back.
+- 7ee2846: A drawing that another program saves without anything new in it no longer takes back the order somebody else then gives its shapes.
+- 4bef61b: Holding Enter a little long no longer answers for you in these places. Saving a repeating event waits until you choose which repetitions change, and a new event isn't saved before you have seen it. "Mention someone" no longer picks a person and sends your comment by itself. The same goes for the commands of a drawing, the calendar's Style panel, "Open maths examples", number formats and other questions in spreadsheets, names, web addresses and icons in drawings, new folders for AI access, and the lists where you pick a note, picture, PDF, function or unit. It also goes for the questions before a PDF's notes are deleted, handwriting is discarded or earlier comments are signed.
+  
+  When you type Japanese or Chinese, the Enter that confirms a word no longer sends a name or web address in a drawing, or a folder for AI access.
+- d26e6e6: "Held back from others" now asks in a window of Obsidian's own before it shares something, and holding Enter a little long no longer answers it. If a file or a folder was renamed or isn't on the list any more when you answer, nothing is done with it, and a notice says so.
+- 09518ec: Programs that ask Oxidian whether files are on the server (docs/sync-status.md) hear it much sooner when they ask about many files.
+  
+  - A question about one file no longer waits until a question about hundreds is through.
+  - Files that haven't changed since they were last read for a question aren't read again. The server is still asked about them each time.
+  - While files are still being read, the answer already tells what was found, and `checked` says how many files were looked at.
+- 7ea3a64: When somebody else has a PDF open too, your first marks in it are saved at once and stay on their screen. They used to vanish there after two seconds, and came back once you stopped drawing. Two people who start marking the same PDF at once share one annotations note, with no conflict copy. This needs a sync server of the same release or later.
+  
+  If your marks still aren't with the others after ten seconds although you're connected, Oxidian tells you.
+- 10d8b31: The others see your pointer, and what you draw or drag, a little sooner in drawings and PDFs: some 40 ms on a good connection. On an uneven one little changes.
+- a55ece5: The sync settings now ask in a window of Obsidian's own, whose button says what it does. This is for shutting out a device, removing a person or a phone, cancelling or replacing a link, a join link for someone new, and removing YAOS. Holding Enter a little long no longer answers these questions. If sync stops or this device joins another vault before you answer, nothing is changed, and a notice says so. Only YAOS is still removed after a yes, as that has nothing to do with sync.
+- 2dcf7f8: The menu of the whole vault no longer offers "Don't keep on this device", which only ever ended in an error. And the question before files leave a device no longer promises to remove a file that sync doesn't have yet: that one stays.
+- Updated dependencies [09518ec]
+- Updated dependencies [7ea3a64]
+- Updated dependencies [22b478f]
+  - @oxidian/sync-client@0.6.16
+  - @oxidian/content@0.1.20
+  - @oxidian/notes@0.1.20
+  - @oxidian/protocol@0.7.9
+  - @oxidian/drawing@0.2.17
+  - @oxidian/access@0.1.20
+  - @oxidian/filters@0.1.20
+  - @oxidian/metadata@0.1.20
+  - @oxidian/paths@0.1.20
+  - @oxidian/calendar@0.1.20
+
 ## 0.17.10
 
 ### Patch Changes

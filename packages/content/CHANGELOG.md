@@ -1,5 +1,17 @@
 # @oxidian/content
 
+## 0.1.20
+
+### Patch Changes
+
+- 09518ec: Programs that ask Oxidian whether files are on the server (docs/sync-status.md) hear it much sooner when they ask about many files.
+  
+  - A question about one file no longer waits until a question about hundreds is through.
+  - Files that haven't changed since they were last read for a question aren't read again. The server is still asked about them each time.
+  - While files are still being read, the answer already tells what was found, and `checked` says how many files were looked at.
+- Updated dependencies [22b478f]
+  - @oxidian/protocol@0.7.9
+
 ## 0.1.19
 
 ### Patch Changes
