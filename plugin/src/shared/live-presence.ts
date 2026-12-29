@@ -271,6 +271,10 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let sentDraft = ''
 	/** That packet had something to show of what is held. */
 	let isPreviewSent = false
+	/** When the last packet with motion went. */
+	let movedAt = -Infinity
+	/** When what is in the last packet was dropped; null when nothing in it is. */
+	let dropSentAt: number | null = null
 	/** When a packet's time last came, whether or not it had anything to send: the next comes `packetMs` after. */
 	let lookedAt = -Infinity
 	let stopTimer: (() => void) | null = null
@@ -315,7 +319,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 
 	/** How the draft before ended, while the others may not have heard of it: what a draft beginning now says of it. */
 	const before = (now: number): Pick<OpenDraft, 'last'> => (room.ended && now - room.ended.at < dropLingerMs ? { last: room.ended.how } : {})
-	/** What is held goes without a drop. (Only the one that writes: nobody was sent what another has in hand. Nor is anybody waiting for the end of one without a body.) */
+	/** What is held goes without a drop. (Only the one that writes: nobody was sent what another has in hand. Nor does anybody wait for the end of one without a body.) */
 	const endHeld = () => {
 		if (open?.state === 'held' && open.body !== null && room.active === me) room.ended = { how: { seq: open.seq, givenUp: true }, at: clock.now() }
 	}
@@ -462,8 +466,10 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		const rests = shown?.state === 'held' && !!source.away && (now - shown.t >= restAfterMs || source.away())
 		const draftJson = draftKey(shown) + (rests ? '|rests' : '')
 		const beat = !!shown && !isBare && now - sentAt >= (rests ? restBeatMs : heartbeatMs)
+		// (What was dropped goes out of the state all the same: whoever comes would be handed it.)
+		const isDropOver = dropSentAt !== null && now - dropSentAt >= dropClearMs
 		const isPlaceNew = placeJson !== sentPlace && !(inRhythm && alone())
-		if (!samples.length && !isPlaceNew && (draftJson === sentDraft || (isBare && !isPreviewSent)) && !beat) return
+		if (!samples.length && !isPlaceNew && (draftJson === sentDraft || (isBare && !isPreviewSent && !isDropOver)) && !beat) return
 		const motion: Motion | null = samples.length ? { seq: motionSeq, at: Math.round(now), samples: [...tail, ...samples].slice(-maxSamples) } : null
 		const draft: Draft | null = shown ? { kind: source.kind, seq: shown.seq, t: shown.t, at: Math.round(now), state: shown.state, body: shown.json.length > maxDraftChars ? null : shown.body } : null
 		if (draft && shown?.mark) draft.mark = shown.mark
@@ -484,6 +490,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		sentPlace = placeJson
 		sentDraft = draftJson
 		isPreviewSent = draft?.state === 'held' && draft.body !== null
+		if (motion) movedAt = now
+		dropSentAt = shown?.state === 'dropped' ? shown.droppedAt : null
 		awareness.setLocalState({ ...state, [PLACE_FIELD]: place, [MOTION_FIELD]: motion, [DRAFT_FIELD]: draft })
 	}
 
@@ -557,9 +565,9 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		}
 		if (samples.length > maxSamples) samples = samples.slice(-maxSamples)
 		// (The first after a pause goes at once; the rest with the packets.)
-		// (Also with something in hand that had nothing to show until now: its press sent nothing, so there was nothing to wait after.)
-		const isBare = open?.state === 'held' && open.body === null
-		if ((isBare ? sentAt : stopTimer ? Infinity : Math.max(sentAt, lookedAt)) + packetMs <= now) sendNow()
+		// (So does what is in hand and wasn't shown until now, had nothing to show or waited: it doesn't wait after a packet that said only that.)
+		const isUnshown = (isWithheld && !waitsFor()) || (open?.state === 'held' && open.body === null)
+		if ((isUnshown ? movedAt : stopTimer ? Infinity : Math.max(sentAt, lookedAt)) + packetMs <= now) sendNow()
 		else schedule()
 	}
 

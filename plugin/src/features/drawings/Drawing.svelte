@@ -1524,7 +1524,7 @@
 		crop: true
 	}
 	/**
-	 * The pointer moved with a button (or a finger) down and no gesture of the editor's: something on the host's layer may be being
+	 * The pointer moved with a button (or a finger) down: with no gesture of the editor's, something on the host's layer may be being
 	 * dragged. (Or two fingers move the view, or a palm rests there: which it is, isn't known.)
 	 */
 	let pressedElsewhere = false

@@ -1079,6 +1079,103 @@ describe('sending: drafts', () => {
 		publisher.leave()
 	})
 
+	test('in another pane of the note, pressed without the pointer having been there: what is shown first goes at once too', () => {
+		const { own, sent, clock, publisher, move } = publishing()
+		const beside = { body: null as unknown, holds: false, at: null as number[] | null }
+		const second = presencePublisher(own, { kind: 'test', place: () => ({ kind: 'test', at: beside.at, selected: [] }), draft: () => beside.body, holds: () => beside.holds }, clock)
+		move([1, 1])
+		clock.advance(1000)
+		beside.holds = true
+		second.nudge()
+		second.focus()
+		clock.advance(8)
+		beside.body = { x: 2 }
+		beside.at = [2, 1]
+		second.point([2, 1])
+		expect(drafts(sent).at(-1)?.body).toEqual({ x: 2 })
+		publisher.leave()
+		second.leave()
+	})
+
+	test('pressed while the file is read for a moment: what is shown first goes at once after it', () => {
+		const { sent, source, clock, publisher, move } = publishing({ stillPlace: true })
+		move([1, 1])
+		clock.advance(1000)
+		source.waitsFor = 'unread'
+		source.holds = true
+		publisher.nudge()
+		clock.advance(5)
+		source.waitsFor = null
+		source.body = { x: 2 }
+		move([2, 1])
+		expect(drafts(sent).at(-1)?.body).toEqual({ x: 2 })
+		publisher.leave()
+	})
+
+	test('pressed while the pointer moves: its way goes in the packets’ rhythm, with nothing to show, with something, and while that waits', () => {
+		const { sent, source, clock, publisher, move } = publishing()
+		const moves = (ms: number, body?: (x: number) => unknown) => {
+			const before = sent.length
+			for (let x = 0; x < ms / 16; x++) {
+				if (body) source.body = body(x)
+				move([x, 1])
+				clock.advance(16)
+			}
+			return sent.length - before
+		}
+		moves(240)
+		source.holds = true
+		publisher.nudge()
+		expect(moves(480)).toBeLessThanOrEqual(5)
+		expect(moves(480, (x) => ({ x }))).toBeLessThanOrEqual(5)
+		source.waitsFor = 'unsent'
+		publisher.changed()
+		expect(moves(960)).toBeLessThanOrEqual(11)
+		publisher.leave()
+	})
+
+	test('something put down, and a still press after it: what was put down goes out of the state as ever', () => {
+		const { own, sent, source, clock, publisher, move } = publishing()
+		move([1, 1])
+		clock.advance(1000)
+		source.body = { x: 1 }
+		publisher.nudge()
+		source.body = null
+		publisher.drop({ x: 1 })
+		source.holds = true
+		publisher.nudge()
+		clock.advance(dropClearMs - packetMs)
+		expect(own.getLocalState()![DRAFT_FIELD]).toMatchObject({ state: 'dropped' })
+		clock.advance(2 * packetMs)
+		expect(own.getLocalState()![DRAFT_FIELD]).toMatchObject({ state: 'held', body: null })
+		const before = sent.length
+		clock.advance(2000)
+		expect(sent.length).toBe(before)
+		publisher.leave()
+	})
+
+	test('seen in hand before its packet, then shown and put down: the pointer’s way after it goes whole', () => {
+		const { sent, source, clock, publisher, move } = publishing()
+		move([1, 1])
+		clock.advance(20)
+		source.holds = true
+		move([2, 1])
+		source.body = { x: 2 }
+		publisher.nudge()
+		source.holds = false
+		source.body = null
+		publisher.drop({ x: 2 })
+		const before = sent.length
+		for (let x = 10; x < 40; x++) {
+			move([x, 1])
+			clock.advance(20)
+		}
+		clock.advance(packetMs)
+		const after = motions(sent.slice(before))
+		expect([...new Set(after.flatMap((m) => m.samples.map((s) => s[1]!)))].filter((x) => x >= 10)).toEqual(Array.from({ length: 30 }, (_, i) => i + 10))
+		publisher.leave()
+	})
+
 	test.each([
 		['nothing to show', null],
 		['something to show', { x: 1 }]
