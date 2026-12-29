@@ -1401,13 +1401,18 @@
 			}
 		}
 		// (Let go anywhere, and heard before whoever keeps it for itself: from then on the pointer is the bare pointer again.)
-		const win = untrack(() => root?.ownerDocument.defaultView)
-		const lifted = () => (pressedElsewhere = false)
-		win?.addEventListener('pointerup', lifted, true)
-		win?.addEventListener('pointercancel', lifted, true)
+		const canvas = untrack(() => root)
+		const stop = canvas && followWindow(canvas, (win) => {
+			const lifted = () => (pressedElsewhere = false)
+			win.addEventListener('pointerup', lifted, true)
+			win.addEventListener('pointercancel', lifted, true)
+			return () => {
+				win.removeEventListener('pointerup', lifted, true)
+				win.removeEventListener('pointercancel', lifted, true)
+			}
+		})
 		return () => {
-			win?.removeEventListener('pointerup', lifted, true)
-			win?.removeEventListener('pointercancel', lifted, true)
+			stop?.()
 			pressedElsewhere = false
 			own.leave()
 			if (presence === own) presence = null
@@ -1518,7 +1523,10 @@
 		host: true,
 		crop: true
 	}
-	/** The pointer moved over the host's layer with a button (or a finger) down and no gesture of the editor's: something there is being dragged. */
+	/**
+	 * The pointer moved with a button (or a finger) down and no gesture of the editor's: something on the host's layer may be being
+	 * dragged. (Or two fingers move the view, or a palm rests there: which it is, isn't known.)
+	 */
 	let pressedElsewhere = false
 
 	/**

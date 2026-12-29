@@ -269,6 +269,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 	let sentAt = -Infinity
 	let sentPlace = ''
 	let sentDraft = ''
+	/** That packet had something to show of what is held. */
+	let isPreviewSent = false
 	/** When a packet's time last came, whether or not it had anything to send: the next comes `packetMs` after. */
 	let lookedAt = -Infinity
 	let stopTimer: (() => void) | null = null
@@ -313,9 +315,9 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 
 	/** How the draft before ended, while the others may not have heard of it: what a draft beginning now says of it. */
 	const before = (now: number): Pick<OpenDraft, 'last'> => (room.ended && now - room.ended.at < dropLingerMs ? { last: room.ended.how } : {})
-	/** What is held goes without a drop. (Only the one that writes: nobody was sent what another has in hand.) */
+	/** What is held goes without a drop. (Only the one that writes: nobody was sent what another has in hand. Nor is anybody waiting for the end of one without a body.) */
 	const endHeld = () => {
-		if (open?.state === 'held' && room.active === me) room.ended = { how: { seq: open.seq, givenUp: true }, at: clock.now() }
+		if (open?.state === 'held' && open.body !== null && room.active === me) room.ended = { how: { seq: open.seq, givenUp: true }, at: clock.now() }
 	}
 
 	/**
@@ -415,7 +417,8 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		isWithheld = false
 		isUnopened = false
 		const json = JSON.stringify(body) ?? 'null'
-		if (!open) open = opened(body, now)
+		// (From no body to one, it is a draft of its own: receivers play one draft's states in order, and would blink back to nothing.)
+		if (!open || (open.body === null && body !== null)) open = opened(body, now)
 		else if (json !== open.json) {
 			const t = Math.max(Math.round(now), open.t + 1)
 			open = { ...open, t, body, json, steps: step ? keptSteps(open) : open.steps }
@@ -452,11 +455,13 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		isPlaceShort = wait !== null && placeJson !== JSON.stringify(source.place(null, isWithheld))
 		// (What they were sent of it before they all went is taken out, so nobody who comes later sees it before what it is by then.)
 		const shown = alone() ? null : open
-		const rests = shown?.state === 'held' && !!source.away && (now - shown.t >= restAfterMs || source.away())
+		// → KEY: one without a body is there for the motion beside it, and goes with that alone: no packet more, none sooner, no heartbeat.
+		const isBare = shown?.state === 'held' && shown.body === null
+		const rests = shown?.state === 'held' && !isBare && !!source.away && (now - shown.t >= restAfterMs || source.away())
 		const draftJson = draftKey(shown) + (rests ? '|rests' : '')
-		const beat = !!shown && now - sentAt >= (rests ? restBeatMs : heartbeatMs)
+		const beat = !!shown && !isBare && now - sentAt >= (rests ? restBeatMs : heartbeatMs)
 		const isPlaceNew = placeJson !== sentPlace && !(inRhythm && alone())
-		if (!samples.length && !isPlaceNew && draftJson === sentDraft && !beat) return
+		if (!samples.length && !isPlaceNew && (draftJson === sentDraft || (isBare && !isPreviewSent)) && !beat) return
 		const motion: Motion | null = samples.length ? { seq: motionSeq, at: Math.round(now), samples: [...tail, ...samples].slice(-maxSamples) } : null
 		const draft: Draft | null = shown ? { kind: source.kind, seq: shown.seq, t: shown.t, at: Math.round(now), state: shown.state, body: shown.json.length > maxDraftChars ? null : shown.body } : null
 		if (draft && shown?.mark) draft.mark = shown.mark
@@ -476,6 +481,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		sentAt = now
 		sentPlace = placeJson
 		sentDraft = draftJson
+		isPreviewSent = draft?.state === 'held' && draft.body !== null
 		awareness.setLocalState({ ...state, [PLACE_FIELD]: place, [MOTION_FIELD]: motion, [DRAFT_FIELD]: draft })
 	}
 
@@ -501,7 +507,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		if (busy()) schedule()
 	}
 
-	/** Reads what's in hand now (`nudge`, `stepped`): a new draft goes at once; one already open changes with the packets. */
+	/** Reads what's in hand now (`nudge`, `stepped`): a new draft goes at once if it shows anything; one already open changes with the packets. */
 	const look = (step: boolean) => {
 		if (left) return
 		const now = clock.now()
@@ -511,7 +517,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 		}
 		const before = open?.seq
 		readDraft(now, step)
-		if (open && open.seq !== before) sendNow()
+		if (open && open.seq !== before && open.body !== null) sendNow()
 		else if (busy()) schedule()
 	}
 
@@ -645,6 +651,7 @@ export function presencePublisher(awareness: Awareness, source: PresenceSource, 
 			const json = JSON.stringify(final) ?? 'null'
 			isWithheld = false
 			isUnopened = false
+			if (open?.body === null) open = null
 			// (The last keys typed before the commit, if no packet carried them yet, go with it as steps.)
 			const steps = open && open.json !== json ? keptSteps(open) : open?.steps
 			open = { ...(open ?? opened(final, now)), t: Math.max(Math.round(now), (open?.t ?? 0) + 1), body: final, json, state: 'dropped', droppedAt: now, steps }

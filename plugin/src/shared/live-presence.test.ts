@@ -977,6 +977,65 @@ describe('sending: drafts', () => {
 		publisher.leave()
 	})
 
+	test('something in hand that has nothing to show makes no packet by itself: not as it begins, while it lasts or as it ends', () => {
+		const { sent, source, clock, publisher, move } = publishing()
+		move([1, 1])
+		clock.advance(1000)
+		const before = sent.length
+		source.holds = true
+		publisher.nudge()
+		clock.advance(5000)
+		source.holds = false
+		clock.advance(1000)
+		expect(sent.length).toBe(before)
+		// (What comes to be shown goes at once all the same.)
+		source.holds = true
+		publisher.nudge()
+		clock.advance(8)
+		source.body = { x: 1 }
+		publisher.nudge()
+		expect(drafts(sent.slice(before)).map((d) => d!.body)).toEqual([{ x: 1 }])
+		publisher.leave()
+	})
+
+	test.each(['held', 'put down'] as const)('what comes to be shown after there was nothing to show is a draft of its own (%s), and says how the one shown before ended', (how) => {
+		const { sent, source, clock, publisher, move } = publishing()
+		source.body = { x: 0 }
+		publisher.nudge()
+		source.body = null
+		publisher.drop({ x: 0 })
+		const first = drafts(sent).at(-1)!
+		source.holds = true
+		for (const x of [10, 11, 12]) {
+			move([x, 1])
+			clock.advance(packetMs)
+		}
+		const bare = drafts(sent).at(-1)!
+		expect(bare).toMatchObject({ state: 'held', body: null })
+		if (how === 'held') {
+			source.body = { x: 1 }
+			publisher.nudge()
+		} else {
+			source.holds = false
+			publisher.drop({ x: 1 })
+		}
+		const shown = drafts(sent).at(-1)!
+		expect(shown).toMatchObject({ state: how === 'held' ? 'held' : 'dropped', body: { x: 1 }, last: { seq: first.seq } })
+		expect(new Set([first.seq, bare.seq, shown.seq]).size).toBe(3)
+		publisher.leave()
+	})
+
+	test('what is shown and then has nothing to show any more goes from the others’ screens', () => {
+		const { sent, source, clock, publisher } = publishing()
+		source.holds = true
+		source.body = { x: 1 }
+		publisher.nudge()
+		source.body = null
+		clock.advance(packetMs)
+		expect(drafts(sent).at(-1)).toMatchObject({ state: 'held', body: null })
+		publisher.leave()
+	})
+
 	test.each(['given up', 'put down'] as const)('ended while nobody else is there: nothing is sent (%s)', (how) => {
 		const { sent, source, clock, publisher, move, comes } = publishing({ others: false })
 		for (const x of [10, 20, 30]) {

@@ -1257,6 +1257,53 @@ describe('the way of the pointer, live: of something in hand, or only the pointe
 		done()
 	})
 
+	test('a tool of the host’s that says nothing of what it drags: the same', async () => {
+		const { session, awareness, sent, canvas, done } = mounted([], { hostTools: [{ id: 'cut-out', icon: 'crop', label: 'Cut out' }] })
+		session.setTool!('cut-out')
+		const way = bareWay(awareness)
+		await drags(canvas)
+		expect(dragged(way)).toEqual([])
+		expect(way).toContain(300)
+		expect(sent.at(-1)).toBeNull()
+		done()
+	})
+
+	test('let go of outside the editor, it isn’t in hand any more', async () => {
+		let layer!: HTMLElement
+		const { sent, done } = mounted([], { background: { mount: (el: HTMLElement) => void (layer = el), view: () => {}, unmount: () => {} } })
+		for (const x of [100, 110, 120, 130, 140]) {
+			layer.dispatchEvent(pointer('pointermove', x, 100))
+			await Bun.sleep(30)
+		}
+		expect(sent.at(-1)).toMatchObject({ state: 'held', body: null })
+		window.dispatchEvent(pointer('pointerup', 900, 900) as never)
+		await Bun.sleep(packetMs + 20)
+		expect(sent.at(-1)).toBeNull()
+		done()
+	})
+
+	test('while a text box is open, with nothing typed yet: the same; a shape pressed and not moved yet is only pointed at', async () => {
+		const { target, session, awareness, canvas, done } = mounted([{ id: 'a', type: 'rectangle', x: 90, y: 90, w: 100, h: 20 }])
+		const way = bareWay(awareness)
+		canvas.dispatchEvent(pointer('pointerdown', 100, 100))
+		canvas.dispatchEvent(pointer('pointermove', 101, 100))
+		await Bun.sleep(packetMs + 20)
+		expect(way).toContain(101)
+		canvas.dispatchEvent(pointer('pointerup', 101, 100))
+		session.setTool!('text')
+		canvas.dispatchEvent(pointer('pointerdown', 400, 400))
+		canvas.dispatchEvent(pointer('pointerup', 400, 400))
+		await settle()
+		expect(target.querySelector('textarea.oxidian-drawing-textarea')).not.toBeNull()
+		for (const x of [500, 510, 520, 530, 540]) {
+			canvas.dispatchEvent(hover(x))
+			await Bun.sleep(30)
+		}
+		await Bun.sleep(packetMs + 20)
+		expect(way.filter((x) => x >= 500)).toEqual([])
+		done()
+	})
+
 	test('selecting with a box makes nothing: the pointer glides on alone', async () => {
 		const { awareness, sent, canvas, done } = mounted()
 		const way = bareWay(awareness)
