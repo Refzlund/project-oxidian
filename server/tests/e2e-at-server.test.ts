@@ -364,6 +364,20 @@ test('changed elsewhere while it was excluded here: sync never fetches that, and
 	expect(said).toEqual(pc.fs.text('Big/x.csv') === 'old' ? { state: 'waiting' } : { state: 'synced', hash: sha256('newer') });
 });
 
+test('a note that cannot be read once more, to say why it is not there, takes nothing from the others', async () => {
+	for (const path of ['Locked.md', 'Plan.md']) pc.fs.put(path, 'one');
+	await looked('Plan.md');
+	expect((await ask('Locked.md')).state).toBe('synced');
+	pc.fs.put('Locked.md', 'two');
+	const read = pc.fs.readText.bind(pc.fs);
+	pc.fs.readText = (path) => (path === 'Locked.md' ? Promise.reject(new Error('EBUSY')) : read(path));
+	const answers = await pc.engine.atServer(['Locked.md', 'Plan.md', 'Nothing.md'], () => {
+		const hash = createHash('sha256');
+		return { update: (bytes) => hash.update(bytes), digest: () => hash.digest('hex') };
+	});
+	expect(Object.fromEntries(answers)).toEqual({ 'Locked.md': { state: 'unknown', reason: 'unreadable' }, 'Plan.md': { state: 'synced', hash: sha256('one') }, 'Nothing.md': { state: 'missing' } });
+});
+
 test('a server from before the question, and an answer that is none', async () => {
 	pc.fs.put('t.csv', 'text');
 	await looked('t.csv');

@@ -156,7 +156,11 @@ async function askAbout(ctx: Ctx, api: Pick<Api, 'filesAt'>, ask: ReadonlyMap<st
 	let isReached = true;
 	try {
 		const there = await askServer(api, [...ask.keys()]);
-		for (const [path, here] of ask) answers.set(path, await compare(ctx, path, here, there.get(path), way(path)));
+		for (const [path, here] of ask) {
+			// RECOVER: a note that is read once more for this, and can't be now. The others have their answers.
+			const is = await compare(ctx, path, here, there.get(path), way(path)).catch((): AtServer => ({ state: 'unknown', reason: 'unreadable' }));
+			answers.set(path, is);
+		}
 	} catch (e) {
 		// RECOVER: said to whoever asked. Nothing is taken for synced.
 		isReached = false;

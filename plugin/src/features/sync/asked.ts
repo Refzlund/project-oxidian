@@ -362,6 +362,14 @@ export class Asks {
 		console.error(`Oxidian: couldn't answer a program that asked what is synced (${what})`, e)
 	}
 
+	/** Takes an answer away: after one that is just being written, which would be there again for whoever asks next by this name. */
+	private unanswer(id: string): Promise<void> {
+		const gone = this.writes.then(() => this.ports.disk.remove(`${ASK_FOLDER}/${id}.answer.json`))
+		// (Whoever took it away hears when that fails; what is to be written goes on.)
+		this.writes = gone.catch(() => {})
+		return gone
+	}
+
 	/** Takes in a question that is new, and takes away one that is too old. */
 	private async take(id: string): Promise<void> {
 		const { disk, now } = this.ports
@@ -373,13 +381,13 @@ export class Asks {
 		if (age > FORGOTTEN_MS) {
 			this.asked.delete(id)
 			await disk.remove(file)
-			await disk.remove(`${ASK_FOLDER}/${id}.answer.json`)
+			await this.unanswer(id)
 			return
 		}
 		const from = `${stat.id} ${stat.mtime} ${stat.size}`
 		if (this.asked.get(id)?.from === from) return
 		// Another question under the same name: the answer to the last one is none to this.
-		if (this.asked.delete(id)) await disk.remove(`${ASK_FOLDER}/${id}.answer.json`)
+		if (this.asked.delete(id)) await this.unanswer(id)
 		if ([...this.asked.values()].filter((asked) => !asked.last).length >= MAX_ASKS) return
 
 		const small = stat.size <= MAX_BYTES
@@ -772,6 +780,8 @@ export function askDisk(node: typeof import('node:fs').promises, base: string): 
 		}))
 	const tryTimes = async () => {
 		if (process.platform === 'linux' ? !KEEP_TIMES.has((await node.statfs(base)).type) : process.platform !== 'win32') return null
+		// A drive in another computer: Windows tells what is written there only seconds later. (One with a letter of its own has its real path there.)
+		if (process.platform === 'win32' && (await node.realpath(base)).startsWith('\\\\')) return null
 		const file = `${ASK_FOLDER}/times.part`
 		await remove(file)
 		try {

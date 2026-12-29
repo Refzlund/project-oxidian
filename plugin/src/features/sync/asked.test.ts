@@ -1184,6 +1184,39 @@ test('what is known needs no rest, also in the middle of a long reading, and is 
 	expect(alongs[0].reads.size).toBe(0)
 })
 
+test('an answer that is just being written is no answer to the next question by its name', async () => {
+	const real = ports()
+	const did: string[] = []
+	let go!: () => void
+	const held = new Promise<void>((resolve) => (go = resolve))
+	const rename = async (from: string, to: string) => {
+		if (!did.length) await (did.push('writes'), held)
+		did.push('written')
+		await real.disk.rename(from, to)
+	}
+	const remove = (path: string) => (path.endsWith('answer.json') && did.push('taken away'), real.disk.remove(path))
+	asks = new Asks({ ...real, disk: { ...real.disk, rename, remove } })
+	at = () => synced()
+	await ask('q', { paths: ['x.md'] })
+	const first = tick()
+	await until(() => did.length)
+	await ask('q', { paths: ['another.md'] })
+	const second = tick()
+	await Bun.sleep(20)
+	go()
+	await Promise.all([first, second])
+	expect(did.slice(0, 3)).toEqual(['writes', 'written', 'taken away'])
+	await tick()
+	expect(Object.keys((await answer('q'))!.files!)).toEqual(['another.md'])
+})
+
+test.skipIf(process.platform !== 'win32')('a drive in another computer gives no time: what is written there is told here only seconds later', async () => {
+	await fs.mkdir(folder(), { recursive: true })
+	await fs.writeFile(join(vault, 'a.md'), 'one')
+	const there = askDisk({ ...fs, realpath: async () => '\\\\server\\share\\vault' } as unknown as typeof fs, vault)
+	expect([await there.times('a.md'), typeof (await askDisk(fs, vault).times('a.md'))?.changed]).toEqual([null, 'number'])
+})
+
 test('one that fails gives the disk back', async () => {
 	at = (path) => {
 		if (path === 'bad.md') throw new Error('made up')
