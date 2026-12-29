@@ -468,8 +468,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 	 * Bound to `link` again: the base is the note's text as last agreed with it, whatever it says first.
 	 * → GOTCHA: told from the file, all that was sent since its last save would be a change of this device not sent yet: a shape that somebody
 	 *   deleted meanwhile came back for everybody, and one's own words were written over theirs. What one took back oneself came back too.
-	 * → KEY: what was sent and isn't in the note was taken out by somebody. It never just didn't arrive: it is in this device's document
-	 *   before it counts as sent, and what the server refuses of that is kept beside the vault.
+	 * → KEY: what was sent and isn't in the note counts as taken out by somebody. It is in this device's document before it counts as sent,
+	 *   and what the server refuses of that is kept beside the vault.
 	 * → NOTE: in another note, which may never have had it, the file is the base.
 	 */
 	#goesOnFrom({ fileId }: LiveLink) {
@@ -485,19 +485,25 @@ export class DrawingView extends TextFileView implements LiveHost {
 	#fileMoved(was: string, now: string) {
 		const agreed = this.#agreedBefore
 		if (agreed === null || was === now) return
+		// (Nothing was only in the note: it goes by the file, with nothing to read, however long it stays let go of.)
+		if (agreed === was) {
+			this.#agreedBefore = now
+			return
+		}
 		const [base, file, note] = [was, now, agreed].map((text) => readDrawingNote(text).drawing)
 		this.#agreedBefore = writeDrawingNote(now, mergeDrawings(base, file, note).drawing, now)
 	}
 
 	/**
-	 * What was agreed with the note let go of, where the file's new text `now` was made from that (sync writes the note there): it has a shape as
-	 * only the note had it. Null where no shape tells: it may as well be another program's, which never saw what was only sent.
+	 * What was agreed with the note let go of, where the file's new text `now` was made from that (sync writes the note there): it has a shape
+	 * that was made in the note alone. Null where none tells: it may as well be another program's, which never saw what was only sent.
+	 * → GOTCHA: a shape that both change to the same tells nothing: a program that was asked for the same may have.
 	 */
 	#agreedIn(now: string): string | null {
 		const agreed = this.#agreedBefore
-		if (agreed === null) return null
-		const [there, had, sent] = [now, this.#diskText, agreed].map((text) => new Set(readDrawingNote(text).drawing.elements.map((el) => JSON.stringify(el))))
-		return [...there].some((shape) => sent.has(shape) && !had.has(shape)) ? agreed : null
+		if (agreed === null || agreed === this.#diskText) return null
+		const [there, had, sent] = [now, this.#diskText, agreed].map((text) => new Set(readDrawingNote(text).drawing.elements.map(({ id }) => id)))
+		return [...there].some((id) => sent.has(id) && !had.has(id)) ? agreed : null
 	}
 
 	/** Bound to `link`: a change in the file as this view loaded it, which the note hasn't, is taken in. No other pane may be able to. */
@@ -828,6 +834,8 @@ export class DrawingView extends TextFileView implements LiveHost {
 			this.#writeData()
 			this.#onDisk = this.#agreed
 			this.#pending = this.data !== this.#agreed
+			// (What only the note has goes from here by that, and by nobody's hand: bound to it again, it must not count as deleted.)
+			this.#agreedBefore = null
 			return this.#outsideChange(file)
 		}
 		const bound = this.#bound
