@@ -49,6 +49,78 @@ test("a pass right after files came down doesn't ask the server about them again
 	expect(laptop.fs.text('Data/7.csv')).toBe('seven\n');
 }, 60_000);
 
+/** Writes a file again just as it is (a copy put back, a tool that writes all its files anew), so that only its time is new. */
+function writtenAgain(d: TestDevice, path: string, ago: number): void {
+	const file = d.fs.files.get(path)!;
+	d.fs.files.set(path, { bytes: file.bytes.slice(), mtime: Date.now() - ago });
+}
+
+test('files written again just as they were are asked about once, not at every pass', async () => {
+	const { laptop, phone, net } = await pair();
+	for (let i = 0; i < 20; i++) laptop.fs.put(`Data/${i}.csv`, `${i}\n`);
+	await laptop.engine.syncNow();
+	await phone.engine.syncNow();
+	// Long since they came: their times say by themselves that nothing changed.
+	const engine = phone.engine as unknown as { tree: { byPath: Map<string, { seen: number }> } };
+	for (const rec of engine.tree.byPath.values()) rec.seen += 60_000;
+	for (let i = 0; i < 20; i++) writtenAgain(phone, `Data/${i}.csv`, 30_000);
+
+	net.reset();
+	await phone.engine.syncNow();
+	expect(net.count('GET files/<id>')).toBe(20);
+	net.reset();
+	await phone.engine.syncNow();
+	expect(net.count('GET files/<id>')).toBe(0);
+
+	// Nor does it need another start; and changes still come and go.
+	await offline(phone);
+	await online(phone);
+	await phone.engine.syncNow();
+	expect(net.count('GET files/<id>')).toBe(0);
+	phone.fs.put('Data/7.csv', 'seven\n');
+	laptop.fs.put('Data/8.csv', 'eight\n');
+	await laptop.engine.syncNow();
+	await phone.engine.syncNow();
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('Data/7.csv')).toBe('seven\n');
+	expect(phone.fs.text('Data/8.csv')).toBe('eight\n');
+}, 60_000);
+
+test('…but one written twice within a tick of the disk\'s clock, as the server was asked about the first, still goes up', async () => {
+	world = new World();
+	const laptop = await world.setup('Arthur');
+	await online(laptop);
+	let meanwhile: (() => Promise<void>) | null = null;
+	const slow = (async (input: string | URL | Request, init?: RequestInit) => {
+		if (/\/files\/[^/]+$/.test(String(input)) && !init?.method?.match(/^(PUT|POST)$/) && meanwhile) {
+			const then = meanwhile;
+			meanwhile = null;
+			await then();
+		}
+		return fetch(input, init);
+	}) as typeof fetch;
+	const phone = await world.join(await laptop.engine.api.invite('device'), 'Arthur', "Arthur's phone", undefined, { fetch: slow });
+	await online(phone);
+	laptop.fs.put('x.bin', 'version one');
+	await world.settle();
+	expect(phone.fs.text('x.bin')).toBe('version one');
+
+	writtenAgain(phone, 'x.bin', 0);
+	const { mtime } = phone.fs.files.get('x.bin')!;
+	let asked = 0;
+	meanwhile = async () => {
+		asked++;
+		// Other words of the same length, in the same tick. The server takes long to answer.
+		phone.fs.files.set('x.bin', { bytes: new TextEncoder().encode('version two'), mtime });
+		await Bun.sleep(2_500);
+	};
+	await phone.engine.syncNow();
+	expect(asked).toBe(1);
+	await phone.engine.syncNow();
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('x.bin')).toBe('version two');
+}, 60_000);
+
 test('many files made at once (one paste, one sync tool) go up in a batch, not one commit each', async () => {
 	const { laptop, phone, net } = await pair();
 	net.reset();

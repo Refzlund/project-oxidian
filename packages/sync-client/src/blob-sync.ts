@@ -68,6 +68,7 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 			if ((await ctx.leaving.stillWaits(path, stat)) || (!rec && !(await ctx.leaving.mayGo(path, stat)))) return;
 		}
 	}
+	const began = ctx.clock.now();
 	const disk = await diskState(ctx, path, rec);
 	if (!disk.exists) ctx.asPut.forget(path);
 	// (What was there is back.)
@@ -98,11 +99,14 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 		if (server && !server.deleted) await giveWay(ctx, path, server);
 		return;
 	}
-	// Checked by content because it was recent (see `unchanged`), and the same: recorded again, so once it's old
-	// enough its time and size are trusted.
-	if (step.do === 'none' && rec && disk.exists && server && disk.hash === rec.hash && rec.seen !== undefined && Math.abs(rec.mtime - rec.seen) < RACY_MS) {
-		await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
-	}
+	// Its time said nothing (it was recorded within moments of that, or written again just as it was), and what it holds is what it held, here
+	// and on the server: recorded with the time it has now, which from then on says that it's unchanged.
+	// → KEY: else it's read whole, and the server asked about it, at every pass for ever. A folder of files that was copied over itself kept a
+	//   machine busy for minutes at each of them.
+	// → KEY: only a time that was old already as the file was looked at. Written once more in the same tick of the disk's clock, while the server was
+	//   asked, it would have that very time, and what was written then would never go up.
+	const isSame = step.do === 'none' && rec && disk.exists && server && disk.hash === rec.hash;
+	if (isSame && !unchanged(rec, disk) && began - disk.mtime >= RACY_MS) await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
 	await execute(ctx, path, step, rec, disk, server, depth, remote !== undefined && depth === 0);
 }
 
