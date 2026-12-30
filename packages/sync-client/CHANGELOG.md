@@ -1,5 +1,12 @@
 # @oxidian/sync-client
 
+## 0.6.22
+
+### Patch Changes
+
+- 5b2c352: When a folder is kept on a device again and the server fails while its files come down, Oxidian says so until they are here: "Sync incomplete: 20 files haven't come down yet" in Obsidian, "Not here yet: 20 files" in the answer of `oxidian status`. Until now both said that everything was in sync, though files were missing. As before, they are tried again by themselves, every minute.
+- 4a3ce62: When you have missing files brought back and the server fails over some of them, a plugin, Oxidian too, is put in place only once its main.js and manifest.json are both here. Until now the rest of it went in at once, and without them the plugin couldn't start. If only its styles.css is missing, the plugin runs without it until it comes. As long as Oxidian's own files can't come from your vault, an update of Oxidian goes in all the same, and no Reload goes ahead without them.
+
 ## 0.6.21
 
 ### Patch Changes
