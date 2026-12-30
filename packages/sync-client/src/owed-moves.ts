@@ -28,8 +28,10 @@ export interface OwedMove {
 	from: string;
 	/** What the server answered to the move; null: nothing yet. */
 	code: ErrorCode | null;
-	/** The sentence that says why it hasn't moved there. */
+	/** The sentence that says why it hasn't moved there. Where the vault has it, and so what can be done, is said anew each time (`whyStillThere`). */
 	why: string;
+	/** Its place in the vault is where it can go back to, as it may not be where it is now; `copy`: it may only be read there. */
+	back?: 'move' | 'copy';
 	/** It goes by itself later; otherwise what to do is the agent's. */
 	waits: boolean;
 }
@@ -49,6 +51,9 @@ type FolderMove = Omit<HeldFolderMove, 'others'> & { others: number | null };
 
 const NOT_YET = 'Moved here; the vault doesn’t have the move yet.';
 
+/** As older versions wrote it down: with its place by then, which others may have changed since. The next pass asks the server again. */
+const WITH_PLACE = / In the vault it is still "/;
+
 export class OwedMoves {
 	private files = new Map<string, OwedMove>();
 	private folders: FolderMove[] = [];
@@ -56,7 +61,7 @@ export class OwedMoves {
 	constructor(private readonly store: LocalStore) {}
 
 	async load(): Promise<void> {
-		this.files = new Map(((await this.store.get<OwedMove[]>(FILES)) ?? []).map((m) => [m.fileId, m]));
+		this.files = new Map(((await this.store.get<OwedMove[]>(FILES)) ?? []).map((m) => [m.fileId, WITH_PLACE.test(m.why) ? { ...m, why: NOT_YET } : m]));
 		this.folders = (await this.store.get<FolderMove[]>(FOLDERS)) ?? [];
 	}
 
@@ -170,27 +175,42 @@ export class OwedMoves {
  * @param claim - for `claimed`: who holds the folder
  * @param hidden - the hidden folders this machine was given
  */
-export function whyNotMoved(code: ErrorCode, { from, to, readOnly }: { from: string; to: string; readOnly: boolean }, claim?: Claim, hidden: readonly string[] = []): Pick<OwedMove, 'why' | 'waits'> {
-	const still = `In the vault it is still "${from}".`;
-	const refused = (why: string) => ({ why: `${why} ${still}`, waits: false });
+export function whyNotMoved(code: ErrorCode, { from, to, readOnly }: { from: string; to: string; readOnly: boolean }, claim?: Claim, hidden: readonly string[] = []): Pick<OwedMove, 'why' | 'waits' | 'back'> {
+	const refused = (why: string, back?: OwedMove['back']) => ({ why, waits: false, back });
 	switch (code) {
 		case 'claimed':
-			return { why: claim ? `${claim.name} is working in ${claim.folder} (on ${claim.machine}); it moves once that folder is free. ${still}` : `${ERROR_MESSAGES.claimed} ${still}`, waits: true };
+			return { why: claim ? `${claim.name} is working in ${claim.folder} (on ${claim.machine}); it moves once that folder is free.` : ERROR_MESSAGES.claimed, waits: true, back: undefined };
 		case 'conflict':
 		case 'not-found':
-			return { why: `It changed in the vault at the same moment; it moves at the next pass. ${still}`, waits: true };
+			return { why: 'It changed in the vault at the same moment; it moves at the next pass.', waits: true, back: undefined };
 		case 'path-taken':
 			return refused('The vault already has a file with this path, which this machine doesn’t have. Give this one another name.');
 		case 'forbidden': {
-			if (readOnly) return refused('You may only read this file, so it can’t be moved. Put it back, and copy it if you want it here too.');
+			if (readOnly) return refused('You may only read this file, so it can’t be moved.', 'copy');
 			const problem = newParts(from, to).flatMap((part) => agentNameProblem(part) ?? [])[0];
 			if (problem) return refused(`Its new name ${problem}. Give it another one.`);
 			if (hiddenFromAgents(to, hidden)) return refused(`Names that start with a dot${hidden.length ? ` (but in ${hidden.join(', ')})` : ''} or that logins go by never go to the vault. Give it another one.`);
-			return refused('You may not write here, so it wasn’t moved. Move it back, or to a folder you may write in.');
+			return refused('You may not write here, so it wasn’t moved.', 'move');
 		}
 		default:
 			return refused(`It wasn’t moved: ${ERROR_MESSAGES[code]}`);
 	}
+}
+
+/**
+ * @description What to say of a file moved here that the vault has somewhere else, as things are now.
+ * → KEY: it names the place the vault has it at now, and never says "back": others may have moved it since, and whoever puts it where it came from
+ *   undoes that for everybody. Nor is anybody sent to a place where another file is.
+ * @param here - where it is on this machine
+ * @param place - whether nothing is at `from` here; null: it isn't sure that the vault has it there still
+ */
+export function whyStillThere({ from, code, why, back }: OwedMove, here: string, place: { isFree: boolean } | null): string {
+	if (code === null) return why;
+	const elsewhere = back === 'move' ? ' Move it to a folder you may write in.' : '';
+	if (!place) return `${why}${elsewhere} Others may have moved it in the vault meanwhile: leave that as it is.`;
+	if (!back) return `${why} In the vault it is "${from}".`;
+	if (!place.isFree && from.toLowerCase() !== here.toLowerCase()) return `${why}${elsewhere} In the vault it is "${from}", and this machine has another file there: don't replace that one.`;
+	return `${why} Move it to "${from}", where the vault has it${back === 'copy' ? ', and copy it if you want it here too.' : ', or to a folder you may write in.'}`;
 }
 
 /** The parts of a new path that aren't its old one's: what whoever moved it chose. */

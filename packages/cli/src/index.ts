@@ -166,11 +166,15 @@ export type KeepJson = Outcome & {
 	removed: string[];
 	/** Left here by `drop`, because something in them isn't on the server yet, or never was. */
 	left: PathWhy[];
-	/** `add`: in the vault, but not here, and why: files, and folders of lanes, which come only when they're asked for. */
+	/**
+	 * `add`: in the vault, but not here, and why: files, those that others moved to where this machine keeps nothing included, and folders of lanes,
+	 * which come only when they're asked for.
+	 */
 	missing: PathWhy[];
 	/**
 	 * `add`: what was asked for and isn't at that path, with nothing missing because of it: moved or deleted in the vault while this ran, or moved here.
-	 * Each says where it is now. Nothing has to be done about any of them. An older program doesn't say it.
+	 * Each says where it is now, and what is to be done, if anything is: a move made here that the vault didn't take waits for that, and a folder
+	 * that others renamed has to be added by its new name. An older program doesn't say it.
 	 */
 	movedOrDeleted?: PathWhy[];
 };

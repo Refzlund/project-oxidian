@@ -25,7 +25,7 @@ import { MobileData, ownFile, WaitingForWifi, type WaitReason } from './mobile-d
 import { OutgoingGate, type HeldFileHere } from './outgoing';
 import { MayBe } from './may-be';
 import { foundAgain, movedUnseen, olderCopies, type UnseenMove, type UnseenMoves } from './moved-unseen';
-import { OwedMoves, whyNotMoved, type HeldFolderMove, type OwedMove } from './owed-moves';
+import { OwedMoves, whyNotMoved, whyStillThere, type HeldFolderMove, type OwedMove } from './owed-moves';
 import { brakeTripped } from './planner';
 import { realClock, type DeleteBrake, type DeletedBy, type Entry, type LocalStore, type Ports, type Stat, type TraceEvent, type Unseen } from './ports';
 import { KeyedPool } from './pool';
@@ -1725,8 +1725,11 @@ export class SyncEngine {
 		};
 	}
 
-	/** What isn't on the server as far as the looks so far know: held, failed, waiting for Wi-Fi, or a note's edit unconfirmed. */
-	private notSent(): Pick<FlushReport, 'waiting' | 'refused'> {
+	/**
+	 * What isn't on the server as far as the looks so far know: held, failed, waiting for Wi-Fi, or a note's edit unconfirmed.
+	 * @param onDisk - the disk as just listed. Without it, a file is only known to be where a look has met one
+	 */
+	private notSent(onDisk?: ReadonlySet<string>): Pick<FlushReport, 'waiting' | 'refused'> {
 		const refused = new Map<string, string>();
 		const waiting = new Map<string, string>();
 		for (const fileId of this.notes.unsentNotes()) {
@@ -1736,7 +1739,10 @@ export class SyncEngine {
 		for (const [path, reason] of this.mobile.waiting) waiting.set(path, new WaitingForWifi(reason).message);
 		for (const [path, why] of this.progressOf.failed) (FOR_GOOD.has(this.refusals.get(path) ?? '') ? refused : waiting).set(path, why);
 		for (const { path, kind, why } of this.leaving.list()) (kind === 'refused' || kind === 'forbidden' ? refused : waiting).set(path, why);
-		for (const { move, rec } of this.movesOwed()) if (!this.owed.withFolder(move, rec.path)) (move.waits ? waiting : refused).set(rec.path, move.why);
+		const isThere = (path: string) => onDisk?.has(path) || !!this.tree.get(path) || waiting.has(path) || refused.has(path);
+		const moves = this.movesOwed().filter(({ move, rec }) => !this.owed.withFolder(move, rec.path));
+		const why = new Map(moves.map(({ move, rec }) => [move, whyStillThere(move, rec.path, { isFree: !isThere(move.from) })]));
+		for (const { move, rec } of moves) (move.waits ? waiting : refused).set(rec.path, why.get(move)!);
 		for (const path of refused.keys()) waiting.delete(path);
 		const list = (of: Map<string, string>) => [...of].map(([path, why]) => ({ path, why })).sort((a, b) => a.path.localeCompare(b.path));
 		return { waiting: list(waiting), refused: list(refused) };
@@ -1914,7 +1920,8 @@ export class SyncEngine {
 		await this.loaded();
 		const entries = await this.listDisk();
 		this.ctx.gitRepos = this.ports.fs.gitRepos();
-		const { waiting, refused } = this.notSent();
+		const onDisk = new Set(entries.map((e) => e.path));
+		const { waiting, refused } = this.notSent(onDisk);
 		const known = new Set([...waiting, ...refused].map((f) => f.path));
 		for (const e of entries) {
 			if (known.has(e.path) || !syncs(classify(this.ctx, e.path))) continue;
@@ -1922,7 +1929,6 @@ export class SyncEngine {
 			if (unchanged(rec, e) || (rec && (await this.stillAsSynced(rec)))) continue;
 			waiting.push({ path: e.path, why: rec ? 'Changed here; not sent yet.' : 'New here; not sent yet.' });
 		}
-		const onDisk = new Set(entries.map((e) => e.path));
 		const missing = this.keptRecords().filter((r) => !onDisk.has(r.path) && !this.owed.has(r.fileId) && !this.isWanted(r)).map((r) => r.path);
 		waiting.sort((a, b) => a.path.localeCompare(b.path));
 		return { waiting, refused, moves: this.owed.asked(), missing: missing.sort((a, b) => a.localeCompare(b)) };
@@ -6461,47 +6467,76 @@ export class SyncEngine {
 	}
 
 	/**
-	 * @description Which of two places is the vault's, for a file that a list of the server's had at one, and that is at another here. Asks nobody.
-	 * @returns `move`: it was moved on this agent's machine, and the server hasn't said yet that it has that. `here`: it was moved in the vault since the
-	 *   list, to where it is here. `listed`: the list is newer than what this device has read, and it goes there with the next read. Null: not known
+	 * @description Looks at what is here between two steps of sync: behind all that is queued by then, a read of the server's log included, and with
+	 *   nothing changed by sync while it looks. (Between two steps of a read, a file may be at neither of its places.)
+	 * → GOTCHA: `look` mustn't wait for anything else that goes through the queue.
+	 * @param look - `readOn` reads the server's log to its end for it, and answers whether that could be done
 	 */
-	placeInVault(file: FileMeta): { by: 'move'; move: OwedMove } | { by: 'here' | 'listed' } | null {
+	betweenSteps<T>(look: (readOn: () => Promise<boolean>) => Promise<T>): Promise<T> {
+		return this.choosing(() =>
+			look(async () => {
+				try {
+					await this.pullNow();
+					return this.started;
+				} catch (e) {
+					// RECOVER: out of reach, so nobody can say what is new.
+					if (!(e instanceof SyncError)) throw e;
+					return false;
+				}
+			})
+		);
+	}
+
+	/**
+	 * @description Which of two places is the vault's, for a file that a list of the server's had at one, and that is at another here. Asks nobody.
+	 * @returns `move`: it was moved on this agent's machine, and the server hasn't said yet that it has that, with what is to be said of it. `here`: it was
+	 *   moved in the vault since the list, to where it is here. `listed`: the list is newer than what this device has read. Null: not known.
+	 *   `isSure`: the log needn't be read on for it
+	 */
+	async placeInVault(file: FileMeta): Promise<{ by: 'move'; isSent: boolean; why: string; isSure: boolean } | { by: 'here' | 'listed'; isSure: boolean } | null> {
 		const rec = this.tree.byFile(file.fileId);
 		if (!rec) return null;
 		// → KEY: written down before the record moves, and taken off as the server has it: nothing else tells this machine's moves from those of others.
 		const move = this.owed.of(file.fileId);
-		if (move && rec.path !== move.from) return { by: 'move', move };
+		if (move && rec.path !== move.from) {
+			const isSure = file.path === move.from || file.version < rec.version;
+			// (RECOVER: a place that can't be looked at is none to send anybody to.)
+			const isFree = isSure && !(await this.ports.fs.stat(move.from).catch(() => true));
+			return { by: 'move', isSent: move.code !== null, why: whyStillThere(move, rec.path, isSure ? { isFree } : null), isSure };
+		}
 		if (rec.version === file.version) return null;
-		return { by: rec.version > file.version ? 'here' : 'listed' };
+		return rec.version > file.version ? { by: 'here', isSure: true } : { by: 'listed', isSure: false };
 	}
 
 	/**
-	 * @description What became of files that the server listed and that aren't on this disk, once all that is under way or was heard of is done.
-	 * → KEY: said in the engine's queue: between two steps of a read, a file is at neither of its places.
-	 * @returns by file id. `here`: where it's on the disk by now, all the same. `there`: of one this device doesn't know, where the vault has it; null: it
-	 *   has it no more, as far as this person may see; undefined: it couldn't be asked, or this device knows the file
+	 * @description What the server says became of files that this device doesn't know. Of more than `ASKED_ONE_BY_ONE`, its whole list says it.
+	 * @returns by file id: where it is; or `deleted`, `closed` (this person may not see it any more), or `gone` (one of the two). Missing: it couldn't be asked
 	 */
-	becameOf(fileIds: readonly string[]): Promise<Map<string, { here: string | null; there?: string | null }>> {
-		return this.choosing(async () => {
-			const out = new Map<string, { here: string | null; there?: string | null }>();
-			for (const fileId of fileIds) {
-				const at = this.tree.byFile(fileId)?.path;
-				// (RECOVER: one that can't be looked at, behind a link, isn't here.)
-				out.set(fileId, { here: at !== undefined && (await this.ports.fs.stat(at).catch(() => null)) ? at : null });
-			}
-			const unknown = fileIds.filter((fileId) => !this.tree.byFile(fileId));
-			try {
-				const listed = unknown.length > ASKED_ONE_BY_ONE ? new Map((await this.api.snapshot()).files.map((f) => [f.fileId, f])) : null;
-				for (const fileId of unknown) {
-					const file = listed ? listed.get(fileId) : await this.fileById(fileId);
-					out.set(fileId, { here: null, there: file && !file.deleted ? file.path : null });
+	async becameOf(fileIds: readonly string[]): Promise<Map<string, { path: string } | 'deleted' | 'closed' | 'gone'>> {
+		const out = new Map<string, { path: string } | 'deleted' | 'closed' | 'gone'>();
+		try {
+			if (fileIds.length > ASKED_ONE_BY_ONE) {
+				const listed = new Map((await this.api.snapshot()).files.map((f) => [f.fileId, f]));
+				for (const fileId of fileIds) {
+					const file = listed.get(fileId);
+					out.set(fileId, file && !file.deleted ? { path: file.path } : 'gone');
 				}
-			} catch (e) {
-				// RECOVER: out of reach, so nobody can say it.
-				if (!(e instanceof SyncError)) throw e;
 			}
-			return out;
-		});
+			// (Of the first of many it's asked as well which of the two it is.)
+			for (const fileId of fileIds.filter((id) => typeof (out.get(id) ?? 'gone') === 'string').slice(0, ASKED_ONE_BY_ONE)) {
+				const file = await this.fileById(fileId);
+				out.set(fileId, !file ? 'closed' : file.deleted ? 'deleted' : { path: file.path });
+			}
+		} catch (e) {
+			// RECOVER: out of reach, so nobody can say it.
+			if (!(e instanceof SyncError)) throw e;
+		}
+		return out;
+	}
+
+	/** Changes from the server that couldn't be brought here yet, by file id with their paths: each pass tries again. */
+	notBrought(): { fileId: string; path: string }[] {
+		return [...this.retryRemote].flatMap(([fileId, path]) => (path.startsWith('hidden:') ? [] : [{ fileId, path }]));
 	}
 
 	/** The server's list of files, while a step has one that is still true of what this device last knew (`keepTogether`). */

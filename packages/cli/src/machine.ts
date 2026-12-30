@@ -419,14 +419,13 @@ export class Machine {
 				return apart;
 			};
 		});
-		const { failed, ...found } = await whereListed({ engine: this.engine, gate: this.gate, fs: this.fs }, there, paths);
-		missing.push(...found.missing);
-		// By the names they have here now: whoever reads this opens them.
-		const came = downloaded.flatMap((path) => found.now.get(path) ?? (found.now.has(path) ? [] : [path]));
-		const done = { paths, downloaded: came.sort(), removed: [], left: [], missing, movedOrDeleted: found.movedOrDeleted };
+		const { failed, closed, ...found } = await whereListed({ engine: this.engine, gate: this.gate, fs: this.fs }, there, paths, downloaded);
+		const done = { paths, removed: [], left: [], ...found, missing: [...missing, ...found.missing] };
+		// (As it's answered when that was so before.)
+		if (closed.length && !failed) return { ...partly(this.failure(new SyncError('not-found'), closed[0])), ...done };
 		if (!failed) return { ...settled, ...done };
 		if (this.net.down !== null) return { ...partly(this.outOfReach()), ...done };
-		return { ...partly(new Failure(EXIT.failed, 'not-fetched', `${count(failed, 'file')} didn't come down.`, 'Run the command again; what is here already isn\'t fetched twice.')), ...done };
+		return { ...partly(new Failure(EXIT.failed, 'not-fetched', `${count(failed, 'file')} didn't come down.`, 'Do what is said about each, or run the command again; what is here already isn\'t fetched twice.')), ...done };
 	}
 
 	/** Removes files or folders from this machine alone, and stops keeping them. */

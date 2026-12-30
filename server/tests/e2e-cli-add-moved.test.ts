@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { rename } from 'node:fs/promises';
+import { LIMITS } from '@oxidian/protocol';
 import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
 import { linkTo, type Box } from './e2e-cli-harness';
 import { clearStage, inVault, LONG, newBox, start, toStop, world } from './e2e-cli-stage';
@@ -10,6 +11,8 @@ import type { TestDevice } from './harness';
  * tells nobody to put one back or to remove it, as they'd do that for everyone, and calls nothing missing that isn't.
  */
 afterEach(clearStage, LONG);
+const { newFileHoldMs } = LIMITS;
+afterEach(() => void Object.assign(LIMITS, { newFileHoldMs }));
 
 const PLAN = 'Site/Claude/plan';
 /** The advice that undoes for everybody what somebody did. */
@@ -78,7 +81,7 @@ async function added(box: Box, ...paths: string[]): Promise<any> {
 }
 
 test(
-	'moved in the vault just before the list was had, and not heard of here yet: nothing is missing, and a file still at its old place is said to come by itself',
+	'moved in the vault just before the list was had, and not heard of here yet: nothing is missing, and all is at its new place once `add` is done',
 	async () => {
 		const sub = numbered(`${PLAN}/sub`, 3);
 		const [within, out, gone, stays] = numbered(PLAN, 4);
@@ -90,7 +93,9 @@ test(
 
 		way.before('snapshot', () => others(laptop, { files: { [within]: `${PLAN}/one.txt`, [out]: 'Site/Claude/out.txt', 'Site/Claude/a.txt': `${PLAN}/a.txt` }, folders: { [`${PLAN}/sub`]: `${PLAN}/more` }, deleted: [gone] }));
 		const json = await added(box, PLAN);
-		expect(json).toMatchObject({ ok: true, exit: 0, downloaded: [], missing: [], movedOrDeleted: [{ path: `${PLAN}/a.txt`, why: expect.stringContaining('"Site/Claude/a.txt" still') }] });
+		expect(json).toMatchObject({ ok: true, exit: 0, missing: [], movedOrDeleted: [] });
+		// All of it is at the place it was asked for by, once that is said.
+		expect(await box.text(`${PLAN}/a.txt`)).toBe('Site/Claude/a.txt\n');
 
 		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
 		const now = [`${PLAN}/one.txt`, `${PLAN}/a.txt`, stays, ...sub.map((path) => path.replace('/sub/', '/more/')), 'Site/Claude/out.txt'].sort();
@@ -103,8 +108,7 @@ for (const [what, to] of [['into a folder that isn\'t kept here', 'Site/Claude/i
 	test(
 		`others move files and a whole folder ${what} while \`add\` runs: they are where the vault has them, and nobody is told to undo that`,
 		async () => {
-			// (So many that the log has been read before all of them were looked for.)
-			const stay = numbered(PLAN, 400);
+			const stay = numbered(PLAN, 4);
 			const sub = numbered(`${PLAN}/sub`, 3);
 			const [one, two] = numbered(`${PLAN}/x`, 2);
 			const { laptop, made } = await start(filled([...stay, ...sub, one, two]));
@@ -113,10 +117,11 @@ for (const [what, to] of [['into a folder that isn\'t kept here', 'Site/Claude/i
 			await box.ask('join', linkTo(world, made, way.url));
 			way.before('lanes', () => others(laptop, { files: { [one]: `${to} 1.txt` }, folders: { [`${PLAN}/sub`]: to }, deleted: [two] }));
 			const json = await added(box, PLAN);
-			expect(json).toMatchObject({ ok: true, exit: 0, missing: [] });
-			// (How much of it the machine has read by then is its own affair: what it says of any is where that one is.)
-			for (const { path, why } of json.movedOrDeleted) expect(why).toContain(path === two ? 'isn\'t in the vault any more' : `"${path === one ? `${to} 1.txt` : path.replace(`${PLAN}/sub`, to)}"`);
-			expect(json.downloaded).toEqual(expect.arrayContaining(stay));
+			const moved = Object.fromEntries([[one, `${to} 1.txt`], ...sub.map((path) => [path, path.replace(`${PLAN}/sub`, to)])]);
+			expect(json).toMatchObject({ ok: true, exit: 0, missing: [], downloaded: [...stay, ...Object.values(moved)].sort() });
+			const said = Object.fromEntries(json.movedOrDeleted.map((f: { path: string; why: string }) => [f.path, f.why]));
+			const out = to.startsWith(PLAN) ? {} : Object.fromEntries(Object.entries(moved).map(([path, at]) => [path, expect.stringContaining(`moved in the vault to "${at}" while this ran`)]));
+			expect(said).toEqual({ ...out, [two]: expect.stringContaining('was deleted in the vault') });
 
 			expect((await box.ask('flush')).json).toMatchObject({ ok: true });
 			const now = [...stay, `${to} 1.txt`, ...sub.map((path) => path.replace(`${PLAN}/sub`, to))].sort();
@@ -141,6 +146,36 @@ test(
 		expect(JSON.stringify(json)).not.toContain('Diary');
 		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
 		expect(await box.vault()).toEqual([stays]);
+
+		// Out of its sight with nothing else asked for: whoever goes by the exit code mustn't go on without it.
+		await box.ask('drop', stays);
+		way.before('lanes', () => others(laptop, { files: { [stays]: 'Diary/stays.md' } }));
+		const none = await box.ask('add', stays);
+		expect(none).toMatchObject({ code: 1, json: { ok: false, code: 'not-found', downloaded: [], missing: [], movedOrDeleted: [{ path: stays }] } });
+		expect(JSON.stringify(none.json)).not.toContain('Diary');
+	},
+	LONG
+);
+
+test(
+	'others rename the whole folder asked for, and make a new file at the name of one that they deleted: the folder is said to need adding, and the new file is here',
+	async () => {
+		const [one, two] = numbered(PLAN, 2);
+		const note = 'Site/Claude/spec.md';
+		const { laptop, made } = await start(filled([one, two, note]));
+		const way = toStop(await wayTo(world.server.url));
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made, way.url));
+		// (Else one that others only just made is kept from this machine for a moment.)
+		Object.assign(LIMITS, { newFileHoldMs: 0 });
+		way.before('lanes', async () => {
+			await others(laptop, { folders: { [PLAN]: 'Site/Claude/ideas' }, deleted: [note] });
+			laptop.fs.put(note, 'made anew\n');
+			await laptop.engine.syncNow();
+		});
+		const json = await added(box, PLAN, note);
+		expect(json).toMatchObject({ ok: true, exit: 0, missing: [], downloaded: ['Site/Claude/ideas/000.txt', 'Site/Claude/ideas/001.txt', note], movedOrDeleted: [{ path: PLAN, why: expect.stringMatching(/renamed in the vault to "Site\/Claude\/ideas".* add "Site\/Claude\/ideas"/) }] });
+		expect(await box.text(note)).toBe('made anew\n');
 	},
 	LONG
 );

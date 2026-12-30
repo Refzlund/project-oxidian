@@ -83,7 +83,7 @@ test('a refused move deletes nothing: into a folder it may only read, out of one
 		const why = Object.fromEntries(report.refused.map((f) => [f.path, f.why]));
 		expect(Object.keys(why)).toEqual(moved);
 		expect(why['Read/data.txt']).toContain('You may not write here');
-		expect(why['Read/idea.md']).toContain('still "Work/idea.md"');
+		expect(why['Read/idea.md']).toContain('Move it to "Work/idea.md", where the vault has it');
 		expect(why['Work/Idea: better.md']).toContain('Windows can\'t use');
 		expect(why['Work/Other/there.md']).toContain('already has a file');
 		expect(why['Work/theirs.md']).toContain('You may only read this file');
@@ -501,7 +501,7 @@ test('a file moved and written to before anything looked is still that file: mov
 	for (let i = 0; i < 2; i++) {
 		const report = await agent.engine.flush();
 		expect([report.done, report.waiting, report.refused.map((f) => f.path)]).toEqual([false, [], ['Read/data.txt', 'Read/idea.md']]);
-		expect(report.refused[1].why).toContain('still "Work/idea.md"');
+		expect(report.refused[1].why).toContain('Move it to "Work/idea.md", where the vault has it');
 	}
 	expect(await ids(laptop)).toEqual({ 'Work/New/a.md': before['Work/a.md'], 'Work/New/b.txt': before['Work/b.txt'], 'Work/data.txt': before['Work/data.txt'], 'Work/idea.md': before['Work/idea.md'], 'Work/x.md': before['Work/x.md'] });
 	await laptop.engine.syncNow();
