@@ -99,7 +99,7 @@ export function whereListed({ engine, gate, fs }: Asked, there: readonly FileMet
 		}
 
 		const whole = await renamedWhole(paths, listed, isElsewhere, notHere, { engine, modeOf: (path) => modeFor(path, modes) });
-		for (const { path, to } of whole) out.movedOrDeleted.push({ path, why: `It was renamed in the vault to "${to}" while this ran. Its files are on this machine there, but a file that comes there later isn't fetched: \`oxidian add "${to}"\` keeps the folder itself.` });
+		for (const { path, to } of whole) out.movedOrDeleted.push({ path, why: `Its files were moved in the vault to "${to}" while this ran, and are on this machine there. What others put there later isn't fetched, unless you keep that folder too: \`oxidian add "${to}"\`.` });
 		for (const file of isElsewhere) {
 			const at = engine.pathOfFile(file.fileId)!;
 			if (foldPath(at) === foldPath(file.path)) continue;
@@ -130,7 +130,10 @@ export function whereListed({ engine, gate, fs }: Asked, there: readonly FileMet
 	});
 }
 
-/** Of the folders asked for, those that were renamed in the vault as they are, with where to, unless what is there is kept anyway. */
+/**
+ * Of the folders asked for, those whose files were all moved in the vault to one place as they are, with where to, unless what is there is kept anyway.
+ * → GOTCHA: whether the folder was renamed, or its files were put into another that was there already, can't be told from here, and isn't said.
+ */
 async function renamedWhole(
 	paths: readonly string[],
 	listed: readonly FileMeta[],

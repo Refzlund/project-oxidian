@@ -174,7 +174,7 @@ test(
 			await laptop.engine.syncNow();
 		});
 		const json = await added(box, PLAN, note);
-		expect(json).toMatchObject({ ok: true, exit: 0, missing: [], downloaded: ['Site/Claude/ideas/000.txt', 'Site/Claude/ideas/001.txt', note], movedOrDeleted: [{ path: PLAN, why: expect.stringMatching(/renamed in the vault to "Site\/Claude\/ideas".* add "Site\/Claude\/ideas"/) }] });
+		expect(json).toMatchObject({ ok: true, exit: 0, missing: [], downloaded: ['Site/Claude/ideas/000.txt', 'Site/Claude/ideas/001.txt', note], movedOrDeleted: [{ path: PLAN, why: expect.stringMatching(/files were moved in the vault to "Site\/Claude\/ideas".* add "Site\/Claude\/ideas"/) }] });
 		expect(await box.text(note)).toBe('made anew\n');
 	},
 	LONG

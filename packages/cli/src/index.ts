@@ -174,7 +174,7 @@ export type KeepJson = Outcome & {
 	/**
 	 * `add`: what was asked for and isn't at that path, with nothing missing because of it: moved or deleted in the vault while this ran, or moved here.
 	 * Each says where it is now, and what is to be done, if anything is: a move made here that the vault didn't take waits for that, and a folder
-	 * that others renamed has to be added by its new name. An older program doesn't say it.
+	 * whose files others moved elsewhere has to be added there for what comes there later. An older program doesn't say it.
 	 */
 	movedOrDeleted?: PathWhy[];
 };

@@ -191,7 +191,7 @@ test('others rename the whole folder that was asked for: its files are here, and
 	await renamed('Work/plan', 'Work/ideas');
 	const whole = await asks(agent, there, ['Work/plan'], names);
 	expect(whole).toMatchObject({ failed: 0, closed: [], missing: [], downloaded: ['Work/ideas/a.md', 'Work/ideas/in/b.txt'] });
-	expect(whole.movedOrDeleted).toEqual([said('Work/plan', 'renamed in the vault to "Work/ideas"', 'comes there later isn\'t fetched', '`oxidian add "Work/ideas"`'), said('Work/plan/c.txt', 'was deleted')]);
+	expect(whole.movedOrDeleted).toEqual([said('Work/plan', 'files were moved in the vault to "Work/ideas"', 'put there later isn\'t fetched', '`oxidian add "Work/ideas"`'), said('Work/plan/c.txt', 'was deleted')]);
 	// It's true, and so is what to do about it.
 	ada.fs.put('Work/ideas/late.txt', 'late\n');
 	await world.settle();
@@ -203,6 +203,15 @@ test('others rename the whole folder that was asked for: its files are here, and
 	await renamed('Work/ideas', 'Work/kept/ideas');
 	const kept = await asks(agent, again, ['Work/ideas']);
 	expect([kept.movedOrDeleted.length, JSON.stringify(kept).includes('oxidian add')]).toEqual([3, false]);
+});
+
+test('others put a folder\'s files into one that was there already: nobody is told that the folder was renamed', async () => {
+	const { ada, agent, list } = await place(['Work/plan/a.txt', 'Work/plan/b.txt', 'Work/Archive/old.txt'], ['Work/plan']);
+	const there = (await list()).filter((f) => f.path.startsWith('Work/plan/'));
+	for (const name of ['a.txt', 'b.txt']) await moves(ada, `Work/plan/${name}`, `Work/Archive/${name}`);
+	const json = await asks(agent, there, ['Work/plan']);
+	expect(json.movedOrDeleted).toEqual([said('Work/plan', 'Its files were moved in the vault to "Work/Archive"', 'unless you keep that folder too', '`oxidian add "Work/Archive"`')]);
+	expect(JSON.stringify(json)).not.toContain('renamed');
 });
 
 test('a move of its own that was refused, and others rename the file: the place it has by then is named, never where it came from, and going there undoes nothing', async () => {
