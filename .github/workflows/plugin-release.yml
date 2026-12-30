@@ -1,0 +1,236 @@
+# ──────────────────────────────
+#   Plugin: build and release, held back
+# ──────────────────────────────
+# Builds the plugin from a commit of `next` and makes its GitHub release here: <version> with main.js, manifest.json and
+# styles.css. It stands in for `bun plugin/scripts/release.ts --hold`, which still works by hand, from a working folder.
+#
+# → KEY: started by hand only (Actions → "Plugin release" → Run workflow, on `next`), by whoever may write here.
+# → KEY: HELD BACK: devices update from the release marked latest, and this one never is. Once it has been compared and
+#   tried: gh release edit <version> --repo Refzlund/project-oxidian --latest (the run's page has the line). Until then
+#   nobody should delete the release that is the latest: GitHub has to pick another one then, and may pick the held one.
+# → KEY: three jobs, so that the token that can write never shares a job with an installed package, nor with anything out
+#   of the repository:
+#   - plan installs no packages. It settles the commit and the version, and refuses what can't be released: a commit that
+#     isn't on `next`, a version that is out, or files not in step (scripts/plugin-release.ts has the rules).
+#   - build installs packages, checks and builds that commit. It can only read.
+#   - publish installs nothing and checks nothing out. It holds the built files against what the others said of them
+#     (manifest.json and styles.css against `plan`, so a package could only change main.js), asks once more whether the
+#     commit is on `next` and the version not out, and makes the release.
+# → KEY: pushes nothing to `next`. The Version workflow writes manifest.json and versions.json there; a commit without
+#   them is refused.
+# → GOTCHA: GitHub lets no workflow's own token release a commit whose workflow files `next` has otherwise by now. So
+#   change no workflow between a version and its release; else release a newer commit.
+# → A run started again goes by this file, and with an empty field by the tip of `next`, as they were when it was first
+#   started. Better start a new one.
+# → No secret: only the run's own token (GITHUB_TOKEN), which ends with the job.
+
+name: Plugin release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'The commit of next to release, all 40 characters of it (empty: the tip of next)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# One at a time, and none is cut off while it publishes.
+concurrency:
+  group: plugin-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      version: ${{ steps.plan.outputs.version }}
+      title: ${{ steps.plan.outputs.title }}
+      notes: ${{ steps.plan.outputs.notes }}
+      manifest: ${{ steps.plan.outputs.manifest }}
+      styles: ${{ steps.plan.outputs.styles }}
+    steps:
+      # All of it: whether a commit is on `next` shows only in its history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+
+      # Needs no packages, and --no-install keeps Bun from fetching one by itself, in whatever version is newest, should an
+      # import of one get in. First its own tests, as it decides what is released.
+      - name: Which commit, as which version
+        id: plan
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          bun test --no-install ./scripts/plugin-release.test.ts
+          bun --no-install scripts/plugin-release.ts plan
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      main: ${{ steps.built.outputs.main }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+
+      - name: This is the planned commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          at="$(git rev-parse HEAD)"
+          if [ "$at" != "$COMMIT" ]; then
+            echo "::error::$at is checked out, not $COMMIT."
+            exit 1
+          fi
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+
+      - name: Install packages
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Versions in step
+        run: bun scripts/versions.ts --check
+
+      # svelte-check runs in Node and takes about 3 GB for the plugin; without this, Node may stop at 2.
+      - name: Types
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: bun run check
+
+      # Of the build and of these scripts. The plugin's other tests take many minutes and some wait for real time, so they
+      # belong before the push, not between a version and its release.
+      - name: Tests of the build
+        run: |
+          bun test ./scripts
+          bun test --cwd plugin ./scripts
+
+      # Checks main.js itself too: one file, nothing required that Obsidian lacks, and that it loads (install-into-vault.ts).
+      - name: Build
+        run: bun run build
+
+      - name: Lay out the release
+        id: built
+        run: bun scripts/plugin-release.ts built "$RUNNER_TEMP/release"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  publish:
+    needs: [plan, build]
+    if: github.ref == 'refs/heads/next'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plugin
+          path: dist
+
+      - name: The files are what was planned and built
+        working-directory: dist
+        env:
+          MAIN: ${{ needs.build.outputs.main }}
+          MANIFEST: ${{ needs.plan.outputs.manifest }}
+          STYLES: ${{ needs.plan.outputs.styles }}
+        run: |
+          # What the build said is printed behind a `>`, so that no line of it is a command to GitHub's runner.
+          found="$(find . -mindepth 1 -printf '%y %P\n' | sort)"
+          if [ "$found" != $'f main.js\nf manifest.json\nf styles.css' ]; then
+            echo "::error::A release is main.js, manifest.json and styles.css, and nothing else."
+            sed 's/^/> /' <<< "$found"
+            exit 1
+          fi
+          is() {
+            local sum
+            sum="$(sha256sum < "$1" | cut -d ' ' -f 1)"
+            echo "$sum  $1"
+            if [ "$sum" != "$2" ]; then
+              echo "::error::$1 isn't the one it should be:"
+              sed 's/^/> /' <<< "$2"
+              exit 1
+            fi
+          }
+          is main.js "$MAIN"
+          is manifest.json "$MANIFEST"
+          is styles.css "$STYLES"
+          if [ "$(jq -r .version manifest.json)" != "$VERSION" ]; then
+            echo "::error::manifest.json isn't of $VERSION."
+            exit 1
+          fi
+
+      # Both are asked for once more, of GitHub as it is now: "Re-run failed jobs" repeats this job alone, with what `plan`
+      # found then. A tag made meanwhile would be taken as it is, on whatever commit it points at; and a commit may have been
+      # taken back from `next`.
+      - name: Release, held back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ needs.plan.outputs.title }}
+          NOTES: ${{ needs.plan.outputs.notes }}
+        run: |
+          tag="repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION"
+          if answer="$(gh api "$tag" 2>&1)"; then
+            echo "::error::Plugin $VERSION is already released, or its tag is there."
+            exit 1
+          elif ! grep -q 'HTTP 404' <<< "$answer"; then
+            echo "::error::Can't tell whether plugin $VERSION is released already."
+            echo "$answer"
+            exit 1
+          fi
+          on="$(gh api "repos/$GITHUB_REPOSITORY/compare/next...$COMMIT" --jq .status || true)"
+          if [ "$on" != behind ] && [ "$on" != identical ]; then
+            echo "::error::$COMMIT isn't on next any more, or GitHub gave no answer: nothing is released."
+            exit 1
+          fi
+          gh release create "$VERSION" dist/main.js dist/manifest.json dist/styles.css --repo "$GITHUB_REPOSITORY" \
+            --target "$COMMIT" --latest=false --title "$TITLE" --notes "$NOTES"
+          at=''
+          for wait in 0 2 5; do
+            sleep "$wait"
+            if at="$(gh api "$tag" --jq .object.sha)"; then break; fi
+          done
+          if [ "$at" != "$COMMIT" ]; then
+            echo "::error::Release $VERSION is made and held back, but its tag points at '$at', not at $COMMIT: don't mark it latest."
+            exit 1
+          fi
+          {
+            echo "## Plugin $VERSION is released, held back"
+            echo
+            echo "Built from $COMMIT. No device updates to it yet."
+            echo
+            echo '```'
+            (cd dist && sha256sum main.js manifest.json styles.css)
+            echo '```'
+            echo
+            echo "Once it has been tried, and the release's own files have been compared with these sums:"
+            echo
+            echo '```sh'
+            echo "gh release edit $VERSION --repo $GITHUB_REPOSITORY --latest"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

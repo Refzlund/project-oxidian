@@ -22,7 +22,7 @@ reads, and its test fails when the two disagree:
 | Package               | Copied into                                                         | Released by                             |
 | --------------------- | ------------------------------------------------------------------- | --------------------------------------- |
 | `@oxidian/app`        | `app/src-tauri/tauri.conf.json`                                     | "Companion app release" workflow, by hand |
-| `@oxidian/plugin`     | `plugin/manifest.json`, `manifest.json`, `versions.json`            | `bun plugin/scripts/release.ts`, by hand |
+| `@oxidian/plugin`     | `plugin/manifest.json`, `manifest.json`, `versions.json`            | "Plugin release" workflow, by hand      |
 | `@oxidian/server`     | `SERVER_VERSION` in `packages/protocol/src/index.ts`                | "Server release", started by Version    |
 | `@oxidian/installer`  | `installer/Cargo.toml`, `installer/Cargo.lock`                      | "Setup program release" workflow, by hand |
 | `@oxidian/relay`      | nothing                                                             | "Push relay deploy", on relay pushes    |
