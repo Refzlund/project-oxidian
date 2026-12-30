@@ -1,5 +1,11 @@
 # @oxidian/sync-client
 
+## 0.6.19
+
+### Patch Changes
+
+- 305ab77: Files that something wrote again just as they were (a folder copied over itself, a backup put back, a tool that writes all its files anew) are read and compared with the server once. Until now that was done again every time sync looked through the vault, for good: with many such files the `oxidian` program was busy for minutes at a time, and every `oxidian flush` waited for it. Notes were never affected.
+
 ## 0.6.18
 
 ### Patch Changes
