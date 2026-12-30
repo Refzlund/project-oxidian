@@ -153,6 +153,9 @@ function nameFits(name: string, pattern: string): boolean {
 
 /** Whether a path's names fit a pattern's parts, `**` standing for any number of names (at the end: at least one). */
 function partsFit(names: readonly string[], parts: readonly string[]): boolean {
+	// Nearly every rule ends here, asked about each file and each folder it is in, again and again: its last part has to fit the last name.
+	const last = parts[parts.length - 1];
+	if (last !== '**' && !nameFits(names[names.length - 1], last)) return false;
 	// `reach[n]`: the parts so far fit exactly the first n names.
 	let reach = new Array<boolean>(names.length + 1).fill(false);
 	reach[0] = true;
