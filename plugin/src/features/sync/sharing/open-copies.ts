@@ -3,7 +3,7 @@
 	   Copies of Private notes that others see
 	──────────────────────────────
 	Files that look like backups or copies of ones that this person marked Private, and that others see. Their person is asked about them in one
-	notice, once on each device. Which files those are says the sync client (`copiesOthersSee`, packages/sync-client/src/open-copies.ts).
+	notice, once on each device; where files are still to come down, at each start until all are here. Which files those are says the sync client (`copiesOthersSee`, packages/sync-client/src/open-copies.ts).
 
 	→ KEY: only a question. A file is made Private by the person's press, by the same mark as in the Sharing view, and nothing else is changed.
 	  What they leave stays as it is. Only a button answers: a notice that is closed otherwise comes again at the next start.
@@ -23,8 +23,10 @@ export type CopiesAsked = true | string[]
 export interface OpenCopiesPorts {
 	asked(): CopiesAsked
 	setAsked(now: CopiesAsked): void
-	/** Whether all is synced: what others see can be told then. */
+	/** Whether sync is through, but for files that may still have to come down: what others see can be told then. */
 	isReady(): boolean
+	/** Whether sync waits for none that is to be here: one that isn't yet can't be looked at. */
+	isWhole(): boolean
 	/** @param left - those that are answered already. @returns some of them, and whether there are more */
 	find(left: readonly string[]): Promise<{ copies: OpenCopy[]; isMore: boolean }>
 	/** Shows the notice. Once all of them have their answer, `answered` is to be called. */
@@ -33,12 +35,15 @@ export interface OpenCopiesPorts {
 
 export class OpenCopies {
 	private hasLooked = false
+	/** Whether sync waited for no file at the last look. */
+	private sawAll = false
 
 	constructor(private readonly ports: OpenCopiesPorts) {}
 
 	/**
-	 * @description Looks for them, and asks the person if there are any. Once in a start, as soon as all is synced; at the next one again if it failed, or if
-	 *   not all of them were answered.
+	 * @description Looks for them, and asks the person if there are any. Once in a start, as soon as sync is through; at the next one again if it failed, if
+	 *   not all of them were answered, or if files were still to come.
+	 * → KEY: it doesn't wait for those: over one that never comes, nobody would ever be asked.
 	 * @throws what the server or the disk answered
 	 */
 	async look(): Promise<void> {
@@ -46,16 +51,22 @@ export class OpenCopies {
 		const asked = ports.asked()
 		if (this.hasLooked || asked === true || !ports.isReady()) return
 		this.hasLooked = true
+		this.sawAll = ports.isWhole()
 		const { copies, isMore } = await ports.find(asked)
 		if (copies.length) ports.show(copies, isMore)
-		else ports.setAsked(true)
+		else this.nothingLeft()
 	}
 
 	/** All that the notice named have their answer. Where there are more, those are looked for now. */
 	async answered(isMore: boolean): Promise<void> {
-		if (!isMore) return this.ports.setAsked(true)
+		if (!isMore) return this.nothingLeft()
 		this.hasLooked = false
 		await this.look()
+	}
+
+	/** There is nothing left to ask, on this device for good if sync waited for no file. */
+	private nothingLeft(): void {
+		if (this.sawAll) this.ports.setAsked(true)
 	}
 }
 

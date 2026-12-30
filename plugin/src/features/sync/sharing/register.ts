@@ -13,6 +13,7 @@ import { MarkdownView, Notice, TFile, TFolder, type MenuItem, type TAbstractFile
 import { olderVersion, SyncError, type PathSetting, type PersonId, type SharingTree } from '@oxidian/protocol'
 import type OxidianPlugin from '../../../main'
 import type { SyncController } from '../index'
+import { reloadBlocker } from '../self-update'
 import { syncRenames } from '../vault-fs'
 import { moveWarning, newArrivals, ownerCss, theirsInPrivate, type TheirsInPrivate } from './guards'
 import { SharingModal, SHARING_SERVER } from './modal'
@@ -346,7 +347,8 @@ export class SharingFeature {
 			asked,
 			setAsked,
 			// (Without a marked file there is nothing to look for yet.)
-			isReady: () => this.settings.some((mark) => mark.kind === 'file') && this.sync.engine?.progress.state === 'idle',
+			isReady: () => this.settings.some((mark) => mark.kind === 'file') && !!this.sync.engine && reloadBlocker(this.sync.engine.progress) === null,
+			isWhole: () => this.sync.engine?.progress.state === 'idle',
 			find: (left) => engine().copiesOthersSee(left),
 			show: (copies, isMore) => {
 				const body = openCopiesBody(copies, isMore, {

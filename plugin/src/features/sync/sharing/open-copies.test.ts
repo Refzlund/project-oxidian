@@ -31,12 +31,13 @@ const COPIES: OpenCopy[] = ['In/plan.md.bak', 'Mirror/plan.md', 'Mirror/plan 2.m
 
 /** A device that looks, and what it showed; `restart`: Obsidian starts anew. */
 function device(found: OpenCopy[] | Error, asked: CopiesAsked = []) {
-	const d = { shown: [] as (readonly OpenCopy[])[], isMore: false, answered: () => running.answered(d.isMore), asked, looks: 0, isReady: true, look: () => running.look(), restart: () => void (running = start()) }
+	const d = { shown: [] as (readonly OpenCopy[])[], isMore: false, answered: () => running.answered(d.isMore), asked, looks: 0, isReady: true, isWhole: true, look: () => running.look(), restart: () => void (running = start()) }
 	const start = () =>
 		new OpenCopies({
 			asked: () => d.asked,
 			setAsked: (now) => (d.asked = now),
 			isReady: () => d.isReady,
+			isWhole: () => d.isWhole,
 			find: async (left) => {
 				d.looks++
 				if (found instanceof Error) throw found
@@ -79,6 +80,30 @@ describe('when it asks', () => {
 		expect([d.shown[1], d.asked] as unknown[]).toEqual([[COPIES[2]], ['0', '1']])
 		await d.answered()
 		expect([d.asked, d.looks] as unknown[]).toEqual([true, 2])
+	})
+
+	test('files are still to come: it asks all the same, and once more at the next start, until it has seen all of them', async () => {
+		const found = COPIES.slice(0, 1)
+		const d = device(found)
+		d.isWhole = false
+		await d.look()
+		expect(d.shown).toEqual([COPIES.slice(0, 1)])
+		// (All are here by the time it's answered. But they weren't when it looked.)
+		d.isWhole = true
+		d.asked = ['0']
+		await d.answered()
+		expect(d.asked).toEqual(['0'])
+		d.isWhole = false
+		d.restart()
+		await d.look()
+		expect([d.shown.length, d.looks, d.asked] as unknown[]).toEqual([1, 2, ['0']])
+		found.push(COPIES[1])
+		d.isWhole = true
+		d.restart()
+		await d.look()
+		expect(d.shown[1]).toEqual([COPIES[1]])
+		await d.answered()
+		expect([d.asked] as unknown[]).toEqual([true])
 	})
 
 	test('nothing to ask: no notice, and it isn’t looked for again; it failed: at the next start', async () => {
@@ -171,7 +196,7 @@ describe('wired in: the look at the person’s marks asks it', () => {
 	function feature(kind: 'file' | 'folder' | 'both', state = 'idle') {
 		const stored = new Map<string, unknown>()
 		const sent: string[] = []
-		const on = { state }
+		const on = { state, incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: null } as Record<string, unknown> }
 		const ends: (() => void)[] = []
 		const api = {
 			pathSettings: async () => (kind === 'both' ? ['file', 'folder'] : [kind]).map((kind) => ({ kind, target: 'plan', level: 'hidden' })),
@@ -222,6 +247,23 @@ describe('wired in: the look at the person’s marks asks it', () => {
 		expect([next.isOpen, NoticeStandIn.shown[2].containerEl.textContent]).toEqual([false, '2 files are Private now.'])
 		await look(start())
 		expect(NoticeStandIn.shown).toHaveLength(3)
+	})
+
+	test('files are still to come: it asks, and looks again at the next start. Not while something doesn’t get through', async () => {
+		const { start, sent, on } = feature('file', 'incomplete')
+		const it = start()
+		Object.assign(on.incomplete, { toCome: 1, failed: 1 })
+		await look(it)
+		expect(sent).toEqual([])
+		on.incomplete.failed = 0
+		await look(it)
+		await press(NoticeStandIn.shown[0], 'Leave them')
+		await look(start())
+		expect([sent, NoticeStandIn.shown.length]).toEqual([['looked', 'looked'], 1])
+		on.state = 'idle'
+		await look(start())
+		await look(start())
+		expect(sent).toEqual(['looked', 'looked', 'looked'])
 	})
 
 	test('one question after the other: this one once that about folders is closed', async () => {
