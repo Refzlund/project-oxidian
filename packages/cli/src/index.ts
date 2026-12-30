@@ -168,6 +168,11 @@ export type KeepJson = Outcome & {
 	left: PathWhy[];
 	/** `add`: in the vault, but not here, and why: files, and folders of lanes, which come only when they're asked for. */
 	missing: PathWhy[];
+	/**
+	 * `add`: what was asked for and isn't at that path, with nothing missing because of it: moved or deleted in the vault while this ran, or moved here.
+	 * Each says where it is now. Nothing has to be done about any of them. An older program doesn't say it.
+	 */
+	movedOrDeleted?: PathWhy[];
 };
 
 /** `oxidian ls` */

@@ -72,6 +72,11 @@ export class OwedMoves {
 		return fileId !== undefined && this.files.has(fileId);
 	}
 
+	/** The move of a file that the vault doesn't have yet. */
+	of(fileId: string): OwedMove | undefined {
+		return this.files.get(fileId);
+	}
+
 	/** Takes note of files about to be moved here, before their records are. One moved before keeps where the vault has it. */
 	async add(files: readonly { fileId: string; path: string }[]): Promise<void> {
 		for (const { fileId, path } of files) this.files.set(fileId, { fileId, from: this.files.get(fileId)?.from ?? path, code: null, why: NOT_YET, waits: true });

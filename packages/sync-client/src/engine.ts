@@ -56,6 +56,8 @@ const FOLDER_MOVES = 'folder-moves';
  * still known at the next start what went where.
  */
 const MOVE_COMING = 'move-coming:';
+/** So many files are asked about one by one in `becameOf`; of more, the server's whole list says it at once. */
+const ASKED_ONE_BY_ONE = 10;
 /** So many pages of the server's log are read for `movedThere`: what this device sent itself is in it too, thousands of files maybe. */
 const LOG_PAGES_FOR_MOVES = 10;
 /** Store key: files (ids) that another device moved to where this one syncs nothing: their records stay where they were (`movedOut`). */
@@ -6455,6 +6457,50 @@ export class SyncEngine {
 			} finally {
 				this.list = null;
 			}
+		});
+	}
+
+	/**
+	 * @description Which of two places is the vault's, for a file that a list of the server's had at one, and that is at another here. Asks nobody.
+	 * @returns `move`: it was moved on this agent's machine, and the server hasn't said yet that it has that. `here`: it was moved in the vault since the
+	 *   list, to where it is here. `listed`: the list is newer than what this device has read, and it goes there with the next read. Null: not known
+	 */
+	placeInVault(file: FileMeta): { by: 'move'; move: OwedMove } | { by: 'here' | 'listed' } | null {
+		const rec = this.tree.byFile(file.fileId);
+		if (!rec) return null;
+		// → KEY: written down before the record moves, and taken off as the server has it: nothing else tells this machine's moves from those of others.
+		const move = this.owed.of(file.fileId);
+		if (move && rec.path !== move.from) return { by: 'move', move };
+		if (rec.version === file.version) return null;
+		return { by: rec.version > file.version ? 'here' : 'listed' };
+	}
+
+	/**
+	 * @description What became of files that the server listed and that aren't on this disk, once all that is under way or was heard of is done.
+	 * → KEY: said in the engine's queue: between two steps of a read, a file is at neither of its places.
+	 * @returns by file id. `here`: where it's on the disk by now, all the same. `there`: of one this device doesn't know, where the vault has it; null: it
+	 *   has it no more, as far as this person may see; undefined: it couldn't be asked, or this device knows the file
+	 */
+	becameOf(fileIds: readonly string[]): Promise<Map<string, { here: string | null; there?: string | null }>> {
+		return this.choosing(async () => {
+			const out = new Map<string, { here: string | null; there?: string | null }>();
+			for (const fileId of fileIds) {
+				const at = this.tree.byFile(fileId)?.path;
+				// (RECOVER: one that can't be looked at, behind a link, isn't here.)
+				out.set(fileId, { here: at !== undefined && (await this.ports.fs.stat(at).catch(() => null)) ? at : null });
+			}
+			const unknown = fileIds.filter((fileId) => !this.tree.byFile(fileId));
+			try {
+				const listed = unknown.length > ASKED_ONE_BY_ONE ? new Map((await this.api.snapshot()).files.map((f) => [f.fileId, f])) : null;
+				for (const fileId of unknown) {
+					const file = listed ? listed.get(fileId) : await this.fileById(fileId);
+					out.set(fileId, { here: null, there: file && !file.deleted ? file.path : null });
+				}
+			} catch (e) {
+				// RECOVER: out of reach, so nobody can say it.
+				if (!(e instanceof SyncError)) throw e;
+			}
+			return out;
 		});
 	}
 

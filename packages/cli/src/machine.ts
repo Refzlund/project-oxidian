@@ -11,7 +11,7 @@
 import { join } from 'node:path';
 import { agentReaches } from '@oxidian/access';
 import { chosenHidden } from '@oxidian/paths';
-import { hasEnd, LIMITS, SyncError, type AgentHidden, type AgentListEntry, type AgentSelf, type AgentSession, type Claim, type Lane } from '@oxidian/protocol';
+import { hasEnd, LIMITS, SyncError, type AgentHidden, type AgentListEntry, type AgentSelf, type AgentSession, type Claim, type FileMeta, type Lane } from '@oxidian/protocol';
 import { AgentApi, joinWorkspace, modeFor, SyncEngine, within, type DeviceModeSetting, type FlushOptions, type FlushReport, type UnsentReport } from '@oxidian/sync-client';
 import { allSent, atWork, someQuiet, type AtWork } from './chats';
 import { DiskRefusal, NodeFs } from './disk';
@@ -19,6 +19,7 @@ import { claimedBy, Failure, failureOf, localFailure, offline, signedOut } from 
 import { Gate } from './gate';
 import { EXIT, type ClaimJson, type FlushJson, type HeldMove, type KeepJson, type LaneJson, type ListJson, type PathWhy, type StatusJson } from './index';
 import { besideOthers, isTheirs, laneInFull, lanesCalled, lanesInside, openedBy, type Asker, type AtWorkIn } from './lanes';
+import { whereListed } from './listed';
 import { changesBetween, lookOf, type Look } from './looks';
 import { Net, proxyHint } from './net';
 import { clearLeftovers, MARKER, saveState, stateDir, type State } from './state';
@@ -398,7 +399,7 @@ export class Machine {
 
 	private async addNow({ paths }: { paths: string[] }): Promise<KeepJson> {
 		/** What is on the server below any of the paths, as far as this workspace may see. */
-		const there: { fileId: string; path: string }[] = [];
+		const there: FileMeta[] = [];
 		const missing: PathWhy[] = [];
 		const downloaded = await this.engine.keepTogether(paths, async (files) => {
 			for (const f of files) if (!f.deleted && paths.some((p) => within(f.path, p))) there.push(f);
@@ -418,24 +419,11 @@ export class Machine {
 				return apart;
 			};
 		});
-		const modes = this.engine.deviceModes();
-
-		let failed = 0;
-		const problems = new Map(this.engine.progress.incomplete.sample.map((p) => [p.path, p.message]));
-		for (const f of there) {
-			if (modeFor(f.path, modes) === 'skip') continue;
-			const at = this.engine.pathOfFile(f.fileId);
-			// (Known here, and not on the disk: behind a link, say, where it can't be fetched to.)
-			if (at === f.path && (await this.fs.stat(at).catch(() => null))) continue;
-			if (at !== null && at !== f.path) {
-				missing.push({ path: f.path, why: `It is on this machine as "${at}": it was moved there, and the vault doesn't have it there yet. Move it back to have it here, or remove it there and run this again.` });
-				continue;
-			}
-			const left = this.gate.ignored(f.path);
-			if (!left) failed++;
-			missing.push({ path: f.path, why: left ? this.gate.whyIgnored(f.path) : (problems.get(f.path) ?? 'It didn\'t come down yet; it\'s tried again on the next pass.') });
-		}
-		const done = { paths, downloaded: downloaded.sort(), removed: [], left: [], missing };
+		const { failed, ...found } = await whereListed({ engine: this.engine, gate: this.gate, fs: this.fs }, there, paths);
+		missing.push(...found.missing);
+		// By the names they have here now: whoever reads this opens them.
+		const came = downloaded.flatMap((path) => found.now.get(path) ?? (found.now.has(path) ? [] : [path]));
+		const done = { paths, downloaded: came.sort(), removed: [], left: [], missing, movedOrDeleted: found.movedOrDeleted };
 		if (!failed) return { ...settled, ...done };
 		if (this.net.down !== null) return { ...partly(this.outOfReach()), ...done };
 		return { ...partly(new Failure(EXIT.failed, 'not-fetched', `${count(failed, 'file')} didn't come down.`, 'Run the command again; what is here already isn\'t fetched twice.')), ...done };

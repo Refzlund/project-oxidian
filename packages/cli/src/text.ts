@@ -77,6 +77,7 @@ export function keepText(a: KeepJson): string[] {
 		...(!a.downloaded.length && !a.removed.length ? [`${names}: nothing to do here.`] : []),
 		...list('Still here', reasons(a.left)),
 		...list('In the vault, but not here', reasons(a.missing)),
+		...list('Moved or deleted, and not missing', reasons(a.movedOrDeleted ?? [])),
 		...ending(a)
 	];
 }
