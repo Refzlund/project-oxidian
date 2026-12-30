@@ -86,6 +86,24 @@ test('files written again just as they were are asked about once, not at every p
 	expect(phone.fs.text('Data/8.csv')).toBe('eight\n');
 }, 60_000);
 
+test('…also with a time that lies ahead: a camera\'s clock, an archive from another time zone', async () => {
+	const { laptop, phone, net } = await pair();
+	laptop.fs.put('photo.jpg', 'pixels');
+	await laptop.engine.syncNow();
+	await phone.engine.syncNow();
+	writtenAgain(phone, 'photo.jpg', -5 * 3_600_000);
+
+	await phone.engine.syncNow();
+	net.reset();
+	await phone.engine.syncNow();
+	expect(net.count('GET files/<id>')).toBe(0);
+
+	phone.fs.put('photo.jpg', 'others');
+	await phone.engine.syncNow();
+	await laptop.engine.syncNow();
+	expect(laptop.fs.text('photo.jpg')).toBe('others');
+}, 60_000);
+
 test('…but one written twice within a tick of the disk\'s clock, as the server was asked about the first, still goes up', async () => {
 	world = new World();
 	const laptop = await world.setup('Arthur');

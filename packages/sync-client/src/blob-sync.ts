@@ -103,10 +103,10 @@ export async function syncBlob(ctx: Ctx, path: string, remote: FileMeta | null |
 	// and on the server: recorded with the time it has now, which from then on says that it's unchanged.
 	// → KEY: else it's read whole, and the server asked about it, at every pass for ever. A folder of files that was copied over itself kept a
 	//   machine busy for minutes at each of them.
-	// → KEY: only a time that was old already as the file was looked at. Written once more in the same tick of the disk's clock, while the server was
-	//   asked, it would have that very time, and what was written then would never go up.
+	// → KEY: only a time that was well past already as the file was looked at, or lies ahead (see `unchanged`). Written once more in the same tick
+	//   of the disk's clock, while the server was asked, it would have that very time, and what was written then would never go up.
 	const isSame = step.do === 'none' && rec && disk.exists && server && disk.hash === rec.hash;
-	if (isSame && !unchanged(rec, disk) && began - disk.mtime >= RACY_MS) await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
+	if (isSame && !unchanged(rec, disk) && Math.abs(began - disk.mtime) >= RACY_MS) await ctx.tree.set({ ...rec, size: disk.size, mtime: disk.mtime });
 	await execute(ctx, path, step, rec, disk, server, depth, remote !== undefined && depth === 0);
 }
 
