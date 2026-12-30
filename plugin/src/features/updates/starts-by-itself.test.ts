@@ -248,7 +248,7 @@ test("sync is never idle: after two hours it goes once the server has everything
 	engine.progress.unseen = [{ files: 3 }] as never
 	await pass(HOUR)
 	engine.progress.unseen = [{ files: 0 }] as never
-	for (const wrong of [{ failed: 1 }, { notTried: 1 }, { pullFailed: 'No answer' }, { lookFailed: 'No folder' }]) {
+	for (const wrong of [{ failed: 1 }, { notTried: 1 }, { pullFailed: 'No answer' }, { lookFailed: 'No folder' }, { toCome: 1 }, { toCome: null }]) {
 		engine.progress.incomplete = { failed: 0, notTried: 0, sample: [], pullFailed: null, ...wrong }
 		await pass(HOUR)
 	}

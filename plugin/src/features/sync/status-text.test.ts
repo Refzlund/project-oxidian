@@ -122,6 +122,13 @@ test("failures are never shown as synced", () => {
 	expect(pull.short).toBe("Sync incomplete: couldn't fetch changes from the server (The server had a problem.)")
 })
 
+test("files that haven't come down are never shown as up to date", () => {
+	const said = (toCome: number | null) => at({ state: 'incomplete', incomplete: { failed: 0, notTried: 0, sample: [], pullFailed: null, toCome } })
+	expect(said(20).activity).toBe("Sync incomplete: 20 files haven't come down yet. Tried again every minute.")
+	expect(said(1).short).toBe("Sync incomplete: 1 file hasn't come down yet")
+	expect(said(null).activity).toBe('Sync incomplete: some files may still have to come down. Tried again every minute.')
+})
+
 test('files that wait for the person are said beside the icon too, apart from those that failed', () => {
 	const waiting = (paths: string[], failed: number) => at({ state: 'incomplete', conflictCap: { kind: 'file', paths }, incomplete: { failed, asks: paths.length, notTried: 0, sample: [], pullFailed: null } })
 	const one = waiting(['a.json'], 1)

@@ -107,6 +107,13 @@ const CONNECTION: Record<StatusJson['connection'], string> = {
 	offline: 'the server can\'t be reached; changes here wait'
 };
 
+/** Said only while something of what is kept here is still to come, or may be. */
+const toComeLines = ({ toCome }: Pick<StatusJson, 'toCome'>): string[] => {
+	if (toCome === undefined) return [];
+	if (toCome === null) return ['Some files of what is kept here may not have come down yet: the server hasn\'t said which are missing. It is asked again at every sync (`oxidian flush` does one now).'];
+	return [`Not here yet: ${count(toCome, 'file')} of what is kept here, which the server didn't give. Tried again at every sync (\`oxidian flush\` does one now).`];
+};
+
 export function statusText(a: StatusJson): string[] {
 	const unsent = a.waiting.length + a.refused.length;
 	return [
@@ -115,6 +122,7 @@ export function statusText(a: StatusJson): string[] {
 		`Server: ${CONNECTION[a.connection]}.`,
 		unsent || a.deletesHeld || a.moves.length
 			? `Not on the server: ${[unsent ? count(unsent, 'file') : '', a.deletesHeld ? `${count(a.deletesHeld, 'file')} missing here and not deleted there` : '', a.moves.length ? `${count(a.moves.length, 'folder')} moved here` : ''].filter(Boolean).join('; ')}.` : `${allThere(a.leftOut)}.`,
+		...toComeLines(a),
 		...(a.newer ? [`The server has a newer oxidian (${a.newer}; this is ${a.version}): fetch it again, as the last line here says.`] : []),
 		...list('Kept here', a.kept.map((k) => `${k.path || 'the whole vault'} (${count(k.files, 'file')}, ${size(k.bytes)})`)),
 		...list('You may use', a.folders.map(folderText)),

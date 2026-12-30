@@ -844,6 +844,7 @@ export class SyncEngine {
 			const { fileIds, why } = this.notes.refusedNotes;
 			return fileIds.flatMap((id) => this.tree.byFile(id)?.path ?? []).map((path) => ({ path, message: unkept('Its changes', why) }));
 		};
+		this.progressOf.toCome = () => this.stillToCome();
 		this.events.on('error', ({ message, path }) => {
 			this.progressOf.lastError = { message, path, at: clock.now() };
 			this.problem(path, message);
@@ -1040,6 +1041,7 @@ export class SyncEngine {
 			await this.gone?.load();
 			this.heldDeletes = new Set((await this.ports.store.get<string[]>(HELD_DELETES)) ?? []);
 			for (const fileId of await this.listed(TAKE_BACK)) this.takingBack.add(fileId);
+			this.notAsked = new Map((await this.toFetch()).map((path) => [path, null]));
 			for (const fileId of (await this.ports.store.get<string[]>(MOVED_OUT)) ?? []) this.movedOut.add(fileId);
 			this.modes = (await this.ports.store.get<DeviceModeSetting[]>(DEVICE_MODES)) ?? [];
 			this.toLeave = new Set(await this.listed(TO_REMOVE));
@@ -3930,7 +3932,7 @@ export class SyncEngine {
 		const ids = new Set(over.map((rec) => rec.fileId));
 		const moves = this.owed.all().filter((move) => ids.has(move.fileId));
 		// → KEY: listed before the records go, as in `takeBack`: killed in between, they're fetched all the same.
-		await this.addListed(TO_FETCH, moves.map((move) => move.from));
+		await this.listToFetch(moves.map(({ fileId, from }) => ({ fileId, path: from })));
 		// A folder none of whose files are here any more is where it was, and what this machine keeps of it too. (Its move is dropped
 		// by `sendFolderMoves`.)
 		const folders = this.owed.heldFolders().filter((folder) => this.movesOwed().every(({ move, rec }) => ids.has(move.fileId) || !within(rec.path, folder.to)));
@@ -4294,7 +4296,7 @@ export class SyncEngine {
 				const kept = await this.deleteLeft(rec, true, written);
 				if (typeof kept !== 'object') return;
 				// The vault keeps it: it comes down again, once the other has another name.
-				await this.addListed(TO_FETCH, [kept.file.path]);
+				await this.listToFetch([kept.file]);
 				await this.forget(rec);
 				if (!this.passing) this.queuePass();
 			} catch (e) {
@@ -5396,7 +5398,7 @@ export class SyncEngine {
 			if (!left || (await this.tree.back(fileId))) continue;
 			// Another file has its name by now: it comes down as one that this device never had, beside that.
 			this.takingBack.delete(fileId);
-			await this.addListed(TO_FETCH, [left.path], true);
+			await this.listToFetch([left], true);
 			await this.forget(left);
 		}
 	}
@@ -5449,22 +5451,22 @@ export class SyncEngine {
 	 * @returns whether any record was forgotten
 	 */
 	private async keepApart(recs: readonly TreeRecord[]): Promise<boolean> {
-		const apart: string[] = [];
+		const apart: TreeRecord[] = [];
 		const afterMove: string[] = [];
 		for (const rec of recs) {
 			if (rec.placeholder || this.unsettled(rec) || this.ctx.held.has(rec.fileId) || this.ctx.letGo.has(rec.fileId)) continue;
 			const at = this.nowAt(rec);
 			// (RECOVER: one that can't be looked at isn't known to be something else.)
 			if (at === null || !(await this.ports.fs.stat(at).catch(() => null)) || (await this.stillAsSynced({ ...rec, path: at }))) continue;
-			if (!this.movedAway(rec.path)) apart.push(rec.path);
+			if (!this.movedAway(rec.path)) apart.push(rec);
 			else if (!this.takingBack.has(rec.fileId)) afterMove.push(rec.fileId);
 		}
 		if (afterMove.length) await this.addListed(TAKE_BACK, afterMove, true);
 		for (const fileId of afterMove) this.takingBack.add(fileId);
 		if (!apart.length) return false;
 		// Listed before the records go, as in `takeBack`.
-		await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), ...apart])], true);
-		for (const path of apart) await this.tree.delete(path);
+		await this.listToFetch(apart, true);
+		for (const { path } of apart) await this.tree.delete(path);
 		return true;
 	}
 
@@ -6619,7 +6621,7 @@ export class SyncEngine {
 				await this.ports.store.set(USED, used);
 			});
 		if (wanted.length) await this.ports.store.set(TO_DOWNLOAD, [...new Set([...(await this.listed(TO_DOWNLOAD)), ...wanted.map((r) => r.fileId)])], true);
-		if (kept) await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), folder])], true);
+		if (kept) await this.listToFetch([{ path: folder }], true);
 		await this.ports.store.set(DEVICE_MODES, after, true);
 		this.modes = after;
 		// (Only now, as until here they were to leave. Deleted from here on, one of them is deleted for everyone.)
@@ -6774,7 +6776,10 @@ export class SyncEngine {
 		const downloaded = await this.takeBack();
 		const parts = await this.toFetch();
 		const state = (waiting: Iterable<string>) => JSON.stringify([[...waiting].sort(), [...this.ctx.gitRepos].sort()]);
-		if (!parts.length || this.onlyGits === state(parts)) return downloaded;
+		if (!parts.length || this.onlyGits === state(parts)) {
+			this.notAsked.clear();
+			return downloaded;
+		}
 		let files: readonly FileMeta[];
 		try {
 			files = this.list ?? (await this.api.snapshot()).files;
@@ -6782,6 +6787,7 @@ export class SyncEngine {
 			return downloaded;
 		}
 		const left = new Set<string>();
+		const toCome = new Map<string, string>();
 		let onlyGits = true;
 		const partOf = partFinder(parts);
 		this.headsAhead.clear();
@@ -6808,6 +6814,7 @@ export class SyncEngine {
 					// (RECOVER: with the server out of reach, its part is asked for again. Else it's this file alone, tried again by itself.)
 					if (transient(e)) {
 						left.add(part);
+						toCome.set(file.fileId, file.path);
 						onlyGits = false;
 					} else await this.notApplied(entry, file.path, e);
 					continue;
@@ -6824,8 +6831,40 @@ export class SyncEngine {
 			}
 		});
 		await this.ports.store.set(TO_FETCH, [...left]);
+		this.notAsked.clear();
+		this.toCome = toCome;
 		this.onlyGits = onlyGits ? state(left) : null;
 		return downloaded;
+	}
+
+	/**
+	 * What is on `TO_FETCH` since the server was last asked which files it has there (at the start: all of it). Of a single file its id, which
+	 * tells whether it's here: at its path there may be another one by now. Null: a part, or that isn't known.
+	 */
+	private notAsked = new Map<string, string | null>();
+	/** The files that the server failed over in the last `fetchPending`: their ids, and where the vault has them. */
+	private toCome: ReadonlyMap<string, string> = new Map();
+	/** The placeholders (ids) wanted whole here that the last `downloadPending` left as they were. */
+	private standInsToCome: ReadonlySet<string> = new Set();
+
+	/**
+	 * How many files that this device keeps again haven't come down (`SyncProgress.incomplete.toCome`): while there are any, nothing is said to
+	 * be in sync. Null: which are missing isn't known, as the server hasn't been asked, or gave no answer.
+	 * → KEY: of what is fetched anew, only what the server failed over. A part can stay listed for ever over a file that never comes: it's in a Git
+	 *   repository here, or isn't synced here (`fetchPending`). Nor does what has come some other way count, what was set to "Not on this
+	 *   device" since, or what is told of otherwise: as failed, or as waiting for Wi-Fi.
+	 */
+	private stillToCome(): number | null {
+		const keepsAny = (part: string) => modeFor(part, this.modes) !== 'skip' || this.modes.some((m) => m.mode !== 'skip' && within(m.path, part));
+		if ([...this.notAsked].some(([part, fileId]) => !(fileId && this.tree.byFile(fileId)) && keepsAny(part) && !this.leftAlone(part))) return null;
+		// (One that is among the retries and isn't told of, as it only waits for a move made here, counts.)
+		const isFailed = (fileId: string) => this.progressOf.failed.has(this.retryRemote.get(fileId) ?? '');
+		const files = [...this.toCome].filter(([fileId, path]) => !this.tree.byFile(fileId) && !isFailed(fileId) && modeFor(path, this.modes) !== 'skip' && !this.leftAlone(path));
+		const standIns = [...this.standInsToCome].filter((fileId) => {
+			const rec = this.tree.byFile(fileId);
+			return rec?.placeholder && !isFailed(fileId) && modeFor(rec.path, this.modes) === 'keep' && !this.leftAlone(rec.path) && !this.mobile.waiting.has(rec.path);
+		});
+		return files.length + standIns.length;
 	}
 
 	/** The parts still waiting and the repositories here, when only files in those were missing from them (`fetchPending`). */
@@ -6866,7 +6905,7 @@ export class SyncEngine {
 		const wait = new Set(all.filter((r) => placeOf(r).toLowerCase() !== r.path.toLowerCase()));
 		const recs = all.filter((r) => !wait.has(r));
 		// Listed before the records go: killed in between, they're fetched all the same.
-		if (recs.length) await this.ports.store.set(TO_FETCH, [...new Set([...(await this.toFetch()), ...recs.map((r) => r.path)])], true);
+		if (recs.length) await this.listToFetch(recs, true);
 		const back: string[] = [];
 		this.takingBack.clear();
 		for (const rec of wait) this.takingBack.add(rec.fileId);
@@ -6951,7 +6990,7 @@ export class SyncEngine {
 		const file = now ?? (await this.fileById(rec.fileId));
 		if (file && !file.deleted && this.putHere(file.path)) throw new Error('Waits until the server has a move that was made here.');
 		// Listed before its record goes: cut off in between, it still comes.
-		if (file && !file.deleted) await this.addListed(TO_FETCH, [file.path]);
+		if (file && !file.deleted) await this.listToFetch([file]);
 		await this.forget(rec);
 		if (file && !file.deleted) await this.apply({ seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry);
 	}
@@ -7136,11 +7175,25 @@ export class SyncEngine {
 	}
 
 	/**
-	 * Adds file ids to one of the store's lists (`TO_DOWNLOAD`, `STALE_HEADS`), one addition at a time: files applied
-	 * together (`applyPage`) would otherwise each read the list, add their own, and keep only the last one's.
+	 * Lists what is to come down anew (`TO_FETCH`): each file by where the vault has it, or a part this device keeps again.
+	 * → KEY: the one way onto that list. Past it, nothing says that these aren't here until the server has been asked (`stillToCome`).
 	 */
-	private addListed(key: string, ids: string[], sure = false): Promise<void> {
-		const run = this.listTurn.then(async () => this.ports.store.set(key, [...new Set([...(await this.listed(key)), ...ids])], sure));
+	private listToFetch(parts: readonly { path: string; fileId?: string }[], sure = false): Promise<void> {
+		return this.addListed(TO_FETCH, parts.map(({ path }) => path), sure, () => {
+			for (const { path, fileId } of parts) this.notAsked.set(path, fileId ?? null);
+		});
+	}
+
+	/**
+	 * Adds to one of the store's lists (file ids to `TO_DOWNLOAD` or `STALE_HEADS`, paths to `TO_FETCH`), one addition at a time: files applied
+	 * together (`applyPage`) would otherwise each read the list, add their own, and keep only the last one's.
+	 * @param listed - runs in the same turn, once they are on it
+	 */
+	private addListed(key: string, ids: string[], sure = false, listed?: () => void): Promise<void> {
+		const run = this.listTurn.then(async () => {
+			await this.ports.store.set(key, [...new Set([...(await this.listed(key)), ...ids])], sure);
+			listed?.();
+		});
 		// Only the order is kept here: a failure reaches the caller through `run`.
 		this.listTurn = run.catch(() => undefined);
 		return run;
@@ -7660,6 +7713,7 @@ export class SyncEngine {
 		});
 		// (Stopped, the list stays as it is: the engine started next goes on with it, and passes over what is here by then.)
 		if (this.started) await this.ports.store.set(TO_DOWNLOAD, left);
+		this.standInsToCome = new Set(left);
 		return done;
 	}
 

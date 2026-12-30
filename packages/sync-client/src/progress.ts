@@ -56,8 +56,11 @@ export interface SyncProgress {
 	 * Files the last look couldn't sync (each is tried again on the next pass), and files a pass stopped before
 	 * (the server's request limit was reached). While either is above zero, nothing claims to be in sync. `lookFailed`: why
 	 * the last pass over this device's files ended early (the vault's folder can't be listed, say): none of them is taken for deleted.
+	 * `toCome`: how many files of the parts that this device keeps again haven't come down, by the last try; null: the server hasn't
+	 * said yet which are missing. Those that can't come (in a Git repository here, say) aren't among them, nor what `failed` or the
+	 * mobile-data limits tell of. Left out: none.
 	 */
-	incomplete: { failed: number; /** How many of these wait for the person (`conflictCap`). */ asks?: number; notTried: number; sample: { path: string; message: string }[]; pullFailed: string | null; lookFailed?: string };
+	incomplete: { failed: number; /** How many of these wait for the person (`conflictCap`). */ asks?: number; notTried: number; sample: { path: string; message: string }[]; pullFailed: string | null; lookFailed?: string; toCome?: number | null };
 	/** The server's reason why the last read of its changes failed (`incomplete.pullFailed` in words). Left out: it gave none. */
 	refusal?: ErrorCode;
 	/** This device hasn't read all of the server's changes even once: its first sync isn't through. Nothing made here goes up before. */
@@ -146,6 +149,8 @@ export class Progress {
 	/** The notes whose changes this device's store refuses (it's full, say): in sync or not, a restart would lose them here. */
 	unkept: () => { path: string; message: string }[] = () => [];
 	notTried = 0;
+	/** `SyncProgress.incomplete.toCome`; 0: none. */
+	toCome: () => number | null = () => 0;
 	/** Why the last read of the server's changes failed, until one succeeds. */
 	pullFailed: string | null = null;
 	/** `SyncProgress.refusal`. */
@@ -173,12 +178,13 @@ export class Progress {
 
 	get complete(): boolean {
 		const allSeen = this.lookFailed === null && !this.unseen.some(({ files }) => files > 0);
-		return this.failed.size === 0 && this.unmoved.size === 0 && !this.unkept().length && this.notTried === 0 && this.pullFailed === null && allSeen;
+		return this.failed.size === 0 && this.unmoved.size === 0 && !this.unkept().length && this.notTried === 0 && this.pullFailed === null && allSeen && this.toCome() === 0;
 	}
 
 	snapshot(connected: boolean, busy: boolean, synced: number): SyncProgress {
 		const failing = new Map([...this.unkept().map(({ path, message }) => [path, message] as const), ...this.unmoved, ...this.failed]);
 		const asks = this.conflictCap?.paths.filter((path) => failing.has(path)).length ?? 0;
+		const toCome = this.toCome();
 		return {
 			connected,
 			state: this.paused ? 'paused' : !connected ? 'offline' : busy ? 'syncing' : this.complete ? 'idle' : 'incomplete',
@@ -198,7 +204,8 @@ export class Progress {
 				notTried: this.notTried,
 				sample: [...failing].slice(0, 3).map(([path, message]) => ({ path, message })),
 				pullFailed: this.pullFailed,
-				...(this.lookFailed === null ? {} : { lookFailed: this.lookFailed })
+				...(this.lookFailed === null ? {} : { lookFailed: this.lookFailed }),
+				...(toCome === 0 ? {} : { toCome })
 			},
 			...(this.pullCode ? { refusal: this.pullCode } : {}),
 			...(this.first ? { first: true as const } : {}),

@@ -132,6 +132,15 @@ test('a status names the files that are missing here, and one of a program that 
 	expect(text({})).not.toContain('Missing here');
 });
 
+test('a status says what is kept here and hasn\'t come down, and nothing of it where all has', () => {
+	const status = { ok: true, folder: '/v', workspace: 'W', server: 'https://s', connection: 'live', watching: true, kept: [], folders: [], includePrivate: false, waiting: [], refused: [], leftOut: [], conflicts: [], deletesHeld: 0, moves: [], claims: [], expires: null, version: '1' } as const;
+	const lines = (more: object) => statusText({ ...status, ...more } as unknown as Parameters<typeof statusText>[0]);
+	expect(lines({ toCome: 2 })).toContain('Not here yet: 2 files of what is kept here, which the server didn\'t give. Tried again at every sync (`oxidian flush` does one now).');
+	expect(lines({ toCome: 1 }).join()).toContain('Not here yet: 1 file of');
+	expect(lines({ toCome: null })).toContain('Some files of what is kept here may not have come down yet: the server hasn\'t said which are missing. It is asked again at every sync (`oxidian flush` does one now).');
+	expect(lines({}).join()).not.toMatch(/not here yet|come down/i);
+});
+
 test('only what does no more when done twice is asked for again', () => {
 	expect(['flush', 'add', 'claim', 'status'].map((name) => mayRepeat(name, {}))).toEqual([true, true, true, true]);
 	expect(['open', 'take', 'remove', 'merge', 'discard', 'list', 'diff'].map((what) => mayRepeat('lane', { do: what }))).toEqual([false, false, false, false, false, true, true]);

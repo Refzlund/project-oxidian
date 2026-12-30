@@ -132,7 +132,7 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		activity = 'Syncing…'
 		short = 'Syncing…'
 	} else if (p.state === 'incomplete') {
-		const { failed, notTried, sample, pullFailed, lookFailed } = p.incomplete
+		const { failed, notTried, sample, pullFailed, lookFailed, toCome } = p.incomplete
 		const parts: string[] = []
 		if (lookFailed !== undefined) parts.push(`couldn't look through all of this device's files (${lookFailed})`)
 		if (holds.length) parts.push(`can't look at ${unseenText(holds)}, so nothing in there is sent or deleted`)
@@ -141,6 +141,8 @@ export function describe(p: SyncProgress, server: string, now: number): StatusTe
 		if (asks) parts.push(`${waits}, as ${asks === 1 ? 'it keeps' : 'they keep'} clashing (Conflict copies, in Oxidian's settings)`)
 		if (failed > asks) parts.push(`${count(failed - asks)} ${asks ? 'other ' : ''}file${failed - asks === 1 ? '' : 's'} couldn't be synced`)
 		if (notTried) parts.push(`${count(notTried)} not tried yet`)
+		if (toCome) parts.push(`${count(toCome)} file${toCome === 1 ? " hasn't" : "s haven't"} come down yet`)
+		else if (toCome === null) parts.push('some files may still have to come down')
 		const first = sample[0] ? ` First: ${sample[0].path}: ${sample[0].message}` : ''
 		activity = `Sync incomplete: ${parts.join(', ')}. Tried again every minute.${first}`
 		short = `Sync incomplete: ${parts.join(', ')}`

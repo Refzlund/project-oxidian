@@ -126,6 +126,11 @@ export interface StatusJson {
 	closedToOthers?: boolean;
 	/** Files not on the server yet, and why. Empty: everything here is. */
 	waiting: PathWhy[];
+	/**
+	 * How many files of what is kept here haven't come down, as the server didn't give them; null: it hasn't said yet whether any are missing.
+	 * They are asked for again by themselves. Absent: none, or an older program, which doesn't say.
+	 */
+	toCome?: number | null;
 	/** Files that are never sent as they are (a login in them, a name the vault can't hold), and why. */
 	refused: PathWhy[];
 	/** What this machine leaves alone, neither sent nor fetched: Git repositories, build output, names it can't hold. */

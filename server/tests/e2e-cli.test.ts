@@ -298,6 +298,31 @@ test(
 	LONG
 );
 
+test(
+	'a status says that files which the server failed over are still to come, until they are here',
+	async () => {
+		const { made } = await start({ 'Site/one.txt': 'one', 'Site/two.txt': 'two' });
+		let fails = true;
+		const f = front(world.server.url, { ask: (path) => (fails && path.includes('/chunks/') ? Response.json({ error: 'server-error', message: 'The server had a problem.' }, { status: 500 }) : undefined) });
+		const box = await newBox();
+		await box.ask('join', linkTo(world, made, f.url), 'vault');
+		await box.ask('add', 'Site');
+		await until(async () => (await box.ask('status')).json.toCome === 2, 60_000);
+		expect((await box.run(['status'])).out).toContain('Not here yet: 2 files of what is kept here');
+		// Nor is it forgotten with the process that knew it, or told as something that isn't sent.
+		await box.run(['stop']);
+		const after = (await box.ask('status')).json;
+		expect(after).toMatchObject({ waiting: [], watching: false });
+		expect([null, 2]).toContain(after.toCome);
+
+		fails = false;
+		expect((await box.ask('flush')).json).toMatchObject({ ok: true });
+		expect((await box.ask('status')).json).not.toHaveProperty('toCome');
+		expect(await box.text('Site/two.txt')).toBe('two');
+	},
+	LONG
+);
+
 // Node learnt to take a proxy from the environment in 22.21 and 24.5.
 const nodeVersion = Bun.which('node') ? Bun.spawnSync(['node', '--version'], { windowsHide: true }).stdout.toString() : 'v0.0';
 const [major, minor] = nodeVersion.slice(1).split('.').map(Number);

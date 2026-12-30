@@ -72,8 +72,8 @@ export class Updates {
 				// (This device has joined, but sync doesn't run: nothing says that all of it has reached the server.)
 				if (!progress) return 'no'
 				if (reloadBlocker(progress.state) === null) return 'rest'
-				const { failed, notTried, pullFailed, lookFailed } = progress.incomplete
-				const isWhole = !progress.first && !failed && !notTried && !pullFailed && !lookFailed && !progress.unseen?.some(({ files }) => files > 0)
+				const { failed, notTried, pullFailed, lookFailed, toCome } = progress.incomplete
+				const isWhole = !progress.first && !failed && !notTried && !pullFailed && !lookFailed && toCome === undefined && !progress.unseen?.some(({ files }) => files > 0)
 				return progress.state === 'syncing' && isWhole ? 'syncing' : 'no'
 			},
 			fits: async () => {

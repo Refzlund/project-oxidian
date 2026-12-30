@@ -494,6 +494,7 @@ export class Machine {
 			return { path, files, bytes };
 		}).sort((a, b) => a.path.localeCompare(b.path));
 		const [version, claims, closed] = await Promise.all([this.serverVersion(), this.claims(), this.closedToOthers()]);
+		const { toCome } = this.engine.progress.incomplete;
 		return {
 			ok: true,
 			folder,
@@ -507,6 +508,7 @@ export class Machine {
 			includePrivate: self.includePrivate,
 			...closed,
 			...(await this.told(unsent)),
+			...(toCome === undefined ? {} : { toCome }),
 			leftOut: this.leftOut(),
 			conflicts: this.conflicts,
 			deletesHeld: unsent.missing.length,
