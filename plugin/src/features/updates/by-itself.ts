@@ -11,7 +11,8 @@
 	  (`look`, called from self-update.ts), which it does right as it is done. Where files change several times a second, or a look
 	  at the whole vault takes longer than the minute to the next one, there is no such moment at all: after two hours (`BUSY_MS`)
 	  sync is asked to see to it that the server has everything (`SyncEngine.flush`), and it goes once that is so. A server that
-	  fails one note keeps sync busy just the same, and there it isn't so: nothing is started, however long that takes.
+	  fails over a note of this device's keeps sync busy just the same, and there it isn't so: nothing is started, however long that
+	  takes. What the server doesn't give this device is another matter, and holds nothing back.
 	→ KEY: only a build that can run here (`fits`). Sync puts one in place whatever Obsidian it needs, and Oxidian in an Obsidian that
 	  is too old for it does nothing but say so: it would sync no more on a computer that nobody looks at.
 	→ KEY: never twice for one version, on this device, whatever becomes of it: a build that doesn't start, or a reload that ends up
@@ -46,12 +47,12 @@ export interface ByItselfPorts {
 	/** Whether the person lets it: "Update Oxidian automatically" is on. */
 	allowed(): boolean
 	/**
-	 * `rest`: everything here is saved and sent, and nothing is under way that a reload would cut. `syncing`: it is but for what
+	 * `rest`: everything here is saved and sent, and nothing is under way that a reload would cut (`reloadBlocker`). `syncing`: it is but for what
 	 * sync is doing just now. `no`: something else is in the way, such as no connection.
 	 */
 	stands(): 'rest' | 'syncing' | 'no'
-	/** Whether the build on the disk can run here, by what its manifest says. */
-	fits(): Promise<boolean>
+	/** Whether `version` is on the disk whole enough to start, and can run here by what its manifest says. */
+	fits(version: string): Promise<boolean>
 	/** Has sync send all there is; resolves with whether the server has confirmed everything. */
 	sent(): Promise<boolean>
 	/** Whether somebody uses Obsidian (`InUse`). */
@@ -106,7 +107,7 @@ export class ByItself {
 		if (waiting.fits === null) return
 		waiting.fits = null
 		// RECOVER: of one that can't be read nothing is known, so it isn't started. It is told of again by the next check for updates.
-		const fits = await this.ports.fits().catch(() => false)
+		const fits = await this.ports.fits(waiting.version).catch(() => false)
 		if (this.waiting !== waiting) return
 		if (!fits) return this.over()
 		waiting.fits = true

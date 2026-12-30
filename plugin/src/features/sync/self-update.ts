@@ -1,4 +1,5 @@
 import { apiVersion, Notice, type Plugin } from 'obsidian'
+import { olderVersion } from '@oxidian/protocol'
 import type { EngineEvents, SyncEngine, SyncProgress } from '@oxidian/sync-client'
 import type { ByItself } from '../updates/by-itself'
 import { needsObsidian } from '../updates/updater'
@@ -10,8 +11,9 @@ import { readManifestsAgain, type ManifestManager } from './plugin-manifests'
 	──────────────────────────────
 	Sync puts Oxidian's own new code in place (all of its files together, see `PluginStaging`) and says
 	'self-updated'. Obsidian keeps running the old code until the plugin is reloaded, so this offers the person a
-	Reload, and reloads only once everything has synced: their edits reach the server before the new code starts,
-	so a new version that turned out broken can't strand them on this device. Where nobody presses, a computer reloads by
+	Reload, and reloads only once everything made here has synced: their edits reach the server before the new code starts,
+	so a new version that turned out broken can't strand them on this device. Files that the server hasn't given this device
+	yet hold nothing back (`isThrough`). Where nobody presses, a computer reloads by
 	itself, on the same terms and once nobody uses Obsidian (`ByItself` in features/updates, which hears of the build and of
 	how sync stands from here); the offer stays up until then. An update held back because it speaks another protocol than
 	the vault's server ('self-update-held') is said with its reason.
@@ -21,7 +23,10 @@ import { readManifestsAgain, type ManifestManager } from './plugin-manifests'
 */
 
 /** The parts of the sync engine this reads: its events and whether anything still waits to sync. */
-export type SelfUpdateEngine = Pick<SyncEngine, 'on'> & { readonly progress: Pick<SyncProgress, 'state'> }
+export type SelfUpdateEngine = Pick<SyncEngine, 'on'> & { readonly progress: ReloadProgress }
+
+/** What says whether Oxidian may reload. */
+export type ReloadProgress = Pick<SyncProgress, 'state' | 'incomplete' | 'first' | 'unseen'>
 
 /** How messages reach the person, and how Oxidian reloads: Obsidian's (see `obsidianUi`), or a test's. */
 export interface SelfUpdateUi {
@@ -36,17 +41,28 @@ export interface SelfUpdateUi {
 	reload(): void
 	/** The version of Obsidian that the build in place needs, where this one is older; null: this one will do. */
 	needs(): Promise<string | null>
+	/** Whether the version offered is on the disk whole enough to start (`isInPlace`). */
+	isInPlace(version: string | null): Promise<boolean>
 }
 
 /**
- * Why Oxidian shouldn't reload now, or null when it may: only when sync is idle has everything this device changed
- * reached the server, and everything the server has reached this device.
+ * Whether sync failed over nothing, but for files that are still to come down (`toCome`): by its last look at this device's files and its last read of
+ * the server's changes, so while it is `syncing` there may be more by now.
+ * → KEY: those are on a list that a reload leaves as it is. Were they to count, one that never comes would keep this device on the old version for as long
+ *   as Obsidian is open. Whether Oxidian's own code is among them says the disk (`isInPlace`).
+ */
+export const isThrough = ({ incomplete: { failed, notTried, pullFailed, lookFailed }, first, unseen }: ReloadProgress): boolean =>
+	!first && !failed && !notTried && !pullFailed && !lookFailed && !unseen?.some(({ files }) => files > 0)
+
+/**
+ * Why Oxidian shouldn't reload now, or null when it may: only when sync is idle, or waits for nothing but files that are still to come down
+ * (`isThrough`), has what was changed on this device reached the server.
  *
- * @param state - the engine's state now (`SyncProgress.state`).
+ * @param progress - the engine's, now.
  * @returns the reason, worded to follow "Not reloaded yet: ", or null.
  */
-export function reloadBlocker(state: SyncProgress['state']): string | null {
-	switch (state) {
+export function reloadBlocker(progress: ReloadProgress): string | null {
+	switch (progress.state) {
 		case 'idle':
 			return null
 		case 'syncing':
@@ -56,7 +72,7 @@ export function reloadBlocker(state: SyncProgress['state']): string | null {
 		case 'paused':
 			return 'sync is paused (see Settings → Oxidian → Sync)'
 		case 'incomplete':
-			return "some files haven't synced yet (see Settings → Oxidian → Sync → Status)"
+			return isThrough(progress) ? null : "some files haven't synced yet (see Settings → Oxidian → Sync → Status)"
 	}
 }
 
@@ -98,8 +114,8 @@ export function heldText(held: EngineEvents['self-update-held'], running: string
 
 /**
  * Turns the engine's word about Oxidian's own code into what the person sees: a lasting notice with a Reload
- * button when new code is in place (reloading only once sync is idle, else saying it will offer again, and
- * offering again when sync next goes idle), and a lasting notice when an update was held back.
+ * button when new code is in place (reloading only once nothing speaks against it, `reloadBlocker`, else saying it will
+ * offer again, and offering again as soon as that is so), and a lasting notice when an update was held back.
  *
  * @param engine - the running sync engine.
  * @param plugin - Oxidian itself: its id to reload, and its running version to name.
@@ -115,18 +131,31 @@ export function offerSelfUpdates(
 ): () => void {
 	/** The version put in place, while a reload is due (undefined: none is). */
 	let pending: string | null | undefined
-	/** Reload was pressed while something waited to sync: offered again once sync is idle. */
+	/** Reload was pressed while something waited to sync: offered again once nothing does. */
 	let offerWhenIdle = false
 	let offer: { hide(): void } | null = null
 	let held: { hide(): void } | null = null
 	let isOver = false
 
+	/**
+	 * `reloadBlocker`. And of the version that was offered, its code may be gone from the disk since: reloaded then, Oxidian would be off, and nothing
+	 * would bring it any more.
+	 */
+	const blockerNow = async (version: string | null) => {
+		// RECOVER: what can't be read, Obsidian couldn't start either.
+		const isHere = await ui.isInPlace(version).catch(() => false)
+		return reloadBlocker(engine.progress) ?? (isHere ? null : "its files aren't all on this device just now (see Settings → Oxidian → Sync → Status)")
+	}
 	const showOffer = (text: string, withButton: boolean) => {
 		offer?.hide()
-		offer = ui.show(text, withButton ? tryReload : undefined)
+		offer = ui.show(text, withButton ? () => void tryReload() : undefined)
 	}
-	const tryReload = () => {
-		const blocker = reloadBlocker(engine.progress.state)
+	const tryReload = async () => {
+		const version = pending
+		if (version === undefined) return
+		const blocker = await blockerNow(version)
+		// (Pressed twice, or yet another is in place.)
+		if (isOver || pending !== version) return
 		if (blocker === null) {
 			offer?.hide()
 			offer = null
@@ -136,7 +165,7 @@ export function offerSelfUpdates(
 			return
 		}
 		offerWhenIdle = true
-		showOffer(waitingText(pending ?? null, blocker), false)
+		showOffer(waitingText(version, blocker), false)
 	}
 
 	const off = [
@@ -156,9 +185,13 @@ export function offerSelfUpdates(
 		engine.on('status', () => {
 			// (Not here and now: sync is in the middle of its own step, and what went wrong in this one would be its problem.)
 			if (byItself) queueMicrotask(() => byItself.look())
-			if (!offerWhenIdle || pending === undefined || reloadBlocker(engine.progress.state) !== null) return
-			offerWhenIdle = false
-			showOffer(updatedText(pending), true)
+			const version = pending
+			if (!offerWhenIdle || version === undefined || reloadBlocker(engine.progress) !== null) return
+			void blockerNow(version).then((blocker) => {
+				if (blocker !== null || isOver || !offerWhenIdle || pending !== version) return
+				offerWhenIdle = false
+				showOffer(updatedText(version), true)
+			})
 		}),
 		engine.on('self-update-held', (event) => {
 			held?.hide()
@@ -171,6 +204,22 @@ export function offerSelfUpdates(
 		offer?.hide()
 		held?.hide()
 	}
+}
+
+/** Oxidian's own folder. */
+const folderOf = ({ app, manifest }: Pick<Plugin, 'app' | 'manifest'>): string => manifest.dir ?? `${app.vault.configDir}/plugins/${manifest.id}`
+
+/**
+ * Whether what Oxidian can't start without is on the disk, of `version` or a newer one: an older one would have been put there by something else than
+ * what told of `version`.
+ * @throws what the disk answers, or that the manifest can't be read
+ */
+export async function isInPlace(plugin: Pick<Plugin, 'app' | 'manifest'>, version: string | null): Promise<boolean> {
+	const { adapter } = plugin.app.vault
+	const dir = folderOf(plugin)
+	if (!(await adapter.exists(`${dir}/main.js`)) || !(await adapter.exists(`${dir}/manifest.json`))) return false
+	const there = (JSON.parse(await adapter.read(`${dir}/manifest.json`)) as { version?: string }).version
+	return !version || !there || !olderVersion(there, version)
 }
 
 /** Obsidian's plugin manager: not in the public API (see `PluginSync`), only the calls a reload needs. */
@@ -223,6 +272,7 @@ function obsidianUi(plugin: Pick<Plugin, 'app' | 'manifest'>): SelfUpdateUi {
 			return { hide: () => notice.hide() }
 		},
 		reload: () => reloadOxidian(plugin),
-		needs: async () => needsObsidian(await plugin.app.vault.adapter.read(`${plugin.manifest.dir ?? `${plugin.app.vault.configDir}/plugins/${plugin.manifest.id}`}/manifest.json`), apiVersion)
+		isInPlace: (version) => isInPlace(plugin, version),
+		needs: async () => needsObsidian(await plugin.app.vault.adapter.read(`${folderOf(plugin)}/manifest.json`), apiVersion)
 	}
 }

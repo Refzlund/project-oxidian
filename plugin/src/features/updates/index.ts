@@ -3,7 +3,7 @@ import type OxidianPlugin from '../../main'
 import { manifestProtocol, olderVersion, PROTOCOL_VERSION } from '@oxidian/protocol'
 import { anythingUnsaved } from '../../shared/quit-saves'
 import { watchUse } from '../../shared/in-use'
-import { reloadBlocker, reloadOxidian } from '../sync/self-update'
+import { isInPlace, isThrough, reloadBlocker, reloadOxidian } from '../sync/self-update'
 import { ObsidianVaultFs } from '../sync/vault-fs'
 import { ByItself } from './by-itself'
 import { comingText, installsByItself } from './coming'
@@ -71,12 +71,11 @@ export class Updates {
 				const { progress } = sync
 				// (This device has joined, but sync doesn't run: nothing says that all of it has reached the server.)
 				if (!progress) return 'no'
-				if (reloadBlocker(progress.state) === null) return 'rest'
-				const { failed, notTried, pullFailed, lookFailed, toCome } = progress.incomplete
-				const isWhole = !progress.first && !failed && !notTried && !pullFailed && !lookFailed && toCome === undefined && !progress.unseen?.some(({ files }) => files > 0)
-				return progress.state === 'syncing' && isWhole ? 'syncing' : 'no'
+				if (reloadBlocker(progress) === null) return 'rest'
+				return progress.state === 'syncing' && isThrough(progress) ? 'syncing' : 'no'
 			},
-			fits: async () => {
+			fits: async (version) => {
+				if (!(await isInPlace(this.plugin, version))) return false
 				const manifest = (await this.readOwn('manifest.json')) ?? ''
 				// (Sync looks at the protocol before it puts a build in place. One that came another way would end sync here.)
 				return needsObsidian(manifest, apiVersion) === null && (!this.plugin.sync?.device || manifestProtocol(manifest) === PROTOCOL_VERSION)

@@ -105,7 +105,9 @@ function device({ auto = true, panes = [] as Pane[], kept = new Map<string, unkn
 		for (const end of ends.splice(0).reverse()) end()
 	}
 	const settings = { data: { updates: { auto } } }
-	const disk: Record<string, string> = { 'manifest.json': JSON.stringify({ id: 'project-oxidian', version: '0.2.0', oxidianProtocol: PROTOCOL_VERSION }) }
+	const disk: Record<string, string> = { 'main.js': 'code', 'manifest.json': JSON.stringify({ id: 'project-oxidian', version: '0.2.0', oxidianProtocol: PROTOCOL_VERSION }) }
+	/** The manifest of the build in place says this too. */
+	const says = (more: object) => (disk['manifest.json'] = JSON.stringify({ ...JSON.parse(disk['manifest.json']), ...more }))
 	const app = {
 		plugins: {
 			manifests: {},
@@ -113,7 +115,7 @@ function device({ auto = true, panes = [] as Pane[], kept = new Map<string, unkn
 			disablePlugin: async () => (did.push('stop'), unload()),
 			enablePlugin: async () => (did.push('start'), starts)
 		},
-		vault: { configDir: '.obsidian', adapter: { exists: async () => true, read: async (path: string) => disk[path.split('/').pop()!] ?? '' } },
+		vault: { configDir: '.obsidian', adapter: { exists: async (path: string) => path.split('/').pop()! in disk, read: async (path: string) => disk[path.split('/').pop()!] ?? '' } },
 		workspace: {
 			on: () => ({}),
 			onLayoutReady: () => {},
@@ -151,9 +153,12 @@ function device({ auto = true, panes = [] as Pane[], kept = new Map<string, unkn
 		plugin,
 		updates,
 		unload,
-		/** The manifest of the build in place says this too. */
-		says: (more: object) => (disk['manifest.json'] = JSON.stringify({ ...JSON.parse(disk['manifest.json']), ...more })),
-		arrives: (version = '0.2.0') => engine.fire('self-updated', { version }),
+		disk,
+		says,
+		arrives(version = '0.2.0') {
+			says({ version })
+			engine.fire('self-updated', { version })
+		},
 		touch: () => page.document.body.dispatchEvent(new page.Event('keydown'))
 	}
 }
@@ -222,6 +227,22 @@ test("a build that speaks another protocol than the vault's server, put there pa
 	expect(did).toEqual(['sync stops', 'stop', 'start'])
 })
 
+test("a build whose main.js isn't there, or that an older one has taken the place of: it isn't started, until it's told of again and is there", async () => {
+	const { did, disk, says, arrives } = device()
+	arrives()
+	delete disk['main.js']
+	await pass(HOUR)
+	expect(did).toEqual([])
+	disk['main.js'] = 'code'
+	arrives()
+	says({ version: '0.1.0' })
+	await pass(HOUR)
+	expect(did).toEqual([])
+	arrives()
+	await pass(HOUR)
+	expect(did).toEqual(['sync stops', 'stop', 'start'])
+})
+
 test('sync is never idle when the minute comes round, only in between: it goes in between', async () => {
 	const { did, engine, arrives } = device()
 	arrives()
@@ -248,7 +269,7 @@ test("sync is never idle: after two hours it goes once the server has everything
 	engine.progress.unseen = [{ files: 3 }] as never
 	await pass(HOUR)
 	engine.progress.unseen = [{ files: 0 }] as never
-	for (const wrong of [{ failed: 1 }, { notTried: 1 }, { pullFailed: 'No answer' }, { lookFailed: 'No folder' }, { toCome: 1 }, { toCome: null }]) {
+	for (const wrong of [{ failed: 1 }, { notTried: 1 }, { pullFailed: 'No answer' }, { lookFailed: 'No folder' }]) {
 		engine.progress.incomplete = { failed: 0, notTried: 0, sample: [], pullFailed: null, ...wrong }
 		await pass(HOUR)
 	}
@@ -262,17 +283,42 @@ test("sync is never idle: after two hours it goes once the server has everything
 	expect(did).toEqual(['sync sends all', 'sync stops', 'stop', 'start'])
 })
 
+test("sync is never idle, and files are still to come that the server doesn't give: after two hours it goes all the same", async () => {
+	for (const toCome of [1, null]) {
+		const { did, engine, arrives } = device()
+		arrives()
+		engine.progress.state = 'syncing'
+		engine.progress.incomplete.toCome = toCome
+		await pass(BUSY_MS - LOOK_MS)
+		expect(did).toEqual([])
+		await pass(LOOK_MS)
+		expect(did).toEqual(['sync sends all', 'sync stops', 'stop', 'start'])
+	}
+})
+
 for (const state of ['offline', 'paused', 'incomplete'] as const)
 	test(`sync is ${state}: it waits, for as long as that takes`, async () => {
 		const { did, engine, arrives } = device()
 		arrives()
 		engine.progress.state = state
+		if (state === 'incomplete') engine.progress.incomplete.failed = 1
 		await pass(HOUR)
 		expect(did).toEqual([])
 		engine.progress.state = 'idle'
 		await pass(LOOK_MS)
 		expect(did).toEqual(['sync stops', 'stop', 'start'])
 	})
+
+test("files are still to come that the server doesn't give: it goes all the same, or one that never comes would keep this device on the old version", async () => {
+	for (const toCome of [1, null]) {
+		const { did, engine, arrives } = device()
+		arrives()
+		engine.progress.state = 'incomplete'
+		engine.progress.incomplete.toCome = toCome
+		await pass(HOUR)
+		expect(did).toEqual(['sync stops', 'stop', 'start'])
+	}
+})
 
 test("this device has joined, but sync doesn't run: it waits. Without sync there is nothing to wait for", async () => {
 	const { did, plugin, updates } = device()
