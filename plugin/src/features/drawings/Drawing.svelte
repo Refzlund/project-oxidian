@@ -242,6 +242,7 @@
 	import { drawingPlot } from './plot-element'
 	import { drawingNotice, looksOnly, readOnlyHidden } from './read-only'
 	import { defaultPlotSource } from '../plots/plot-source'
+	import { holdsWork, whileWorking } from '../../shared/held-work'
 
 	interface Props {
 		session: DrawingSession
@@ -4288,6 +4289,9 @@
 		if (mode === 'edit' && root) return keepKeys(root, { activeView: () => host.activeView?.() ?? null })
 	})
 
+	// (Neither is in the drawing before it's ended.)
+	$effect(() => holdsWork('words being typed in a drawing', () => editing !== null || renaming !== null))
+
 	$effect(() => {
 		if (mode !== 'edit') return
 		session.handleShortcut = shortcut
@@ -4992,7 +4996,7 @@
 		} finally {
 			if (!copiedByEvent) {
 				const copied = copiedSelection()
-				void navigator.clipboard.writeText(copyText(copied, markdownLinks, commentsOf(copied, cutting)))
+				void navigator.clipboard.writeText(copyText(copied, markdownLinks, commentsOf(copied, cutting), cutting))
 			}
 		}
 	}
@@ -5026,7 +5030,7 @@
 		e.preventDefault()
 		const copied = copiedSelection()
 		const comments = commentsOf(copied, cut || cutting)
-		e.clipboardData?.setData('text/plain', copyText(copied, markdownLinks, comments))
+		e.clipboardData?.setData('text/plain', copyText(copied, markdownLinks, comments, cut || cutting))
 		e.clipboardData?.setData(drawingClipboardType, toClipboard(copied, comments))
 		copiedByEvent = true
 	}
@@ -5096,7 +5100,10 @@
 	 * Saves pictures (pasted or dropped from outside Obsidian) as attachments, then adds them. Pasted ones
 	 * are named as Obsidian names pastes (the browser calls every pasted picture `image.png`).
 	 */
-	async function addImageFiles(files: File[], at?: Point, pasted = false) {
+	const addImageFiles = (files: File[], at?: Point, pasted = false) => whileWorking('pictures being put in a drawing', () => saveImageFiles(files, at, pasted))
+
+	/** (`addImageFiles`) */
+	async function saveImageFiles(files: File[], at: Point | undefined, pasted: boolean) {
 		if (!session.host.saveImage) return
 		const paths: string[] = []
 		for (const file of files) {

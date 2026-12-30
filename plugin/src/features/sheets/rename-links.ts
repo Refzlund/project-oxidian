@@ -12,6 +12,7 @@ import type { App, TFile } from 'obsidian'
 import { followFrameRename } from '../drawings/host-helpers'
 import { quoteSheetName } from './address'
 import { parseReference } from '../variables/reference'
+import { whileWorking } from '../../shared/held-work'
 
 /** `{{…}}` with its inside (no braces in it). */
 const referencePattern = /\{\{([^{}]+?)\}\}/g
@@ -46,7 +47,7 @@ export function renameSheetInReferences(text: string, isTarget: (note: string) =
 export async function followSheetRename(app: App, file: TFile, from: string, to: string, notify: (text: string, undo?: () => void) => void): Promise<void> {
 	await followFrameRename(app, file, from, to, notify)
 	try {
-		const n = await updateSheetReferences(app, file, from, to)
+		const n = await whileWorking('references being changed', () => updateSheetReferences(app, file, from, to))
 		// Undo names the old sheet again. (A reference to the new name from before the rename turns back too;
 		// no sheet had that name then, so it pointed nowhere.)
 		const undo = () =>

@@ -28,10 +28,11 @@ import {
 import { language } from '@codemirror/language'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from '@codemirror/view'
 import { editorInfoField, editorLivePreviewField, Notice } from 'obsidian'
+import { holdsCut } from '../../shared/held-work'
 import { closeMarker, openMarker, specOf, type TextStyle } from './extended'
 import { hasMarkTag } from './mark-tags'
 import { wrapOnce, type TokenParser } from './mark-tokens'
-import { clipboardStarting, clipboardText, pastePlan } from '../comments/hosts/note-clipboard'
+import { clipboardStarting, clipboardText, leavingAs, pastePlan } from '../comments/hosts/note-clipboard'
 import { commentsWriteGate, writeRefusal } from '../comments/hosts/note-refusal'
 import { findSection, highlightEmoji, inlineSkips, lineKinds, loneTagsOf, MarkAllocator, mendMarks, renumberMarks, rulesText, sectionEdit, stringLines, styleText, usedMarkIds } from './marks'
 import { borrowedRules, defineRules, docLines, forgetRules, knownStyles, noteTail, pendingRules, sectionField, sectionStillThere, setBorrowed, tailField } from './section-state'
@@ -548,6 +549,9 @@ let lastCopy: {
 	 */
 	section: { from: number; to: number; rules: Map<number, TextStyle> } | null
 } | null = null
+/** That one, while it is of a cut that hasn't been pasted: the looks of its words are nowhere else any more. */
+let unpasted: object | null = null
+holdsCut('the looks of words that were cut', () => (unpasted === lastCopy ? unpasted : null))
 
 /**
  * Remembers copied (or cut, or dragged) text and the styles of the marks in it, for pasting into another
@@ -571,6 +575,14 @@ export function rememberCopied(text: string, state: EditorState): string {
 	return text
 }
 
+/** What a copy, a cut or a drag of `text` puts on the clipboard. Comments first: see `copyHandlers`. */
+function leaves(text: string, state: EditorState): string {
+	const isCut = leavingAs() === 'cut'
+	const left = rememberCopied(clipboardText(text, state.doc.toString()), state)
+	unpasted = isCut ? lastCopy : null
+	return left
+}
+
 /**
  * Copy, cut and drag all pass the text through here (whole lines too, when nothing is selected). Comment
  * anchors first (`note-clipboard.ts`): a copy's clipboard holds no anchors, so the marks remembered are those
@@ -583,11 +595,11 @@ const copyHandlers: Extension = [
 		dragstart: () => void clipboardStarting('drag')
 	}),
 	EditorView.clipboardOutputFilter
-		? EditorView.clipboardOutputFilter.of((text, state) => rememberCopied(clipboardText(text, state.doc.toString()), state))
+		? EditorView.clipboardOutputFilter.of(leaves)
 		: // (An older CodeMirror without the filter: copy and cut only, with the text as selected.)
 			EditorView.domEventHandlers({
-				copy: (_event, view) => void rememberCopied(clipboardText(selectedText(view.state), view.state.doc.toString()), view.state),
-				cut: (_event, view) => void rememberCopied(clipboardText(selectedText(view.state), view.state.doc.toString()), view.state)
+				copy: (_event, view) => void leaves(selectedText(view.state), view.state),
+				cut: (_event, view) => void leaves(selectedText(view.state), view.state)
 			})
 ]
 
@@ -670,6 +682,7 @@ const renumberPaste = EditorState.transactionFilter.of((tr): TransactionSpec | r
 	const pasted = changes.length === 1 ? changes[0].text.replace(/\r\n/g, '\n') : null
 	// (A whole line copied with nothing selected is pasted with a line break after it.)
 	if (pasted === null || (pasted !== lastCopy.text && pasted !== `${lastCopy.text}\n`)) return tr
+	unpasted = null
 	const known = knownStyles(tr.startState)
 	const allocator = new MarkAllocator(known, usedMarkIds(tr.startState.doc.toString()))
 	const map = new Map<number, number>()

@@ -8,6 +8,7 @@ import SharingView from './SharingView.svelte'
 import { Sayings } from './sayings'
 import { deviceChoice } from './device-choice'
 import type { DeviceMode } from '@oxidian/sync-client'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /** The first server release with the Sharing view's calls. */
 export const SHARING_SERVER = '0.1.23'
@@ -35,6 +36,7 @@ export class SharingModal extends Modal {
 	}
 
 	onOpen() {
+		holdsWhileOpen(this, 'sharing being looked at')
 		this.setTitle('Sharing and Sync settings')
 		this.modalEl.addClass('oxidian-sharing-modal')
 		const ports = sharingPorts(this.app, this.sync, this.changed, this.chooseDevice)

@@ -65,6 +65,7 @@ import { eventDraft } from './draft.svelte'
 import { lingerSaved } from './draft-linger'
 import { describeDefaults } from './reminder-choices'
 import { askScope } from './scope-modal'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /** What the editor needs from the rest of the calendar feature. */
 export interface EditorContext {
@@ -116,6 +117,7 @@ export class EventModal extends Modal {
 	}
 
 	onOpen() {
+		holdsWhileOpen(this, 'an event being written')
 		const { app } = this.ctx
 		const target = this.target
 		const isNew = target.kind === 'new'

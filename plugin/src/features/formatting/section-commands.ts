@@ -12,6 +12,7 @@
 import type { EditorView } from '@codemirror/view'
 import { Notice, type App, type TFile, type MarkdownPostProcessorContext, type Menu } from 'obsidian'
 import type OxidianPlugin from '../../main'
+import { whileWorking } from '../../shared/held-work'
 import { confirmChoice } from '../sheets/confirm-modal'
 import type { TextStyle } from './extended'
 import { convertToMarks, findSection, stringLines, type Conversion } from './marks'
@@ -239,17 +240,20 @@ export async function convertNotes(plugin: OxidianPlugin, files: TFile[], openEd
 	})
 	if (!ok) return
 	let done = 0
-	for (const { file } of plan) {
-		const editor = openEditor(file)
-		if (editor) done += convertOpenNote(editor).converted
-		else {
-			await vault.process(file, (text) => {
-				const result = convertToMarks(text)
-				done += result.converted
-				return result.text
-			})
+	const move = async () => {
+		for (const { file } of plan) {
+			const editor = openEditor(file)
+			if (editor) done += convertOpenNote(editor).converted
+			else {
+				await vault.process(file, (text) => {
+					const result = convertToMarks(text)
+					done += result.converted
+					return result.text
+				})
+			}
 		}
 	}
+	await whileWorking('formatting being moved', move)
 	new Notice(`Moved ${done} piece${done === 1 ? '' : 's'} of formatting into the formatting section.`)
 }
 

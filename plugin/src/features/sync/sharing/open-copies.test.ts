@@ -172,6 +172,7 @@ describe('wired in: the look at the person’s marks asks it', () => {
 		const stored = new Map<string, unknown>()
 		const sent: string[] = []
 		const on = { state }
+		const ends: (() => void)[] = []
 		const api = {
 			pathSettings: async () => (kind === 'both' ? ['file', 'folder'] : [kind]).map((kind) => ({ kind, target: 'plan', level: 'hidden' })),
 			sharingTree: async () => ({ now: 0, entries: [], settings: [] }),
@@ -187,12 +188,12 @@ describe('wired in: the look at the person’s marks asks it', () => {
 		}
 		const engine = { api, connected: true, progress: on, copiesOthersSee: async (left: string[]) => (sent.push('looked'), { copies: COPIES.filter(({ fileId }) => !left.includes(fileId)), isMore: false }) }
 		const start = () => {
-			const it = new SharingFeature({ app } as never, { engine, device: { device: { personId: 'anna' } } } as never)
+			const it = new SharingFeature({ app, register: (end: () => void) => void ends.push(end) } as never, { engine, device: { device: { personId: 'anna' } } } as never)
 			Object.assign(it, { refreshSoon: () => {} })
 			return it
 		}
 		NoticeStandIn.shown = []
-		return { start, sent, on }
+		return { start, sent, on, unload: () => ends.splice(0).forEach((end) => end()) }
 	}
 	const look = async (it: InstanceType<typeof SharingFeature>) => {
 		await it.refresh()
@@ -232,6 +233,15 @@ describe('wired in: the look at the person’s marks asks it', () => {
 		NoticeStandIn.shown[0].containerEl.click()
 		await look(it)
 		expect([NoticeStandIn.shown.length, sent]).toEqual([2, ['looked']])
+	})
+
+	test('Oxidian is reloaded with the question standing: it goes, as its buttons do nothing any more, and it’s asked again', async () => {
+		const { start, sent, unload } = feature('file')
+		await look(start())
+		unload()
+		expect(NoticeStandIn.shown[0].isOpen).toBe(false)
+		await look(start())
+		expect([sent, NoticeStandIn.shown[1].isOpen]).toEqual([['looked', 'looked'], true])
 	})
 
 	test('closed without an answer, it’s asked again at the next start, and answered it isn’t; without a marked file nothing is looked for', async () => {

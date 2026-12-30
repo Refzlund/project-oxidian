@@ -3,6 +3,7 @@ import { StateField } from '@codemirror/state'
 import { Window } from 'happy-dom'
 import { readLines } from '@oxidian/comments/section'
 import { defaultSettings } from '../../../settings/settings'
+import { workHeld } from '../../../shared/held-work'
 
 /*
 	Cut versus copy of commented text, through a real editor's own `copy` and `cut` events (happy-dom) and
@@ -39,7 +40,7 @@ const { EditorView } = await import('@codemirror/view')
 const { EditorState } = await import('@codemirror/state')
 const { history, undo } = await import('@codemirror/commands')
 const { formattingExtension } = await import('../../formatting/live-preview')
-const { markNotation } = await import('../../formatting/format-section')
+const { markNotation, rememberCopied } = await import('../../formatting/format-section')
 const { resetClipboard, withoutAnchors } = await import('./note-clipboard')
 const { commentsWriteGate, unclosedFence } = await import('./note-refusal')
 type View = InstanceType<typeof EditorView>
@@ -199,6 +200,48 @@ describe('a cut’s paste into a note that refuses comment lines', () => {
 		from.destroy()
 		to.destroy()
 	})
+})
+
+test('what only Oxidian knows of words that were cut is held until they are pasted: their comments, and their looks', () => {
+	const held = () => workHeld().filter((what) => what.includes('cut'))
+	const red = '<o-1>red words</o-1>'
+	const looks = '\n\n<!-- oxidian-format\no-1: red\n-->'
+	const to = editor('Other note: ')
+	const from = editor(`Some ${o}words${c} here${section}`)
+	const coloured = editor(`Some ${red} here${looks}`)
+
+	clip(from, 'copy', `${o}words${c}`)
+	clip(coloured, 'copy', red)
+	expect(held()).toEqual([])
+
+	const commented = clip(from, 'cut', `${o}words${c}`)
+	expect(held()).toEqual(['comments on words that were cut'])
+	paste(to, 'something else')
+	expect(held()).toEqual(['comments on words that were cut'])
+	paste(to, commented)
+	expect(held()).toEqual([])
+
+	const cut = clip(coloured, 'cut', red)
+	expect(held()).toEqual(['the looks of words that were cut'])
+	paste(to, cut)
+	expect(held()).toEqual([])
+	expect(to.state.doc.toString()).toContain('o-1: red')
+
+	// Something else is copied, or cut, since: the clipboard hasn't got them any more.
+	for (const kind of ['copy', 'cut'] as const) {
+		const again = editor(`Some ${red} here${looks}`)
+		clip(again, 'cut', red)
+		expect(held()).toHaveLength(1)
+		clip(again, kind, 'here')
+		expect(held()).toEqual([])
+		again.destroy()
+	}
+	// (What is dragged is remembered in the place of the cut, without passing the clipboard.)
+	const dragged = editor(`Some ${red} here${looks}`)
+	clip(dragged, 'cut', red)
+	rememberCopied('<o-1>here</o-1>', dragged.state)
+	expect(held()).toEqual([])
+	for (const view of [from, coloured, to, dragged]) view.destroy()
 })
 
 test('withoutAnchors leaves formatting marks and escaped tags', () => {

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { workHeld } from '../../shared/held-work'
 import { compileComponent, type CompiledComponent } from '../../testing/rune-modules'
 import { settle, useTestDom, window } from '../maths-editor/test-dom'
 
@@ -72,6 +73,17 @@ describe('the number fields', () => {
 		expect(field('angle').placeholder).toBe('Mixed')
 		expect(field('x').placeholder).toBe('')
 		expect(field('w').getAttribute('aria-label')).toBe('Width')
+		done()
+	})
+
+	test('a number typed and not set yet is held', async () => {
+		const { field, done } = mounted()
+		const held = () => workHeld().includes('a size being typed')
+		expect(held()).toBe(false)
+		await type(field('x'), '15')
+		expect(held()).toBe(true)
+		await blur(field('x'))
+		expect(held()).toBe(false)
 		done()
 	})
 

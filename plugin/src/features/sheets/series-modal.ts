@@ -15,6 +15,7 @@ import { readLiteral } from './engine/input'
 import { seriesDialog, type SeriesSettings } from './fill'
 import type { DateUnit } from './fill-dates'
 import type { SheetSession } from './session.svelte'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /** The dialog's fields as typed. */
 export interface SeriesForm {
@@ -121,6 +122,7 @@ export function askSeries(app: App, range: CellRange, dated: boolean): Promise<S
 					})
 			)
 		modal.onClose = () => resolve(chosen)
+		holdsWhileOpen(modal, 'a series being set up')
 		modal.open()
 	})
 }

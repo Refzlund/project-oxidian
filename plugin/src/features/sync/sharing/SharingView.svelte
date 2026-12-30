@@ -6,6 +6,7 @@
 	import { isClosed, isMarkedOpen, staysAsItWas, toggleOf, unreadableBy, type FileNode, type FolderNode, type TreeNode } from './tree'
 	import { ABOUT_COPIES, ABOUT_PRIVATE, accessLines, asItWasHelp, asItWasText, countdown, DEVICE_FILTERS, filterText, folderLabel, lockedText, lockText, markedOpenText, MARKING_LABEL, reasonText, SHARING_FILTERS, statusLabel, unreadableHelp, unreadableText } from './wording'
 	import { choiceText, demandText, menuChoices, modeIcon, modeLabel, MODE_CHOICES } from './device-choice'
+	import { holdsWork } from '../../../shared/held-work'
 
 	interface Props {
 		model: SharingModel
@@ -19,6 +20,7 @@
 
 	let listEl = $state<HTMLElement | null>(null)
 	let scrollTop = $state(0)
+	$effect(() => holdsWork('sharing being changed', () => model.busy))
 	let height = $state(400)
 
 	const first = $derived(Math.max(0, Math.floor(scrollTop / ROW) - OVERSCAN))

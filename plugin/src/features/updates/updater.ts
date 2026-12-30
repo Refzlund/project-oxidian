@@ -64,14 +64,34 @@ export async function latestRelease(ports: UpdatePorts): Promise<Release> {
 	return { version: r.tag_name.replace(/^v/, ''), assets }
 }
 
+/** Why a build that is on the disk isn't installed when nobody asked: `ByItself` starts it, or the person does. */
+export const IN_PLACE = 'It is on this device already, and starts when Oxidian reloads.'
+
 /**
- * @description What to do when the build on the disk, `there`, is as new as the release: nothing when it is the one
- *   that runs, else Oxidian only has to reload into it (sync, or an update before, put it there).
+ * @description The version of Obsidian that a build needs, where the one that runs is older: Obsidian would start such a build all the
+ *   same, and it would do nothing but say so.
+ * @param manifestText - the build's manifest.json
+ * @param appVersion - of the Obsidian that runs
+ * @returns null when this one will do
+ * @throws when the manifest can't be read
  */
-function inPlace(ports: UpdatePorts, there: string, asked: boolean): CheckResult {
+export function needsObsidian(manifestText: string, appVersion: string): string | null {
+	const needs = (JSON.parse(manifestText) as { minAppVersion?: string }).minAppVersion
+	return needs && olderVersion(appVersion, needs) ? needs : null
+}
+
+/**
+ * @description What to do when the build on the disk is as new as the release: nothing when it is the one
+ *   that runs, else Oxidian only has to reload into it (sync, or an update before, put it there), if it can run here.
+ * @param there - its version
+ * @param manifestText - its manifest
+ */
+function inPlace(ports: UpdatePorts, there: string, manifestText: string | null, asked: boolean): CheckResult {
 	if (!olderVersion(ports.version, there)) return { kind: 'current', version: ports.version }
+	const needs = manifestText && needsObsidian(manifestText, ports.appVersion)
+	if (needs) return { kind: 'available', version: there, reason: `It is on this device already, but needs Obsidian ${needs} or newer.` }
 	if (asked) return { kind: 'installed', from: ports.version, to: there }
-	return { kind: 'available', version: there, reason: 'It is on this device already, and starts when Oxidian reloads.' }
+	return { kind: 'available', version: there, reason: IN_PLACE }
 }
 
 /**
@@ -101,7 +121,7 @@ export async function checkPlugin(ports: UpdatePorts, asked: () => boolean): Pro
 		const manifestThere = await ports.read('manifest.json')
 		const here = (manifestThere && manifestVersion(manifestThere)) || ports.version
 		if (!olderVersion(here, release.version)) {
-			const result = inPlace(ports, here, asked())
+			const result = inPlace(ports, here, manifestThere, asked())
 			if (result.kind === 'installed') ports.reload()
 			return result
 		}
@@ -136,7 +156,7 @@ export async function checkPlugin(ports: UpdatePorts, asked: () => boolean): Pro
 			const there = await ports.read('manifest.json')
 			if (there === null && (await ports.read('main.js')) === null) throw new Error('Oxidian was uninstalled before its update could go in.')
 			const here = there === null ? null : manifestVersion(there)
-			if (here && !olderVersion(here, release.version)) return inPlace(ports, here, asked())
+			if (here && !olderVersion(here, release.version)) return inPlace(ports, here, there, asked())
 			await installFiles(ports, files)
 			return { kind: 'installed', from: ports.version, to: release.version }
 		}, asked())

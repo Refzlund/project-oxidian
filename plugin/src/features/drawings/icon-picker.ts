@@ -1,6 +1,7 @@
 import emojiKeywords from 'emojilib'
 import { type App, getIcon, getIconIds, Modal, setIcon } from 'obsidian'
 import { emojiEntries, iconEntries, type IconEntry, type IconTab, isEmoji, recentFrom, searchIcons, withRecent } from './icon-search'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /*
 	The icon picker of the Icon tool, as Notebook Navigator's: a search over emojis and Obsidian's icons,
@@ -58,6 +59,7 @@ export function pickIcon(app: App): Promise<string | null> {
 			#entries: IconEntry[] = []
 
 			onOpen() {
+				holdsWhileOpen(this, 'an icon being picked')
 				this.#entries = catalogue()
 				this.modalEl.addClass('oxidian-icon-picker')
 				this.setTitle('Add an icon')

@@ -1,4 +1,5 @@
 import type { App, TFile } from 'obsidian'
+import { whileWorking } from '../../shared/held-work'
 
 /** Characters a frame name can't have and still be embedded: `|` starts an alias, `#`/`^` a subpath, brackets end the link. */
 export const unsafeFrameName = /[|#^[\]]/
@@ -77,7 +78,7 @@ export async function updateFrameLinks(app: LinkApp, file: Pick<TFile, 'path'>, 
 /** Follows a frame rename in links elsewhere, saying how many changed (`notify`: Obsidian's Notice, passed in). */
 export async function followFrameRename(app: LinkApp, file: TFile, from: string, to: string, notify: (text: string, undo?: () => void) => void): Promise<void> {
 	try {
-		const n = await updateFrameLinks(app, file, from, to)
+		const n = await whileWorking('links being changed', () => updateFrameLinks(app, file, from, to))
 		// Undoing the rename in the drawing doesn't change links back; this does.
 		const undo = () =>
 			void updateFrameLinks(app, file, to, from).then((back) => notify(`Oxidian: ${back} link${back === 1 ? '' : 's'} changed back to “${from}”.`))

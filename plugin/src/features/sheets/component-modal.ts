@@ -1,6 +1,7 @@
 import { Modal, type App } from 'obsidian'
 import { mount, unmount, type Component } from 'svelte'
 import { ignoreHeldEnter } from '../../shared/held-enter'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /** The prop every dialog component gets: call it with the answer (null for none), and the dialog closes. */
 export interface Finishing<Result> {
@@ -35,6 +36,7 @@ export function askWith<Props extends Finishing<never>>(app: App, title: string,
 			void unmount(instance)
 			resolve(answer)
 		}
+		holdsWhileOpen(modal, 'a dialog being filled in')
 		modal.open()
 	})
 }

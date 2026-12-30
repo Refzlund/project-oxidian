@@ -20,6 +20,7 @@ import { editFrontmatter, reportFailure, restoreNote, undoAll, type Undo } from 
 import { undoNotice } from '../editor/history'
 import { readCalendarsNote } from '../editor/calendars-io'
 import { CONVERT_FOLDER, planNote, renameKeys, setUpBase, type NoteConversion } from './plan'
+import { holdsWhileOpen, whileWorking } from '../../../shared/held-work'
 
 /** The calendar base this vault uses. */
 const BASE_PATH = 'Calendar/Calendar.base'
@@ -48,6 +49,7 @@ class ConvertModal extends Modal {
 	}
 
 	onOpen() {
+		holdsWhileOpen(this, 'a question about calendar notes')
 		this.setTitle('Convert calendar properties')
 		const convertible = this.items.filter((i) => i.plan.renames.length)
 		this.contentEl.createEl('p', {
@@ -89,7 +91,7 @@ class ConvertModal extends Modal {
  */
 export async function convertNotes(app: App, items: { file: TFile; plan: NoteConversion }[]) {
 	const undos: Undo[] = []
-	await reportFailure('convert the calendar properties', async () => {
+	const convert = async () => {
 		for (const { file, plan } of items) {
 			let renamed = 0
 			const undo = await editFrontmatter(app, file, (frontmatter) => {
@@ -97,7 +99,8 @@ export async function convertNotes(app: App, items: { file: TFile; plan: NoteCon
 			})
 			if (renamed) undos.push(undo)
 		}
-	})
+	}
+	await reportFailure('convert the calendar properties', () => whileWorking('calendar notes being converted', convert))
 	// → NOTE: no Obsidian type is given to Start and End. Whether a Date & time property can hold a date alone
 	//   (an all-day `2026-12-24`) without being marked invalid or rewritten to `T00:00` is an open spike; until it
 	//   answers, the type is left to the person, since a wrong guess would turn all-day events into midnight ones.

@@ -207,6 +207,7 @@ describe('before something goes, or is signed', () => {
 	})
 	test('comments from before sync are signed only by a press of its own', async () => {
 		let answered = 0
+		const takeDowns: (() => void)[] = []
 		const createFragment = (fill: (el: unknown) => void) => {
 			const el = document.createElement('div')
 			const createEl = (tag: string, { text }: { text: string }, then: (made: HTMLElement) => void) => then(Object.assign(el.appendChild(document.createElement(tag)), { textContent: text }))
@@ -215,12 +216,14 @@ describe('before something goes, or is signed', () => {
 		}
 		onTestFinished(lend(globalThis, { createFragment }))
 		const line = JSON.stringify({ at: '2026-12-12T10:00:00.000Z', id: 'tttttt01', type: 'thread', by: 'local', name: 'Ada' })
-		claim.claimOffers({ app: { loadLocalStorage: () => null, saveLocalStorage: () => answered++ } } as never, {
+		claim.claimOffers({ app: { loadLocalStorage: () => null, saveLocalStorage: () => answered++ }, register: (takeDown: () => void) => void takeDowns.push(takeDown) } as never, {
 			identity: () => ({ personId: 'p-ada', name: 'Ada' }),
 			paths: () => ['A.md'],
 			read: async () => `Text\n\n<!-- oxidian-comments\n${line}\n-->\n`
 		})()
 		await settle()
+		// (As Oxidian stops, it goes with the code its button needs.)
+		expect(takeDowns).toHaveLength(1)
 		notices[0].querySelector('button')!.click()
 		// (Not signing is an answer of its own, and remembered too.)
 		const press = holdThenPress("Don't claim")

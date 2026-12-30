@@ -10,6 +10,7 @@ import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
 import { useTestDom } from '../../maths-editor/test-dom'
 import type { AtServer } from '@oxidian/sync-client'
 import type { RuleEntry } from '../views/rule-reminders'
+import type { ReminderActions } from './notify'
 import type { PhoneReminderStatus, Ring } from './schedule'
 
 useTestDom()
@@ -17,7 +18,9 @@ beforeAll(installDomGlobals)
 
 const shown: Ring[] = []
 mock.module('obsidian', () => ({ ...obsidianStandIns, getLanguage: () => 'en' }))
-mock.module('./notify', () => ({ showReminder: async (ring: Ring) => void shown.push(ring) }))
+/** The buttons of the last one shown. */
+let buttons: ReminderActions | null = null
+mock.module('./notify', () => ({ showReminder: async (ring: Ring, actions: ReminderActions) => (shown.push(ring), void (buttons = actions)) }))
 mock.module('../editor/calendar-host', () => ({ deviceZone: () => 'UTC' }))
 afterAll(() => mock.restore())
 const { Reminders } = await import('./index')
@@ -41,13 +44,17 @@ const bo = (by: RuleEntry['by'], reminder = parseReminder('1 day before at 09:00
 /** What the server says of a path it's asked about (`SyncEngine.atServer`): it has all, as they are here. */
 const hasAll = async (paths: readonly string[]) => new Map<string, AtServer>(paths.map((path) => [path, path.endsWith('.md') ? { state: 'refused', reason: 'not-exact' } : { state: 'synced', hash: '' }]))
 
+/** What ends as Oxidian is switched off, and how often something was remembered. */
+const ends: (() => void)[] = []
+let saves = 0
+
 /** What Obsidian rings of `entries`, with these phones known to the server. */
 async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[] | null, { mode = 'phone-quiet', atServer = hasAll, changed = {} }: { mode?: string; atServer?: typeof hasAll; changed?: Record<string, number | undefined> } = {}, wait = 1): Promise<string[]> {
 	/** When the server got the last change of each (`FilesAtAnswer`): yesterday, or as `changed` says, or not told. */
 	const filesAt = async (paths: string[]) => ({ files: Object.fromEntries(paths.map((path) => [path, { kind: 'note', hash: '', ...(path in changed ? { changed: changed[path] } : { changed: now - 86_400_000 }) }])), none: [], later: [] })
 	const app = {
 		loadLocalStorage: (key: string) => (key.endsWith('remind-on-this-device') ? mode : null),
-		saveLocalStorage: () => {},
+		saveLocalStorage: () => void saves++,
 		workspace: { onLayoutReady: (fn: () => void) => fn() },
 		vault: { getMarkdownFiles: () => [], on: () => {}, getFileByPath: (path: string) => (path === CALENDARS_NOTE && !(path in changed) ? null : { path }) },
 		metadataCache: { getFileCache: () => null, on: () => {} }
@@ -58,7 +65,7 @@ async function rung(entries: RuleEntry[], phones: Partial<PhoneReminderStatus>[]
 		lanes: { onChange: () => () => {} },
 		settings: { data: { calendar: { remindOnThisDevice: 'always', clock: 'auto', snoozeMinutes: 5 } }, onChange: () => () => {} },
 		sync: { phoneReminderStatus: async () => (status ? { phones: status } : Promise.reject(new Error('offline'))), engine: { atServer, api: { filesAt } } },
-		register() {},
+		register: (end: () => void) => void ends.push(end),
 		registerEvent() {},
 		registerInterval: (id: number) => window.clearInterval(id),
 		registerDomEvent() {}
@@ -142,4 +149,21 @@ test("a server that doesn't answer holds a reminder up for ten seconds, not for 
 		window.setTimeout = wait
 	}
 	expect(asked.length).toBeGreaterThan(0)
+})
+
+test('Snooze on a reminder from before Oxidian was reloaded: it rings again by itself, and nothing else of the old plan does, as that is the next one\'s', async () => {
+	const { setTimeout: real } = window
+	const later: [run: () => void, ms: number][] = []
+	expect(await rung([bo(birthdays)], [], { mode: 'always' })).toEqual(['Bo'])
+	for (const end of ends.splice(0)) end()
+	window.setTimeout = ((run: () => void, ms: number) => later.push([run, ms])) as never
+	try {
+		saves = 0
+		buttons!.snooze(shown[0])
+	} finally {
+		window.setTimeout = real
+	}
+	expect([later.map(([, ms]) => ms), saves]).toEqual([[5 * 60_000], 0])
+	later[0][0]()
+	expect(shown.map((ring) => [ring.reminder.title, ring.missed])).toEqual([['Bo', false], ['Bo', false]])
 })

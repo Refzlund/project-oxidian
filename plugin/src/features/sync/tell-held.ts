@@ -45,10 +45,17 @@ export interface TellHeldPorts {
 
 export class TellHeld {
 	private stop: (() => void) | null = null
+	/** How often the list is being read just now. */
+	private reading = 0
 	/** Files of theirs that made place for one that waits now (`replaced`). */
 	private readonly replaced = new Set<string>()
 
 	constructor(private readonly ports: TellHeldPorts) {}
+
+	/** Whether something is about to be said that no notice says yet. */
+	get isDue(): boolean {
+		return this.stop !== null || this.reading > 0
+	}
 
 	/** There is something new in the list. */
 	soon(): void {
@@ -56,7 +63,10 @@ export class TellHeld {
 		this.stop = this.ports.after(QUIET_MS, () => {
 			this.stop = null
 			// RECOVER: the list is there in the settings, and the next time says what is new in it since.
-			this.tell().catch((e: unknown) => console.debug("[Oxidian] Sync: couldn't ask what waits to be shared", e))
+			this.reading++
+			this.tell()
+				.catch((e: unknown) => console.debug("[Oxidian] Sync: couldn't ask what waits to be shared", e))
+				.finally(() => this.reading--)
 		})
 	}
 

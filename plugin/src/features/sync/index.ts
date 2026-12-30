@@ -76,6 +76,7 @@ import { offerSelfUpdates } from './self-update'
 import { desktopPorts, removeSetupBackup, type SetupBackupPorts } from './setup-backup'
 import { OnDemand } from './on-demand'
 import { networkNow, readMobileData, readNetworkFile, writeMobileData, type NetworkNow } from './mobile-data'
+import { holdsWork, whileWorking } from '../../shared/held-work'
 
 export type SyncState = EngineEvents['status']['state'] | 'off'
 
@@ -175,6 +176,10 @@ export class SyncController {
 
 	register(): void {
 		const { plugin } = this
+		// (Such a link is often good for once, and the form that it fills may not be open yet.)
+		// (Of no use to a device that has joined: the link is for another one then.)
+		plugin.register(holdsWork('a link to a vault, not used yet', () => !this.device && !!(this.pendingInvite || this.pendingSetup)))
+		plugin.register(holdsWork('something to be told about files held back', () => this.tellHeld.isDue))
 		const { app } = plugin
 		plugin.registerEditorExtension(this.bindings.extension())
 		const changed = (file: TAbstractFile) => file instanceof TFile && this.engine?.fileChanged(file.path)
@@ -635,11 +640,12 @@ export class SyncController {
 				if (admin === false) new Notice("This vault's plugins are managed by its admins: your change goes back to the shared setup when sync runs.")
 			})()
 		})
-		const notTaken: NotTaken = (this.notTaken = new NotTaken({
+		const notTaken = (this.notTaken = new NotTaken({
 			configDir: app.vault.configDir,
 			mayOnlyRead: (path) => engine.mayOnlyRead(path),
-			// (Until it's clicked away. Said as sync stops, Oxidian may be gone from this window: a minute, then.)
-			notice: (text, stays) => new Notice(text, stays ? (this.notTaken === notTaken ? 0 : 60_000) : undefined),
+			// → KEY: until it's clicked away, also when it's said as sync stops, as for an update that starts by itself: nobody may be there,
+			//   and nothing else says where their version is. (Obsidian leaves it on the screen when Oxidian stops: read in 1.16.2.)
+			notice: (text, stays) => new Notice(text, stays ? 0 : undefined),
 			now: () => Date.now(),
 			after: (ms, run) => {
 				const timer = window.setTimeout(run, ms)
@@ -656,7 +662,8 @@ export class SyncController {
 			() => notTaken.end()
 		]
 		this.offEngine = [
-			offerSelfUpdates(engine, this.plugin),
+			// (`updates` is made after sync, and before any engine.)
+			offerSelfUpdates(engine, this.plugin, this.plugin.updates?.byItself ?? null),
 			engine.on('remote-file', ({ path }) => pluginSync.remoteFile(path)),
 			engine.on('status', ({ state, connected }) => {
 				this.setState(state)
@@ -1451,7 +1458,7 @@ export class SyncController {
 
 	/** The other answer about missing files: they come down again. */
 	async bringBack(): Promise<void> {
-		const notKept = (await this.engine?.bringBack())?.notKept ?? 0
+		const notKept = (await whileWorking('files being brought back', async () => this.engine?.bringBack()))?.notKept ?? 0
 		if (notKept) new Notice(`${notKept === 1 ? '1 file stays' : `${notKept.toLocaleString('en-US')} files stay`} on the server only, from folders that you chose not to keep on this device.`, 0)
 	}
 

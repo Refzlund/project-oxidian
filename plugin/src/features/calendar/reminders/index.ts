@@ -106,6 +106,8 @@ export class Reminders {
 	#memory: ReminderMemory
 	#timer: number | null = null
 	#replanSoon: number | null = null
+	/** Oxidian was switched off, or reloaded: another service may ring by now. A reminder that was shown before still stands there, with its buttons. */
+	#ended = false
 	/** Before the first full scan, every event is "new"; only later changes are silenced. */
 	#scanned = false
 	#listeners = new Set<() => void>()
@@ -160,6 +162,7 @@ export class Reminders {
 		plugin.registerDomEvent(window, 'focus', () => this.#replan())
 		plugin.registerDomEvent(document, 'visibilitychange', () => document.visibilityState === 'visible' && this.#replan())
 		plugin.register(() => {
+			this.#ended = true
 			if (this.#timer !== null) window.clearTimeout(this.#timer)
 			if (this.#replanSoon !== null) window.clearTimeout(this.#replanSoon)
 		})
@@ -416,6 +419,8 @@ export class Reminders {
 			if (file) void this.#app.workspace.getLeaf(false).openFile(file)
 		},
 		snooze: (ring: Ring) => {
+			// (The plan and what is remembered are the next service's now: this one rings again what was snoozed here, and nothing else.)
+			if (this.#ended) return void window.setTimeout(() => void showReminder({ ...ring, missed: false }, this.#actions), Math.max(1, this.plugin.settings.data.calendar.snoozeMinutes) * 60_000)
 			this.#remember(snooze(this.#memory, ring.reminder, Date.now(), this.plugin.settings.data.calendar.snoozeMinutes))
 			this.#schedule()
 		},

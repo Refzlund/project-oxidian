@@ -51,6 +51,27 @@ const made = (path: string, name: string | null = 'Claude'): HeldFile => ({ ...f
 const HOUR = 3_600_000
 const SEE = 'See Settings → Oxidian → Sync → Held back from others.'
 
+test('from when something is new until it is said, it is due; no more once sync stops, or when the list can’t be read', async () => {
+	const d = device()
+	d.list.files = [file('a.md')]
+	const held = d.make()
+	expect(held.isDue).toBe(false)
+	held.soon()
+	expect(held.isDue).toBe(true)
+	const read = d.quiet()
+	// (The list is being asked for.)
+	expect([held.isDue, d.said]).toEqual([true, []])
+	await read
+	expect([held.isDue, d.said.length]).toEqual([false, 1])
+	held.soon()
+	held.end()
+	expect(held.isDue).toBe(false)
+	d.offline(true)
+	held.soon()
+	await d.quiet()
+	expect(held.isDue).toBe(false)
+})
+
 test('the first files an AI access made that wait are told of once, with the access and how many; more of them only after a day', async () => {
 	const d = device()
 	await d.tell(made('a.md'), made('b.md'), made('c.md'))

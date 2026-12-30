@@ -150,7 +150,7 @@
 	})
 </script>
 
-<SettingItem name="Update Oxidian automatically" description={`Checks every 6 hours for a new release of ${PLUGIN_REPO} and installs it. On a vault that syncs, admins' devices do this and sync brings it to everyone; anyone can update their own device below.`}>
+<SettingItem name="Update Oxidian automatically" description={`Checks every 6 hours for a new release of ${PLUGIN_REPO} and installs it. On a vault that syncs, admins' devices do this and sync brings it to everyone; anyone can update their own device below. On a computer, a version that sync brought starts by itself once nobody has used Obsidian for an hour; to have it sooner, press Reload in the notice. On a phone or tablet, and with this off, Oxidian only says that sync brought one, and you press Reload.`}>
 	<Toggle
 		label="Update Oxidian automatically"
 		checked={settings.data.updates.auto}

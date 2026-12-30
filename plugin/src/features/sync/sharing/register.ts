@@ -17,6 +17,7 @@ import { syncRenames } from '../vault-fs'
 import { moveWarning, newArrivals, ownerCss, theirsInPrivate, type TheirsInPrivate } from './guards'
 import { SharingModal, SHARING_SERVER } from './modal'
 import { addedNotice, sharedInPrivateBanner } from './wording'
+import { holdsWork } from '../../../shared/held-work'
 import { closedByPerson } from './closed-by-person'
 import { LookBack, lookBackBody, makePrivate, type LookBackPorts, type Offer } from './look-back'
 import { madePrivateText, OpenCopies, openCopiesBody, type CopiesAsked, type OpenCopiesPorts } from './open-copies'
@@ -178,10 +179,13 @@ export class SharingFeature {
 		// RECOVER: whoever chose is told; those that come after only wait for its end.
 		const choice = { path, engine, done: chosen.catch(() => {}) }
 		choices.add(choice)
+		// (It may wait for its turn for long, and nothing keeps it until then.)
+		const isThrough = holdsWork('a choice of what this device keeps')
 		try {
 			return await chosen
 		} finally {
 			choices.delete(choice)
+			isThrough()
 		}
 	}
 
@@ -363,6 +367,8 @@ export class SharingFeature {
 				const content = document.createDocumentFragment()
 				content.appendChild(body)
 				const notice = new Notice(content, 0)
+				// (Its buttons need the code that runs now. What starts next asks again.)
+				this.plugin.register(() => notice.hide())
 			}
 		}
 	}
@@ -389,11 +395,13 @@ export class SharingFeature {
 			show: (text) => {
 				const body = lookBackBody(text, { makePrivate: press, failed: (message) => new Notice(message, 0), openSharing: () => this.open(null) })
 				this.isAskingOfFolders = true
-				closedByPerson(new Notice(body, 0), () => {
+				const takeDown = closedByPerson(new Notice(body, 0), () => {
 					this.isAskingOfFolders = false
 					setAsked()
 					this.refreshSoon(500)
 				})
+				// (As above: unanswered, it is asked again.)
+				this.plugin.register(takeDown)
 			}
 		}
 	}

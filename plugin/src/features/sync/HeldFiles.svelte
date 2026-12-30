@@ -10,6 +10,7 @@
 	import { likeText } from './notice-text'
 	import { describeHeld, foldersText, heldGroups, shareAll, sharedText, shareAllQuestion, shareWarning, unmarkQuestion, UNREAD_TITLES, unreadNotesText } from './held'
 	import { UNREADABLE_WHYS } from './notice-text'
+	import { whileWorking } from '../../shared/held-work'
 
 	interface Props {
 		sync: SyncController
@@ -48,7 +49,7 @@
 		if (busy) return
 		busy = true
 		try {
-			await action()
+			await whileWorking('files being shared', action)
 		} catch (e) {
 			// REPORT: shown to the person.
 			new Notice(`Sync: ${e instanceof Error ? e.message : String(e)}`)

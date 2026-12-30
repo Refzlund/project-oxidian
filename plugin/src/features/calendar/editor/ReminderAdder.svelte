@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
 	import { addReminder, reminderChoices } from './reminder-choices'
+	import { holdsWork } from '../../../shared/held-work'
 
 	interface Props {
 		items: string[]
@@ -18,6 +19,7 @@
 	const choices = $derived(reminderChoices(allDay, items))
 	let custom = $state(false)
 	let text = $state('')
+	$effect(() => holdsWork('a reminder being typed', () => text.trim() !== ''))
 	let error = $state<string | null>(null)
 
 	function add(value: string): boolean {

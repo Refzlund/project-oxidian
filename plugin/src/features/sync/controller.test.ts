@@ -490,7 +490,7 @@ describe('the first start of a pairing the setup program made', () => {
 			await sync.stop()
 		}))
 
-	test('what is refused while sync stops is told too, for a minute, as Oxidian may be gone by then', () =>
+	test('what is refused while sync stops is told too, and stays: nobody may be there, as when an update starts by itself', () =>
 		withWindow(async () => {
 			const { sync } = await started()
 			const engine = sync.engine!
@@ -503,9 +503,9 @@ describe('the first start of a pairing the setup program made', () => {
 			engine.events.emit('refused', { path: 'before.md', code: 'forbidden', copy: '.oxidian/unsaved/before.md' })
 			const stopped = sync.stop()
 			// (At once, as a window that closes waits for nothing.)
-			expect(notices.map(([text, ms]) => [text.includes('before.md'), ms])).toEqual([[true, 60_000]])
+			expect(notices.map(([text, ms]) => [text.includes('before.md'), ms])).toEqual([[true, 0]])
 			await stopped
-			expect(notices.map(([text, ms]) => [text.includes('late.md'), ms]).slice(1)).toEqual([[true, 60_000]])
+			expect(notices.map(([text, ms]) => [text.includes('late.md'), ms]).slice(1)).toEqual([[true, 0]])
 			engine.events.emit('file-removed', { path: 'after.md', reason: 'hidden' })
 			expect(notices).toHaveLength(2)
 		}))

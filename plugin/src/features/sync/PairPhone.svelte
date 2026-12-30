@@ -11,6 +11,7 @@
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import { askSync } from './ask'
 	import type { SyncController } from './index'
+	import { holdsWork } from '../../shared/held-work'
 
 	interface Props {
 		sync: SyncController
@@ -19,6 +20,7 @@
 
 	let link = $state('')
 	let qrSvg = $state('')
+	$effect(() => holdsWork('a code for a phone', () => qrSvg !== ''))
 	let busy = $state(false)
 	let phones = $state<Device[]>([])
 	let shown = $state(false)

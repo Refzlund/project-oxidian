@@ -10,6 +10,7 @@ import { readCompanionFiles } from './companion-files'
 import type { CompanionSource, CompanionStore as Store } from './companion-store.svelte'
 import { setOnDemandFiles } from './on-demand'
 import { fakeVault, FakeFile } from '../testing/fake-vault'
+import { anythingUnsaved } from '../../../shared/quit-saves'
 import { quitObsidian } from '../../../testing/quit'
 
 /*
@@ -76,6 +77,21 @@ describe('the companion store', () => {
 		store.flush = async () => void (asked = true)
 		await quitObsidian()
 		expect(asked).toBe(false)
+	})
+
+	// Mutants killed: an open PDF always counts as unsaved, or never.
+	test('it counts as unsaved from a change until that is saved, and not for being open', async () => {
+		const vault = fakeVault()
+		const from = source('abc')
+		const store = CompanionStore.open(vault.app as never, vault.pdf('Paper.pdf') as never, from)
+		await store.ready
+		const isUnsaved = () => anythingUnsaved({ app: { workspace: { iterateAllLeaves() {} } } } as never)
+		expect(isUnsaved()).toBe(false)
+		store.add(stroke('s1', 1))
+		expect(isUnsaved()).toBe(true)
+		await store.flush()
+		expect(isUnsaved()).toBe(false)
+		await store.close(from)
 	})
 
 	test("its own write isn't taken for a change made elsewhere; one made elsewhere is shown", async () => {

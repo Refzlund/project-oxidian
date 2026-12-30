@@ -13,6 +13,7 @@ import { copyRuntime } from './copy-deps'
 import { sortPasswords } from './copy-passwords'
 import { pagesShowing, unmarkedWords } from './redact-search'
 import type { SaveContext } from './save-context'
+import { whileWorking } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -156,8 +157,12 @@ export class CopyDialogModel {
 		return 'This name repeats words you marked for redaction.'
 	}
 
-	/** Writes the copy (or prints it), and shows what came of it. */
-	async submit(): Promise<void> {
+	/** Writes the copy (or prints it), and shows what came of it. It goes on when the dialog is closed. */
+	submit(): Promise<void> {
+		return whileWorking('a copy of a PDF', () => this.#submit())
+	}
+
+	async #submit(): Promise<void> {
 		const bytes = this.#bytes
 		if (this.blocked || !bytes) return
 		this.phase = 'working'
@@ -279,7 +284,7 @@ export class CopyDialogModel {
 		if (this.phase !== 'elsewhere' || !waiting) return
 		this.phase = 'working'
 		try {
-			await this.#write(waiting.bytes, waiting.outcome)
+			await whileWorking('a copy of a PDF', () => this.#write(waiting.bytes, waiting.outcome))
 		} catch (error) {
 			this.#fail(error)
 			this.phase = 'asking'

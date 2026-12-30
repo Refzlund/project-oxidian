@@ -38,6 +38,7 @@ import { monthGrid } from './geometry'
 import InkWriter from './InkWriter.svelte'
 import { type DayChange, type LoadedDay, planSave, type Resolution, resolveChange } from './plan'
 import { type DayEvent, InkSession } from './writer-session.svelte'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /** Shown in front of every log line and failure, so a problem names its source. */
 const tag = 'Oxidian calendar ink'
@@ -98,6 +99,7 @@ class InkWriterModal extends Modal {
 	}
 
 	onOpen() {
+		holdsWhileOpen(this, 'handwriting')
 		this.modalEl.addClass('oxi-ink-modal')
 		// One day opens as a large dialog over the calendar; the month fills the screen.
 		if (this.#single) this.modalEl.addClass('oxi-ink-day-modal')
@@ -407,6 +409,7 @@ function ask<T>(app: App, title: string, text: string, choices: Choice<T>[]): Pr
 			})
 		}
 		modal.onClose = () => resolve(answer)
+		holdsWhileOpen(modal, 'a question about handwriting')
 		modal.open()
 	})
 }

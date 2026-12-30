@@ -23,6 +23,7 @@ import { hasLimits, type KnownPasswords } from './in-place'
 import { unlockingWith } from '../write/password-role'
 import { knownPasswords, rememberPasswords } from './passwords'
 import { readBytes } from './vault-io'
+import { whileWorking } from '../../../shared/held-work'
 
 /** One input PDF: its bytes, how it is protected, and its passwords once given. */
 export class InputPdf {
@@ -181,7 +182,7 @@ export class ToolRun {
 		this.error = ''
 		this.progress = ''
 		try {
-			await action()
+			await whileWorking('a PDF tool', action)
 			return true
 		} catch (error) {
 			// The person cancelled before anything was written: said in the dialog, which stays open; not a failure.

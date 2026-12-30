@@ -214,6 +214,7 @@ describe('wired in: the look at the person’s marks asks it', () => {
 	function feature(marks: string[]) {
 		const stored = new Map<string, unknown>()
 		const sent: string[] = []
+		const ends: (() => void)[] = []
 		const tree = treeOf(DIARY.files.map((path) => file(path)), marks)
 		const api = {
 			pathSettings: async () => tree.settings,
@@ -229,12 +230,12 @@ describe('wired in: the look at the person’s marks asks it', () => {
 			saveLocalStorage: (key: string, value: unknown) => void stored.set(key, value)
 		}
 		const start = () => {
-			const it = new SharingFeature({ app } as never, { engine: { api, connected: true }, device: { device: { personId: 'anna' } } } as never)
+			const it = new SharingFeature({ app, register: (end: () => void) => void ends.push(end) } as never, { engine: { api, connected: true }, device: { device: { personId: 'anna' } } } as never)
 			Object.assign(it, { refreshSoon: () => {} })
 			return it
 		}
 		NoticeStandIn.shown = []
-		return { start, sent }
+		return { start, sent, unload: () => ends.splice(0).forEach((end) => end()) }
 	}
 	const look = async (it: InstanceType<typeof SharingFeature>) => {
 		await it.refresh()
@@ -281,6 +282,15 @@ describe('wired in: the look at the person’s marks asks it', () => {
 		expect(NoticeStandIn.shown[0].isOpen).toBe(false)
 		await look(start())
 		expect(sent).toEqual(['lookBack', 'lookBack'])
+	})
+
+	test('Oxidian is reloaded with the question standing: it goes, as its buttons do nothing any more, and it’s asked again', async () => {
+		const { start, sent, unload } = feature(['Diary'])
+		await look(start())
+		unload()
+		expect(NoticeStandIn.shown[0].isOpen).toBe(false)
+		await look(start())
+		expect([sent, NoticeStandIn.shown[1].isOpen]).toEqual([['lookBack', 'lookBack'], true])
 	})
 
 	test('a person with no Private folders: the server isn’t asked', async () => {

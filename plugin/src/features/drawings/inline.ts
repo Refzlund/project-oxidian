@@ -33,6 +33,7 @@ import { sheetNotice } from '../sheets/sheet-notice'
 import { pluginColorHost } from '../../shared/color-host'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
+import { whileWorking } from '../../shared/held-work'
 
 interface Source {
 	/** The note whose text holds the drawing (and decides its values). */
@@ -485,7 +486,8 @@ export class InlineDrawing {
 		this.#moving = true
 		let done = false
 		try {
-			done = await this.source.moveToNote(this.#session.drawing, this.#base ?? this.#session.drawing)
+			const { moveToNote } = this.source
+			done = await whileWorking('a drawing being moved out of a note', () => moveToNote.call(this.source, this.#session.drawing, this.#base ?? this.#session.drawing))
 		} catch (error) {
 			console.error('[Oxidian] Could not move the drawing to its own note', error)
 			new Notice('Oxidian: the drawing couldn’t be moved to a note of its own, so it stays here.')

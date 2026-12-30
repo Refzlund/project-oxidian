@@ -7,6 +7,7 @@
 */
 import { Modal, type App } from 'obsidian'
 import { dragCrop, isUncropped, noCrop, type Crop, type CropHandle } from './image-look'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 const handles: CropHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
@@ -25,6 +26,7 @@ export class CropModal extends Modal {
 	}
 
 	onOpen() {
+		holdsWhileOpen(this, 'a picture being cropped')
 		this.modalEl.addClass('oxidian-crop-modal')
 		this.setTitle('Crop image')
 		const { src } = this

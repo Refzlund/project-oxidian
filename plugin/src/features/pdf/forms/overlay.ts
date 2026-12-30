@@ -4,6 +4,7 @@ import type { PdfViewContext } from '../view/extensions'
 import type { OpenedPdf } from '../view/opened-pdf.svelte'
 import { watch } from '../view/watch.svelte'
 import { fieldChange, formWidgets, sameFields, storedFields, storedFor, valueFrom, type WidgetData } from './values'
+import { holdsWork } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -120,6 +121,7 @@ export class FormsOverlay {
 		this.#world = this.#container.createDiv({ cls: 'oxidian-pdf-forms-world' })
 		this.#listen()
 		this.#offs.push(
+			holdsWork('a field of a form', () => this.#typing !== null),
 			follow(
 				() => ctx.pdf,
 				(pdf) => this.#open(pdf)

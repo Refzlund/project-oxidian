@@ -33,6 +33,7 @@ import { importCandidates, importFile, isImportable, sheetNoteText, sheetToCsv }
 import type { Spreadsheet } from './model'
 import { SheetView, sheetViewType } from './view'
 import { writeXlsx, type CalculatedValues } from './xlsx-write'
+import { whileWorking } from '../../shared/held-work'
 
 /** What the import and export commands need from the rest of the feature. */
 export interface ImportExportHost {
@@ -175,7 +176,7 @@ async function importPickedFile(plugin: OxidianPlugin, picked: File) {
 async function createImported(plugin: OxidianPlugin, baseName: string, extension: string, bytes: Uint8Array, folder: string) {
 	const { spreadsheet, report } = importFile(extension, baseName, bytes)
 	const path = freePath(plugin, folder, baseName, 'md')
-	const note = await plugin.app.vault.create(path, sheetNoteText(spreadsheet))
+	const note = await whileWorking('a spreadsheet being imported', () => plugin.app.vault.create(path, sheetNoteText(spreadsheet)))
 	// Opened as a spreadsheet directly: Obsidian hasn't read the new note's properties yet.
 	await plugin.app.workspace.getLeaf(false).setViewState({ type: sheetViewType, state: { file: note.path }, active: true })
 	notify(`imported ${baseName}.${extension} as ${note.basename}.`, report, 'Some things didn’t come along:')
@@ -276,7 +277,7 @@ const hiddenFileHint = 'Obsidian lists .csv and .xlsx files only with Settings �
 /** Runs an export, reporting a failure in a notice and the console. */
 async function exportSafely(run: () => Promise<void>) {
 	try {
-		await run()
+		await whileWorking('a spreadsheet being exported', run)
 	} catch (error) {
 		reportFailure('couldn’t export the spreadsheet', error)
 	}

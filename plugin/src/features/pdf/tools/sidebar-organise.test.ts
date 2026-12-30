@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { workHeld } from '../../../shared/held-work'
 import { join } from 'node:path'
 import type { TFile } from 'obsidian'
 import type OxidianPlugin from '../../../main'
@@ -43,7 +44,7 @@ async function registered() {
 	const move = (pages: number[], place: PagePlace) => registry.pageMover!.move(pages, place, source, { showTab: (id) => void shown.push(id) })
 	/** The sidebar's grid. */
 	const grid = async () => (await organising.organiseFor(v.app as never, source).current({ file: v.file('Paper.pdf') as unknown as TFile, password: null, phone: false }))!.grid
-	return { move, grid, shown, unregister: () => cleanups.forEach((cleanup) => cleanup()) }
+	return { move, grid, shown, source, unregister: () => cleanups.forEach((cleanup) => cleanup()) }
 }
 
 describe('the Pages tab’s page mover', () => {
@@ -55,6 +56,26 @@ describe('the Pages tab’s page mover', () => {
 		expect(shown).toEqual([organiseTabId])
 		unregister()
 		expect(registry.pageMover).toBeNull()
+	})
+
+	// Found by a reader: pages moved about and not applied were thrown away by a reload, as nothing on the page tells of them.
+	test('changes that are collected are held until they are let go of, whatever tab of the sidebar is in front', async () => {
+		const { move, grid, source, unregister } = await registered()
+		// (The tests before left theirs.)
+		const count = () => workHeld().filter((what) => what === 'pages being organised').length
+		const before = count()
+		const held = () => count() > before
+		await move([2], { page: 1, after: true })
+		expect(held()).toBe(false)
+		await move([3], { page: 1, after: false })
+		expect(held()).toBe(true)
+		;(await grid()).undo()
+		expect(held()).toBe(false)
+		await move([3], { page: 1, after: false })
+		expect(held()).toBe(true)
+		organising.releaseSidebar(source)
+		expect(held()).toBe(false)
+		unregister()
 	})
 
 	test('pages that are where they’d go: said by showing them in *Organise pages* when changes are collected, else nothing', async () => {

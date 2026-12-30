@@ -14,6 +14,7 @@
 	import { chartDefinitionOf, isSheetPlot, plotDefinition } from './model'
 	import PlotSliders from '../plots/PlotSliders.svelte'
 	import { perFrame } from '../plots/per-frame'
+	import { holdsWork } from '../../shared/held-work'
 
 	let { charts }: { charts: FloatingCharts } = $props()
 
@@ -35,6 +36,9 @@
 	const problem = $derived(charts.nameProblem())
 	const noteName = $derived(charts.session.path?.split('/').pop()?.replace(/\.md$/, '') || 'Note')
 	let panel: HTMLElement | undefined = $state()
+
+	// (The panel is there for as long as a chart is being edited.)
+	$effect(() => holdsWork('a chart of a spreadsheet'))
 
 	onMount(() => {
 		panel?.querySelector<HTMLElement>('input, button')?.focus()

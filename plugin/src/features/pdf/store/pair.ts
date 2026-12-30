@@ -6,6 +6,7 @@ import { companionPathFor, isCompanionPath, pdfPathForCompanion } from '../core/
 import { mainPart, partPath } from '../core/companion-parts'
 import { companionFiles } from './companion-files'
 import { registerNavigatorPairs } from './navigator'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -206,6 +207,7 @@ class DeleteCompanionModal extends Modal {
 	}
 
 	onOpen(): void {
+		holdsWhileOpen(this, 'a question about a PDF’s notes')
 		this.setTitle('Delete its annotations too?')
 		const parts = this.notes.length - 1
 		const where = `“${this.notes[0].name}”${parts ? ` and ${parts === 1 ? 'one more note' : `${parts} more notes`} beside it` : ''}`

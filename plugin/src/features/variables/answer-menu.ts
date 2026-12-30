@@ -36,6 +36,7 @@ import { answerActions, type AnswerAction, type AnswerFacts, type AnswerPlace } 
 import { conversionChange, unitName, type TextChange } from './convert-to'
 import type { Answer, Evaluation } from './evaluate'
 import type { VariablesService } from './service'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /** A place an answer is drawn: what its menu may do there, and how its text is changed. */
 export interface AnswerSite extends AnswerFacts {
@@ -683,6 +684,7 @@ class StepsModal extends Modal {
 
 	/** Draws the steps: the callout the note would get, unfolded. */
 	onOpen(): void {
+		holdsWhileOpen(this, 'the steps of an answer')
 		this.setTitle('Steps')
 		this.#component.load()
 		const markdown = workingCallout(this.working)

@@ -68,6 +68,7 @@
 		type DataKind
 	} from './editor-model'
 	import { columnName } from '../sheets/address'
+	import { holdsWork } from '../../shared/held-work'
 
 	interface Props {
 		definition: ChartDefinition
@@ -105,6 +106,7 @@
 
 	/** Typed rows set aside while another kind of data is tried, so switching back keeps them. */
 	let setAside: ChartDataSource | undefined = $state.raw()
+	$effect(() => holdsWork('typed rows of a chart, set aside', () => setAside !== undefined))
 
 	/** Reports a change. */
 	const change = (next: ChartDefinition) => onChange(next)

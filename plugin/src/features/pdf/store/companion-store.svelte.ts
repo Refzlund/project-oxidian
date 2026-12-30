@@ -253,7 +253,7 @@ export class CompanionStore {
 	#pending = false
 	#timer: ReturnType<typeof setTimeout> | null = null
 	/** Ends its saving as Obsidian quits, when the store closes. */
-	#notOnQuit = saveOnQuit(() => this.flush())
+	#notOnQuit = saveOnQuit(() => this.flush(), () => this.#pending)
 	#queue: Promise<void> = Promise.resolve()
 	/** The local PDF's SHA-256 once worked out (to pick a side of a conflict); null before, or for a placeholder. */
 	#sha: string | null = null

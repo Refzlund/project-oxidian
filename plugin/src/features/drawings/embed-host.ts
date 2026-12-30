@@ -2,6 +2,7 @@ import { Component, FuzzySuggestModal, MarkdownRenderer, Modal, Notice, Setting,
 import { isHeldEnter } from '../../shared/held-enter'
 import { isWebAddress } from './web-embed'
 import { withBlockId } from './embed'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -222,6 +223,7 @@ export function askWebAddress(app: App, initial = ''): Promise<string | null> {
 		})
 		new Setting(modal.contentEl).addButton((b) => b.setButtonText(initial ? 'Change' : 'Add').setCta().onClick(submit))
 		modal.onClose = closing(resolve, () => chosen)
+		holdsWhileOpen(modal, 'a web address being typed')
 		modal.open()
 		window.setTimeout(() => input?.select())
 	})
@@ -253,6 +255,7 @@ export function askMermaid(app: App, initial = ''): Promise<string | null> {
 		})
 		new Setting(modal.contentEl).setDesc('Ctrl/Cmd + Enter adds it.').addButton((b) => b.setButtonText('Add').setCta().onClick(submit))
 		modal.onClose = closing(resolve, () => chosen)
+		holdsWhileOpen(modal, 'a diagram being written')
 		modal.open()
 		window.setTimeout(() => area.focus())
 	})
@@ -295,6 +298,7 @@ export function askName(app: App, title: string, initial: string, options: AskNa
 		})
 		new Setting(modal.contentEl).addButton((b) => b.setButtonText('Save').setCta().onClick(submit))
 		modal.onClose = closing(resolve, () => chosen)
+		holdsWhileOpen(modal, 'a name being typed')
 		modal.open()
 		window.setTimeout(() => input?.select())
 	})

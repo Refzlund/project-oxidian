@@ -1,6 +1,7 @@
 import { Modal, Setting, type App } from 'obsidian'
 import { columnName, formatRange, type CellRange } from './address'
 import type { SortKey } from './sort'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /** What "Sort range…" asks: the columns to sort by, in order, and whether the first row is a header. */
 export interface SortChoice {
@@ -85,6 +86,7 @@ export function askSort(app: App, range: CellRange, header: boolean, names: (col
 					})
 			)
 		modal.onClose = () => resolve(chosen)
+		holdsWhileOpen(modal, 'a sort being set up')
 		modal.open()
 	})
 }

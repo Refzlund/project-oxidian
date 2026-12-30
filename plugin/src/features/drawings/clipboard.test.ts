@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
 import { chartBlock } from '../charts/block-source'
 import { defaultChart } from '../charts/definition'
+import { workHeld } from '../../shared/held-work'
 import { copyText, elementsAsMarkdown, keptByPaste, pastedComments, pastedFrom, textSelectedIn, type MarkdownLinks } from './clipboard'
 import { toClipboard } from './edit'
 import { pdfPartFromPaste } from './pdf-element'
@@ -136,6 +137,23 @@ describe('pasting a copy back', () => {
 		const text = copyText([image], links)
 		expect(text).toBe('![[a.png]]')
 		expect(pastedFrom(text)?.[0]).toEqual(image)
+	})
+
+	test('shapes that were cut are held until they are pasted, by whatever comes with the text; what is copied is still in its drawing', () => {
+		const held = () => workHeld().includes('shapes that were cut')
+		const shapes = [box('r', { text: 'Label' })]
+		expect(copyText(shapes, links)).toBe('Label')
+		expect(held()).toBe(false)
+		for (const own of [undefined, toClipboard(shapes)]) {
+			const text = copyText(shapes, links, undefined, true)
+			pastedFrom('Something else')
+			expect(held()).toBe(true)
+			pastedFrom(text, own)
+			expect(held()).toBe(false)
+		}
+		copyText(shapes, links, undefined, true)
+		copyText(shapes, links)
+		expect(held()).toBe(false)
 	})
 
 	test('elements with no Markdown are copied in the drawing’s own form, which still pastes', () => {

@@ -80,6 +80,7 @@ import { endsInsideCodeFence, type Edit } from '@oxidian/comments/section'
 import { expectRedraw, forgetRedraw, takeRedraw, type Redraw } from '../comments/hosts/block-redraw'
 import { ensureWholeOnDevice, noteEditorRefusal, writeNoteComments } from '../comments/hosts/note-comments'
 import { openCommentsPanel } from '../comments/components/open-panel'
+import { whileWorking } from '../../shared/held-work'
 
 /** What a spreadsheet shown inside a note was read from, and how it's written back. */
 interface SheetSource {
@@ -625,7 +626,7 @@ export class InlineSheet {
 		this.#stopEditing()
 		let done = false
 		try {
-			done = await turn(this.#session.spreadsheet, this.#base ?? this.#session.spreadsheet, this.#session.workbook)
+			done = await whileWorking('a spreadsheet being moved out of a note', () => turn(this.#session.spreadsheet, this.#base ?? this.#session.spreadsheet, this.#session.workbook))
 		} catch (error) {
 			console.error(`[Oxidian] The spreadsheet could not be ${what}`, error)
 			new Notice(`Oxidian: the spreadsheet couldn’t be ${what}, so it stays here.`)

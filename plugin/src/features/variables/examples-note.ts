@@ -14,6 +14,7 @@
 import { Modal, normalizePath, Notice, Setting, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { mathsExamples } from './examples-content'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /** Where the note goes unless the user says otherwise. */
 export const defaultExamplesPath = 'Maths examples.md'
@@ -103,6 +104,7 @@ class PlaceModal extends Modal {
 
 	/** The place's field, filled in, and the button that writes the note. */
 	onOpen(): void {
+		holdsWhileOpen(this, 'a place for the examples being chosen')
 		this.setTitle('Where should the maths examples go?')
 		this.contentEl.createEl('p', { text: 'A note of examples is written there, and opened from there from now on. A note already there is opened as it is.' })
 		new Setting(this.contentEl).setName('Note').addText((text) => {

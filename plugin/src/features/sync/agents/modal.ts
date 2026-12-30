@@ -4,6 +4,7 @@ import AgentsWindow from './AgentsWindow.svelte'
 import LanesWindow from './LanesWindow.svelte'
 import type { Screen } from './model.svelte'
 import type { AgentPorts } from './ports'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /** A window showing one Svelte component, unmounted as it closes. */
 abstract class ComponentModal extends Modal {
@@ -32,6 +33,7 @@ abstract class ComponentModal extends Modal {
 	protected abstract content(target: HTMLElement): ReturnType<typeof mount>
 
 	onOpen() {
+		holdsWhileOpen(this, 'an AI access, or a lane, being looked at')
 		this.modalEl.addClass('oxidian-agents-modal')
 		this.#component = this.content(this.contentEl)
 	}

@@ -2,7 +2,9 @@ import { claimEdits, localLinesBy } from '@oxidian/comments/claim'
 import type { Edit } from '@oxidian/comments/section'
 import { Modal, Notice, type App } from 'obsidian'
 import { ignoreHeldEnter } from '../../shared/held-enter'
+import type OxidianPlugin from '../../main'
 import { NotOnDevice, writeNoteComments, type NoteCommentsPlugin } from './hosts/note-comments'
+import { holdsWhileOpen, whileWorking } from '../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -91,7 +93,7 @@ export async function offerClaim(deps: ClaimDeps): Promise<ClaimOutcome> {
 	const notHere: string[] = []
 	for (const { path } of files) {
 		try {
-			await deps.write(path, (text) => claimEdits(text, me.name, me.personId))
+			await whileWorking('comments being signed', () => deps.write(path, (text) => claimEdits(text, me.name, me.personId)))
 			claimed++
 		} catch (error) {
 			// RECOVER: it turned into sync's placeholder after the offer listed it. This person isn't remembered, so
@@ -129,7 +131,10 @@ export function claimWrite(plugin: NoteCommentsPlugin): ClaimDeps['write'] {
  *   one notice per session.
  * @returns a function that looks again (call it on sync and index changes)
  */
-export function claimOffers(plugin: NoteCommentsPlugin, deps: Omit<ClaimDeps, 'answered' | 'remember' | 'ask' | 'tell' | 'write'>): () => void {
+export function claimOffers(
+	plugin: NoteCommentsPlugin & Pick<OxidianPlugin, 'register'>,
+	deps: Omit<ClaimDeps, 'answered' | 'remember' | 'ask' | 'tell' | 'write'>
+): () => void {
 	const { app } = plugin
 	let running = false
 	const shown = new Set<string>()
@@ -145,7 +150,7 @@ export function claimOffers(plugin: NoteCommentsPlugin, deps: Omit<ClaimDeps, 'a
 		ask: (files, name) => {
 			const me = deps.identity()
 			if (me) shown.add(me.personId)
-			return askToClaim(app, files, name)
+			return askToClaim(plugin, files, name)
 		},
 		tell: (message) => new Notice(message)
 	}
@@ -169,7 +174,7 @@ export function claimOffers(plugin: NoteCommentsPlugin, deps: Omit<ClaimDeps, 'a
  * @description A notice offering the claim; its button opens a modal listing the files, with Claim and Don't claim.
  * @returns true to claim, false to decline, null when the notice or the modal was dismissed
  */
-function askToClaim(app: App, files: readonly ClaimableFile[], name: string): Promise<boolean | null> {
+function askToClaim(plugin: Pick<OxidianPlugin, 'app' | 'register'>, files: readonly ClaimableFile[], name: string): Promise<boolean | null> {
 	return new Promise((resolve) => {
 		const total = files.reduce((sum, file) => sum + file.lines, 0)
 		const text = createFragment((el) => {
@@ -177,11 +182,13 @@ function askToClaim(app: App, files: readonly ClaimableFile[], name: string): Pr
 			el.createEl('button', { text: 'Review' }, (button) =>
 				button.addEventListener('click', () => {
 					notice.hide()
-					reviewClaim(app, files, name).then(resolve, () => resolve(null))
+					reviewClaim(plugin.app, files, name).then(resolve, () => resolve(null))
 				})
 			)
 		})
 		const notice = new Notice(text, 0)
+		// (As Oxidian stops: its button needs this code, and the next start offers it again.)
+		plugin.register(() => notice.hide())
 		notice.containerEl.addEventListener('click', (event) => {
 			if ((event.target as Element | null)?.closest?.('button')) return
 			resolve(null)
@@ -214,6 +221,7 @@ function reviewClaim(app: App, files: readonly ClaimableFile[], name: string): P
 			modal.close()
 		})
 		modal.onClose = () => resolve(answer)
+		holdsWhileOpen(modal, 'a question about earlier comments')
 		modal.open()
 	})
 }

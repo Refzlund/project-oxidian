@@ -245,10 +245,15 @@ export class DrawingView extends TextFileView implements LiveHost {
 			this.#refreshValues()
 		}))
 		// (Obsidian's own save as it quits knows of no text that is still being typed.)
-		this.register(saveOnQuit(() => {
-			this.#session.finishTyping?.()
-			return this.save()
-		}))
+		this.register(
+			saveOnQuit(
+				() => {
+					this.#session.finishTyping?.()
+					return this.save()
+				},
+				() => this.#pending
+			)
+		)
 	}
 
 	async onUnloadFile(file: TFile) {

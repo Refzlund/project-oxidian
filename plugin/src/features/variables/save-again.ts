@@ -2,6 +2,7 @@ import { Notice, type App, type TFile } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import { confirmChoice, type ConfirmChoice } from '../../shared/confirm-choice'
 import { getProperty, isPlainObject } from '../../shared/frontmatter'
+import { whileWorking } from '../../shared/held-work'
 import { hasSheetFlag } from '../sheets/format'
 import type { SaveOptions } from './frontmatter'
 import { variablesProperty } from './service'
@@ -75,13 +76,16 @@ export async function saveVariablesAgain(host: SaveAgainHost): Promise<SaveAgain
 	if (!ok) return nothing
 
 	let failed = 0
-	for (const file of notes) {
-		// One note failing (deleted meanwhile, unreadable) mustn't stop the rest; each is reported.
-		await host.saveNow(file, { upgradeOlderSaves: true }).catch((error: unknown) => {
-			failed++
-			console.error(`[Oxidian] Could not save variables of ${file.path}`, error)
-		})
+	const save = async () => {
+		for (const file of notes) {
+			// One note failing (deleted meanwhile, unreadable) mustn't stop the rest; each is reported.
+			await host.saveNow(file, { upgradeOlderSaves: true }).catch((error: unknown) => {
+				failed++
+				console.error(`[Oxidian] Could not save variables of ${file.path}`, error)
+			})
+		}
 	}
+	await whileWorking('variables being saved again', save)
 	return { found: notes.length, saved: notes.length - failed, failed, skippedSheets }
 }
 

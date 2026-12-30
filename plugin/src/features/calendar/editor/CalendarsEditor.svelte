@@ -19,6 +19,7 @@
 	import ListField from './ListField.svelte'
 	import ReminderAdder from './ReminderAdder.svelte'
 	import { isReminderText } from './reminder-choices'
+	import { holdsWork } from '../../../shared/held-work'
 
 	interface Props {
 		app: App
@@ -28,6 +29,7 @@
 
 	let settings = $state<CalendarSettings>(untrack(() => readCalendarsNote(app)))
 	let newFolder = $state('')
+	$effect(() => holdsWork('a calendar folder being typed', () => newFolder.trim() !== ''))
 
 	$effect(() => onCalendarsNoteChange(app, () => (settings = readCalendarsNote(app))))
 

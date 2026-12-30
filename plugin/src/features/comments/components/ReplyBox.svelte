@@ -6,6 +6,7 @@
 	import { mentionQuery, toStored, toTyped, type PickedMention } from '../mention-text'
 	import EmojiPicker from './EmojiPicker.svelte'
 	import MentionList from './MentionList.svelte'
+	import { holdsWork } from '../../../shared/held-work'
 
 	/**
 	 * The box a message is typed in: Enter sends, Shift+Enter makes a new line, `@` lists people to mention, and
@@ -47,6 +48,8 @@
 	$effect(() => {
 		if (focus) field?.focus()
 	})
+
+	$effect(() => holdsWork('a comment being written', () => text !== start.text && (initial !== '' || text.trim() !== '')))
 
 	/** Replaces the text between `from` and the caret with `insert`, leaving the caret after it. */
 	function insertAt(from: number, insert: string) {

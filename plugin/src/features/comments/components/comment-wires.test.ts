@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { workHeld } from '../../../shared/held-work'
 import { compileComponent, type CompiledComponent } from '../../../testing/rune-modules'
 import { pressEnter } from '../../../testing/dialog-stand-in'
 import { settle, useTestDom, window } from '../../maths-editor/test-dom'
@@ -136,6 +137,27 @@ describe('the reply box (ReplyBox)', () => {
 		flushSync()
 		expect([...el.querySelectorAll('.oxidian-comments-mention-option')].map((option) => option.lastElementChild?.textContent)).toEqual(['Arthur'])
 		unmount()
+	})
+
+	test('words in the box are held until they are sent; a message being edited, once it is another than it was', async () => {
+		const held = () => workHeld().includes('a comment being written')
+		const reply = box({}, ' ')
+		expect(held()).toBe(false)
+		reply.end()
+		const written = box({}, 'Looks good')
+		expect(held()).toBe(true)
+		written.field.focus()
+		await written.enter()
+		expect([written.sent, held()]).toEqual([['Looks good'], false])
+		written.end()
+
+		const edited = box({ initial: 'Looks good' })
+		expect(held()).toBe(false)
+		edited.end()
+		const changed = box({ initial: 'Looks good' }, 'Looks bad')
+		expect(held()).toBe(true)
+		changed.end()
+		expect(held()).toBe(false)
 	})
 
 	/** The box with a text typed into it, what it sent, and an Enter in whatever has the focus (`held`: its own repeat, three times). */

@@ -1,5 +1,6 @@
 <script lang="ts" module>
 	import type { PictureStyle } from './parse'
+	import { whileWorking } from '../../shared/held-work'
 
 	/** What Obsidian can call on a rendered property editor. */
 	export interface ImageEditorHandle {
@@ -124,7 +125,7 @@
 		fileInput.value = ''
 		if (!file) return
 		try {
-			const added = await importImage(app, file, sourcePath)
+			const added = await whileWorking('a picture being added', () => importImage(app, file, sourcePath))
 			// Obsidian may have reused this row for another note while the file was copied.
 			if (!input.isConnected) {
 				new Notice(`Added ${added.path}, but the note changed before it could be set as its image.`)

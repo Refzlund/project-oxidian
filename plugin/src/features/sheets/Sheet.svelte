@@ -24,6 +24,7 @@
 	import { icon } from './attachments'
 	import { shownText } from './commands'
 	import { SheetPresence } from './peers.svelte'
+	import { holdsCut } from '../../shared/held-work'
 
 	let { session }: { session: SheetSession } = $props()
 
@@ -77,6 +78,7 @@
 		return `${view.addressOf(row, col)}, ${text || 'empty'}`
 	})
 
+	$effect(() => holdsCut('cells that were cut, to be moved', () => (session.copied?.cut ? session.copied : null)))
 	const canUndo = $derived(session.historyVersion >= 0 && session.history.canUndo)
 	const canRedo = $derived(session.historyVersion >= 0 && session.history.canRedo)
 </script>

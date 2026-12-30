@@ -3,6 +3,7 @@
 	import SettingItem from '../../ui/SettingItem.svelte'
 	import type { SyncController } from './index'
 	import { formatAgo, formatBytes } from './status-text'
+	import { whileWorking } from '../../shared/held-work'
 
 	interface Props {
 		sync: SyncController
@@ -24,7 +25,9 @@
 		}
 	}
 
-	async function restore(f: { fileId: string; path: string; kind?: 'blob' | 'note' }) {
+	const restore = (f: { fileId: string; path: string; kind?: 'blob' | 'note' }) => whileWorking('a file being brought back', () => restoreNow(f))
+
+	async function restoreNow(f: { fileId: string; path: string; kind?: 'blob' | 'note' }) {
 		busy = true
 		try {
 			const engine = sync.engine!

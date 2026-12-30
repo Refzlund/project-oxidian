@@ -16,6 +16,7 @@ import { strokeCss } from '../../shared/colors'
 import { decimalCommaCodeFix, parseFormatCode } from './format-code'
 import type { CellValue } from './model'
 import { deviceLocale, formatCellDisplay, writesDecimalComma } from './number-format'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /** Codes offered to click, each with what it is for. */
 export const exampleCodes: readonly { code: string; label: string }[] = [
@@ -161,6 +162,7 @@ export function askFormatCode(app: App, code: string, value: CellValue): Promise
 		update()
 
 		modal.onClose = () => resolve(chosen)
+		holdsWhileOpen(modal, 'a number format being written')
 		modal.open()
 		input.focus()
 		input.select()

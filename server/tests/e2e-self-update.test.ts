@@ -113,6 +113,76 @@ test("Oxidian's own update goes out in one commit and is put in place whole, eve
 	await engine.stop();
 });
 
+test('sync says so each time it has nothing left to do: what reloads Oxidian by itself listens for that moment', async () => {
+	const { engine, fs } = world.devices[0];
+	const idle: string[] = [];
+	// (Asked right after, as the plugin does: what `status` itself names leaves out some of what still waits.)
+	const off = engine.on('status', () => queueMicrotask(() => engine.progress.state === 'idle' && idle.push(fs.text('busy.md') ?? '')));
+	for (const text of ['one', 'two', 'three']) {
+		fs.put('busy.md', text);
+		engine.fileChanged('busy.md');
+		await until(() => idle.includes(text));
+	}
+	off();
+});
+
+test('while files change all the time, sync asked to send everything says when the server has it', async () => {
+	const owner = world.devices[0];
+	const busy = await world.join(await owner.engine.api.invite('device'), 'Owner', 'Computer');
+	await online(busy);
+	let n = 0;
+	const more = setInterval(() => {
+		busy.fs.put(`log ${n % 5}.txt`, `line ${n}`);
+		busy.engine.fileChanged(`log ${n++ % 5}.txt`);
+	}, 50);
+	try {
+		await Bun.sleep(300);
+		busy.fs.put('edited.md', 'by the person');
+		busy.engine.fileChanged('edited.md');
+		// (Now and then the next line comes in the middle of it: asked again, it says so soon.)
+		await until(async () => (await busy.engine.flush({ waitMs: 0 })).done, 20_000);
+		await owner.engine.syncNow();
+		expect(owner.fs.text('edited.md')).toBe('by the person');
+	} finally {
+		clearInterval(more);
+		await busy.engine.stop();
+		busy.online = false;
+	}
+}, 30_000);
+
+// Found by a reader: sync is `syncing` for good then, with no file that failed. What reloads by itself took that for a busy vault.
+test("the server fails a note's edit, and everything else goes well: sync asked to send everything never says that it's done", async () => {
+	const owner = world.devices[0];
+	let fails = false;
+	const failing: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+		fails && /\/notes?\//.test(new URL(String(input)).pathname) ? new Response('{}', { status: 500 }) : fetch(input, init)) as typeof fetch;
+	const computer = await world.join(await owner.engine.api.invite('device'), 'Owner', 'Desk', undefined, { fetch: failing });
+	await online(computer);
+	computer.fs.put('Kept.md', 'as it was');
+	await computer.engine.syncNow();
+	expect((await computer.engine.flush({ waitMs: 0 })).done).toBe(true);
+
+	const { warn, error } = console;
+	console.warn = console.error = () => {};
+	fails = true;
+	computer.fs.put('Kept.md', 'as it was, and more');
+	computer.engine.fileChanged('Kept.md');
+	const first = await computer.engine.flush({ waitMs: 0 });
+	const { state, incomplete, connected } = computer.engine.progress;
+	expect([state, connected, incomplete.failed, incomplete.notTried, incomplete.pullFailed]).toEqual(['syncing', true, 0, 0, null]);
+	expect([first.done, (await computer.engine.flush({ waitMs: 0 })).done]).toEqual([false, false]);
+	await owner.engine.syncNow();
+	expect(owner.fs.text('Kept.md')).toBe('as it was');
+
+	fails = false;
+	await until(async () => (await computer.engine.flush({ waitMs: 0 })).done, 20_000);
+	await owner.engine.syncNow();
+	expect(owner.fs.text('Kept.md')).toBe('as it was, and more');
+	Object.assign(console, { warn, error });
+	await computer.engine.stop();
+	computer.online = false;
+}, 60_000);
+
 test("a build that speaks another protocol than the vault's server isn't put in place, and the device says why once", async () => {
 	const owner = world.devices[0];
 	const tablet = await world.join(await owner.engine.api.invite('device'), 'Arthur', 'Tablet');

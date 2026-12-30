@@ -36,6 +36,8 @@
 	It keeps its keys: the canvas would read a bare letter typed here as a tool's shortcut.
 -->
 <script lang="ts">
+	import { holdsWork } from '../../shared/held-work'
+
 	interface Props {
 		/** The selection's values; null shows an empty field reading "Mixed". */
 		values: FieldValues
@@ -49,6 +51,7 @@
 
 	/** What's typed into a field and not yet committed, by field; a field without one shows its value. */
 	const drafts = $state<Partial<Record<FieldKey, string>>>({})
+	$effect(() => holdsWork('a size being typed', () => Object.keys(drafts).length > 0))
 
 	/** A field's text: what's typed into it, or its value to two decimals (blank when mixed). */
 	const shown = (key: FieldKey) => {

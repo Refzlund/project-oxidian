@@ -9,6 +9,7 @@
 import { Modal, type App } from 'obsidian'
 import type { EditScope } from '@oxidian/calendar'
 import { ignoreHeldEnter } from '../../../shared/held-enter'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /** The three answers, in the order every calendar lists them. */
 const CHOICES: { scope: EditScope; label: string }[] = [
@@ -31,6 +32,7 @@ class ScopeModal extends Modal {
 	}
 
 	onOpen() {
+		holdsWhileOpen(this, 'a question about an event')
 		this.setTitle(`${this.verb} a repeating event`)
 		this.contentEl.createEl('p', { text: `${this.eventTitle || '(No title)'} repeats. Which repetitions should change?` })
 		// (The Enter that saved the event may still be held down.)

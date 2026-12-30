@@ -2,6 +2,7 @@ import { Modal, Platform } from 'obsidian'
 import { loadPdfLib, openPdf } from '../render/pdfjs'
 import type { SaveContext } from './save-context'
 import { openCopyDialog, openSaveCopyDialog } from './save-copy'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -53,6 +54,7 @@ export function printPdf(ctx: SaveContext): void {
 		modal.close()
 		openSaveCopyDialog(ctx)
 	})
+	holdsWhileOpen(modal, 'a question about printing')
 	modal.open()
 }
 

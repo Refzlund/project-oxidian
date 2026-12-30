@@ -15,6 +15,7 @@
 	import { longPressMenu } from '../../shared/long-press'
 	import type { Peer } from '../../shared/live-view'
 	import { tabPeers } from './presence'
+	import { holdsWork } from '../../shared/held-work'
 
 	let { session, peers = [] }: { session: SheetSession; peers?: readonly Peer[] } = $props()
 
@@ -26,6 +27,7 @@
 		return session.host.showsSum ? session.selectionStatus() : null
 	})
 	let renaming: string | null = $state(null)
+	$effect(() => holdsWork('the name of a sheet', () => renaming !== null))
 	/** A tab being dragged: which, from where, and the gap it would go to. */
 	let drag: { id: string; from: number; x: number; moved: boolean } | null = $state.raw(null)
 	let dropAt: number | null = $state(null)

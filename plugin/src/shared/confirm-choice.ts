@@ -1,5 +1,6 @@
 import { Modal, type App } from 'obsidian'
 import { ignoreHeldEnter } from './held-enter'
+import { holdsWhileOpen } from './held-work'
 
 /** What a confirmation asks. */
 export interface ConfirmChoice {
@@ -36,6 +37,7 @@ export function confirmChoice(app: App, choice: ConfirmChoice): Promise<boolean>
 		// (The Enter that opened this may still be held down.)
 		modal.contentEl.addEventListener('keydown', ignoreHeldEnter)
 		modal.onClose = () => resolve(answered)
+		holdsWhileOpen(modal, 'a question')
 		modal.open()
 		;(choice.isLate ? cancel : ok).focus()
 	})

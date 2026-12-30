@@ -16,6 +16,7 @@ import { Notice, TFile, getLinkpath, type App } from 'obsidian'
 import type OxidianPlugin from '../../main'
 import type { SyncController } from './index'
 import { downloadedNotice, marksCss, notDownloaded } from './on-demand-words'
+import { whileWorking } from '../../shared/held-work'
 
 /** How often files unused for the quiet period are cleared. */
 const CLEAR_EVERY_MS = 60 * 60_000
@@ -85,7 +86,11 @@ export class OnDemand {
 	}
 
 	/** "Download now" for a file or folder: every placeholder under it comes down. */
-	async downloadAll(path: string): Promise<void> {
+	downloadAll(path: string): Promise<void> {
+		return whileWorking('files being downloaded', () => this.downloadEach(path))
+	}
+
+	private async downloadEach(path: string): Promise<void> {
 		const engine = this.sync.engine
 		if (!engine) return
 		let done = 0

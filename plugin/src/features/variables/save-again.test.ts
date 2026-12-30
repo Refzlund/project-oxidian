@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { TFile } from 'obsidian'
 import type { ConfirmChoice } from '../../shared/confirm-choice'
+import { workHeld } from '../../shared/held-work'
 import { saveVariablesAgain, type SaveAgainHost } from './save-again'
 
 /** A vault of notes by path, each with its frontmatter. */
@@ -31,6 +32,7 @@ async function run(options: { sheetsActive: boolean; answer: boolean; failing?: 
 		saveNow: async (file, saveOptions) => {
 			if (file.path === options.failing) throw new Error('gone')
 			// Every save of the command replaces what an older version saved (`SaveOptions`); a plain save would keep it.
+			if (!workHeld().includes('variables being saved again')) throw new Error('nobody was told that it runs')
 			if (!saveOptions.upgradeOlderSaves) throw new Error(`${file.path} was saved without upgrading older saves`)
 			saved.push(file.path)
 		},
@@ -41,6 +43,7 @@ async function run(options: { sheetsActive: boolean; answer: boolean; failing?: 
 		}
 	}
 	const outcome = await saveVariablesAgain(host)
+	expect(workHeld()).toEqual([])
 	return { asked, saved, outcome }
 }
 

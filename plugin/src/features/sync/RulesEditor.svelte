@@ -8,6 +8,7 @@
 	import TextInput from '../../ui/TextInput.svelte'
 	import type { SyncController } from './index'
 	import { checkRule, describeInvitePreview, describeWho, LEVELS, newDraft, previewRule, ruleTrouble, toDraft, toggleWho, toInput, type NoteText, type RuleDraft } from './rules'
+	import { holdsWork } from '../../shared/held-work'
 
 	interface Props {
 		sync: SyncController
@@ -27,6 +28,7 @@
 	const others = $derived(people.filter((p) => p.personId !== me && !p.removed))
 	const errors = $derived((drafts ?? []).map(checkRule))
 	const dirty = $derived(drafts !== null && JSON.stringify(drafts.map(toInput)) !== saved)
+	$effect(() => holdsWork('sharing rules being changed', () => dirty))
 	let newcomer = $state<string | null>(null)
 	/**
 	 * How long this person's new empty notes are held from others while they type (ms, one of

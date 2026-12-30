@@ -28,6 +28,7 @@ import { gridDropAt, gridPositions } from './organise-plan'
 import { OrganiseSession } from './organise-session.svelte'
 import { askPassword } from './pick'
 import { loadInput, loadUnlocked } from './session.svelte'
+import { whileWorking } from '../../../shared/held-work'
 
 /** The PDF a view shows and the password it opened it with, as the sidebar's tab and menu need them. */
 export interface ViewLink {
@@ -215,5 +216,5 @@ export async function collectMove(app: App, source: SidebarSource, link: ViewLin
 /** *Extract to a new PDF*: the pages written at once into a new file (asking for the password when needed). */
 export async function extract(app: App, link: ViewLink, pages: readonly PageNumber[]): Promise<void> {
 	const input = await loadUnlocked(app, link.file, (pdf) => askPassword(app, pdf.file.name, pdf.prompt), { password: link.password ?? undefined })
-	if (input) await extractAction(app, input, pages)
+	if (input) await whileWorking('pages being extracted', () => extractAction(app, input, pages))
 }

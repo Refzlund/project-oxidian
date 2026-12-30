@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { workHeld } from '../../../shared/held-work'
 import { compileRunes, type CompiledRunes } from '../../../testing/rune-modules'
 import type { PageGeometry } from '../core/types'
 import { KeptText, type KeptEntry, type KeptPdf, type KeptTextStorage } from '../ocr/kept-text'
@@ -339,8 +340,11 @@ describe('stopping', () => {
 		const reading = recognition.start()
 		while (log.recognised.length < 2) await Bun.sleep(1)
 		expect(recognition.bar).toMatchObject({ kind: 'reading', done: 1, pages: 3 })
+		// (It is work under way for as long as that takes, looked at or not.)
+		expect(workHeld()).toContain('the text of a PDF being recognised')
 		await recognition.stop()
 		await reading
+		expect(workHeld()).not.toContain('the text of a PDF being recognised')
 		expect([recognition.bar, log.stopped, log.recognised.length]).toEqual([null, 1, 2])
 		expect([await text(1), await text(2)]).toEqual([['one'], null])
 		await recognition.tried(2)

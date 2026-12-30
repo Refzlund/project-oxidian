@@ -19,7 +19,7 @@ export interface PluginState {
 	changed: string[]
 	/**
 	 * Oxidian's own id: never switched off from here, as that would stop sync itself, nor reloaded: `self-update.ts`
-	 * offers the person a reload once its new code is in place, and reloads only when nothing waits to sync.
+	 * offers the person a reload once its new code is in place, or has it made by itself, only when nothing waits to sync.
 	 */
 	self: string
 	/** Plugins with code files sync hasn't finished here (one failed and waits): not started or reloaded yet. */

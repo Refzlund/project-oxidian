@@ -22,6 +22,7 @@ import { OrganiseState } from './organise-state.svelte'
 import { openPreview } from './pdfjs-pages'
 import { askPassword, pickPdf } from './pick'
 import { loadUnlocked, ToolRun, type InputPdf } from './session.svelte'
+import { holdsWork } from '../../../shared/held-work'
 
 /**
  * One PDF being organised (see the file's notes): its pages and the changes collected, and the actions that
@@ -36,12 +37,15 @@ export class OrganiseSession {
 	readonly run = new ToolRun()
 	/** What inserting said (pages that lose their own protection). */
 	extraNotes = $state<string[]>([])
+	/** Ends its saying that changes are collected (`holdsWork`). */
+	readonly #notHeld: () => void
 
 	constructor(
 		readonly app: App,
 		readonly input: InputPdf
 	) {
 		this.grid = new OrganiseState(() => input.pages)
+		this.#notHeld = holdsWork('pages being organised', () => this.grid.steps.length > 0)
 		this.inPlace = new InPlaceState(input)
 	}
 
@@ -113,6 +117,7 @@ export class OrganiseSession {
 
 	/** Frees what inserting opened (the session ends). */
 	close(): void {
+		this.#notHeld()
 		this.grid.close()
 	}
 }

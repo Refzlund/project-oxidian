@@ -4,6 +4,7 @@ import type { CopyKind } from './copy-choices'
 import { CopyDialogModel } from './copy-dialog.svelte'
 import CopyDialog from './CopyDialog.svelte'
 import type { SaveContext } from './save-context'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -29,6 +30,7 @@ export function openCopyDialog(ctx: SaveContext, kind: CopyKind): void {
 	const model = new CopyDialogModel(ctx, kind, close)
 	const component = mount(CopyDialog, { target: modal.contentEl, props: { model, cancel: close } })
 	modal.onClose = () => void unmount(component)
+	holdsWhileOpen(modal, 'a copy of a PDF being chosen')
 	modal.open()
 }
 

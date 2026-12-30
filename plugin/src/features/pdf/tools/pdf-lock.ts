@@ -14,6 +14,8 @@
 	  module-level set reaches them all.
 */
 
+import { whileWorking } from '../../../shared/held-work'
+
 /** The PDFs a page tool is changing now, by the vault path each had when the tool took it. */
 const changing = new Set<string>()
 
@@ -38,7 +40,7 @@ export async function holdingPdfs<T>(pdfs: readonly { path: string; name: string
 	const paths = [...new Set(pdfs.map((pdf) => pdf.path))]
 	for (const path of paths) changing.add(path)
 	try {
-		return await change()
+		return await whileWorking('a PDF being changed', change)
 	} finally {
 		for (const path of paths) changing.delete(path)
 	}

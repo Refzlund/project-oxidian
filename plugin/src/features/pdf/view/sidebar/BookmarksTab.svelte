@@ -12,6 +12,7 @@
 	import { droppedRows, isListDrag, startListDrag, whenDragsEnd } from './list-drag'
 	import { dropIndex, moveItem } from './reorder'
 	import type { SidebarBookmark, SidebarSource } from './source'
+	import { holdsWork } from '../../../../shared/held-work'
 
 	let {
 		source,
@@ -32,6 +33,7 @@
 	let renaming = $state<string | null>(null)
 	/** The name typed so far. */
 	let draft = $state('')
+	$effect(() => holdsWork('the name of a bookmark', () => renaming !== null))
 	/**
 	 * The row being dragged from this list, and where it would land: only what the rows show. A drop moves the
 	 * bookmark its own data names.

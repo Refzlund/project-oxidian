@@ -18,6 +18,7 @@ import { LIMITS, SyncError, type Lane, type LaneFile, type LaneMergeResult } fro
 import { laneParts, type DiffPart } from './lane-diff'
 import type { AgentPorts } from './ports'
 import { cut, discardConfirm, discardLeft, errorText, isOldServer, mergedNotice, UPDATE_SERVER } from './wording'
+import { whileWorking } from '../../../shared/held-work'
 
 export type LanePorts = Pick<AgentPorts, 'api' | 'confirm' | 'notice' | 'open' | 'now' | 'onChanged'>
 
@@ -236,7 +237,7 @@ export class LanesModel {
 		if (this.busy) return
 		this.busy = true
 		try {
-			await action()
+			await whileWorking('a lane being merged', action)
 		} catch (e) {
 			// REPORT: shown to the person.
 			this.ports.notice(`Lanes: ${errorText(e, 'lane')}`)

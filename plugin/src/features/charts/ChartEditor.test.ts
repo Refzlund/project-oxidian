@@ -8,6 +8,7 @@
 */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { workHeld } from '../../shared/held-work'
 import { Window } from 'happy-dom'
 import { compile, compileModule } from 'svelte/compiler'
 import type { ColorHost } from '../../shared/color-tabs'
@@ -141,5 +142,34 @@ describe('a series’ colour in the chart editor', () => {
 		const target = editor()
 		expect(target.querySelector('.oxidian-chart-color-button')).toBeNull()
 		expect(target.querySelectorAll('.oxidian-chart-swatch').length).toBeGreaterThan(0)
+	})
+})
+
+describe('what is held until Done', () => {
+	test('typed rows that were set aside for other data; not a chart that is only shown in the editor', () => {
+		const target = editor()
+		expect(workHeld()).not.toContain('typed rows of a chart, set aside')
+		const kinds = [...target.querySelectorAll<HTMLSelectElement>('select')].find((select) => [...select.options].some((option) => option.value === 'rows'))!
+		kinds.value = [...kinds.options].map((option) => option.value).find((value) => value !== 'rows')!
+		kinds.dispatchEvent(new (window as unknown as { Event: typeof Event }).Event('change', { bubbles: true }))
+		flush()
+		expect(workHeld()).toContain('typed rows of a chart, set aside')
+		unmount(mounted.pop())
+		flush()
+		expect(workHeld()).not.toContain('typed rows of a chart, set aside')
+	})
+
+	test('a chart of a spreadsheet, for as long as its panel is there, whatever tab is in front', async () => {
+		const ChartPanel = (await import('../sheets/ChartPanel.svelte')).default
+		const target = document.createElement('div')
+		target.style.display = 'none'
+		document.body.append(target)
+		const charts = { editing: { chart: 'c1', draft: chart, name: 'Costs' }, session: { spreadsheet: { charts: [] }, path: 'Budget.md', host: {} }, nameProblem: () => null }
+		const panel = mount(ChartPanel, { target, props: { charts } })
+		flush()
+		expect(workHeld()).toContain('a chart of a spreadsheet')
+		unmount(panel)
+		flush()
+		expect(workHeld()).not.toContain('a chart of a spreadsheet')
 	})
 })

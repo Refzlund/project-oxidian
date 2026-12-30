@@ -8,6 +8,7 @@ import { pagesInWords } from '../core/link'
 import type { PageGeometry, UserRect } from '../core/types'
 import type { PageLayer } from '../render/page-layer'
 import type { PdfDocument } from '../render/pdfjs-types'
+import { holdsWork } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -226,6 +227,7 @@ export class Recognition {
 		const ended = new Promise<void>((resolve) => (end = resolve))
 		const run: Run = { end: () => ((run.over = true), end()), ended, over: false }
 		this.#run = run
+		const notRunning = holdsWork('the text of a PDF being recognised')
 		const pages = pdf.doc.numPages
 		this.bar = { kind: 'reading', stage: 'Starting', done: 0, pages }
 		let session: OcrSession | null = null
@@ -258,6 +260,7 @@ export class Recognition {
 			if (this.#run === run) this.#run = null
 			// (A bar left by a run that's over, unless another PDF has its own, or this one stopped on a problem.)
 			if (this.#pdf === pdf && this.bar?.kind === 'reading') this.bar = null
+			notRunning()
 			await session?.stop().catch((error: unknown) => console.error('[Oxidian] PDFs: text recognition could not be shut down', error))
 		}
 	}

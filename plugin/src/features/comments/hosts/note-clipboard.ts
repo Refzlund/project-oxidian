@@ -1,5 +1,6 @@
 import type { CommentLine } from '@oxidian/comments/lines'
 import { appendLines, findSections, newSectionEdit, readLines, type Edit } from '@oxidian/comments/section'
+import { holdsCut } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -31,6 +32,10 @@ interface CutThreads {
 
 let kind: ClipboardKind | null = null
 let lastCut: CutThreads | null = null
+holdsCut('comments on words that were cut', () => lastCut)
+
+/** How text is leaving an editor just now, until `clipboardText` has been asked for it; null: it isn't. */
+export const leavingAs = (): ClipboardKind | null => kind
 
 /** The editor's `copy`, `cut` or `dragstart` event, just before CodeMirror's own handler reads the selection. */
 export function clipboardStarting(next: ClipboardKind): void {

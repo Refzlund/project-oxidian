@@ -18,6 +18,7 @@ import { above, allFolders, choose, folderRows, foldersProblem, typedFolder, typ
 import type { AgentPorts } from './ports'
 import { AgentUseList } from './use.svelte'
 import { cut, DELETES_HELD, endConfirm, errorText, HIDDEN, isOldServer, nameProblem, newKeyConfirm, NO_END_UPDATE, PRIVATE_UPDATE, privateGiven, READ_AGAIN, refusesNoEnd, refusesPrivate, UNSEEN_LEFT, UPDATE_SERVER, wholeName } from './wording'
+import { whileWorking } from '../../../shared/held-work'
 
 /**
  * Which screen is shown. `whole`: an access to the whole vault is being made, and its key's screen follows; `privateToo`: what was said
@@ -308,7 +309,7 @@ export class AgentsModel {
 		this.busy = true
 		this.noEndRefused = false
 		try {
-			await action()
+			await whileWorking('an AI access being changed', action)
 		} catch (e) {
 			// REPORT: shown to the person. A refusal never carries the key (`request` throws only the server's code).
 			this.noEndRefused = refusesNoEnd(e, days)

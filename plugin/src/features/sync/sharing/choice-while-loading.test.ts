@@ -5,6 +5,7 @@ import { copyOf, databaseOf, newPhone, onScreen, PhoneObsidian, told, type Phone
 import { DialogStandIn, dialogs, pressEnter } from '../../../testing/dialog-stand-in'
 import { obsidianStandIns } from '../../../testing/obsidian-stand-ins'
 import { lend } from '../../../testing/shared-process'
+import { workHeld } from '../../../shared/held-work'
 import { useTestDom } from '../../maths-editor/test-dom'
 
 /*
@@ -106,6 +107,8 @@ describe('while sync loads', () => {
 		const chosen = choose()
 		await aWhile()
 		expect([dialogs.length, onPhone(), told]).toEqual([0, ALL, []])
+		// (Only in memory until then: an update that starts by itself waits for it.)
+		expect(workHeld()).toEqual(['a choice of what this device keeps'])
 		load()
 		await until(() => dialogs.length === 1)
 		expect(asked()).toMatch(/^This removes (at least )?3 files in Trips from this device/)
@@ -113,6 +116,7 @@ describe('while sync loads', () => {
 		expect(onPhone()).toEqual(ALL)
 		dialogs[0].press('Cancel')
 		expect([await chosen, onPhone(), obsidian.sync.engine!.deviceModes()]).toEqual([false, ALL, []])
+		expect(workHeld()).toEqual([])
 
 		await obsidian.synced()
 		const again = choose()

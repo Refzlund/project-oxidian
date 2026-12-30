@@ -7,7 +7,7 @@ import type { DeviceState } from './device-store'
 // would get the real Sharing modal (see testing/no-sharing-view.ts).
 await import('../../testing/no-sharing-view')
 const { SyncController } = await import('./index')
-const { Platform } = (await import('obsidian')) as unknown as { Platform: { isMobile?: boolean; isDesktopApp?: boolean } }
+const { Notice, Platform } = (await import('obsidian')) as unknown as { Notice: { prototype: { hide?: () => void } }; Platform: { isMobile?: boolean; isDesktopApp?: boolean } }
 
 /*
 	What the engine is made with on a phone, and on a computer.
@@ -109,4 +109,27 @@ test('a phone syncs two files at once, a computer four', async () => {
 test("a phone sends only what Oxidian's updater wrote of its own code, a computer every change", async () => {
 	expect((await madeOn(true)).ownCodeByUpdaterOnly).toBe(true)
 	expect((await madeOn(false)).ownCodeByUpdaterOnly).toBe(false)
+})
+
+test('what starts a build by itself is told of the one that sync put in place, and of how sync stands', async () => {
+	const told: string[] = []
+	const byItself = { inPlace: (version: string | null) => void told.push(`in place: ${version}`), look: () => void told.push('look'), over: () => {} }
+	SyncEngine.prototype.start = async function (this: SyncEngine) {
+		const { events } = this as unknown as { events: { emit(event: string, value: unknown): void } }
+		events.emit('self-updated', { version: '0.2.0' })
+		events.emit('status', { state: 'syncing', connected: true })
+	}
+	// (The tests' notice has nothing to hide.)
+	const notice = Notice.prototype
+	const { hide } = notice
+	notice.hide = () => {}
+	globalThis.createFragment ??= (() => ({ createSpan() {}, createEl: () => ({ addEventListener() {} }) })) as never
+	const sync = new SyncController({ ...obsidian(), updates: { byItself } } as never, { open: () => Object.assign(new MemoryStore(), { close: async () => {} }), remove: async () => {} })
+	try {
+		await sync.start()
+		expect(told).toEqual(['in place: 0.2.0', 'look'])
+	} finally {
+		await sync.stop()
+		notice.hide = hide
+	}
 })

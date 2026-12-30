@@ -3,6 +3,7 @@ import { AgentApi, type FileVersion } from '@oxidian/sync-client'
 import { describeNoteVersion, describeRestored, describeVersion } from './history-text'
 import { formatAgo } from './status-text'
 import type { SyncController } from './index'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 const KEEP_MS = 30 * 86_400_000
 
@@ -17,6 +18,7 @@ export class HistoryModal extends Modal {
 	}
 
 	async onOpen() {
+		holdsWhileOpen(this, 'a file’s versions')
 		this.titleEl.setText(`History of ${this.file.name}`)
 		const engine = this.sync.engine
 		const fileId = engine?.fileIdOf(this.file.path)
@@ -88,6 +90,7 @@ export class NoteHistoryModal extends Modal {
 	}
 
 	async onOpen() {
+		holdsWhileOpen(this, 'a note’s versions')
 		const { note } = this
 		const deleted = note instanceof TFile ? null : note
 		const title = note.path.slice(note.path.lastIndexOf('/') + 1).replace(/\.md$/i, '')

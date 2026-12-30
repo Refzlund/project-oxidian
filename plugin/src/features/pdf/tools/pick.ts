@@ -8,6 +8,7 @@
 
 import { FuzzySuggestModal, Modal, type App, type FuzzyMatch, type TFile } from 'obsidian'
 import { isHeldEnter } from '../../../shared/held-enter'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /** Picture types a PDF can hold (watermark) or a scan can start from. */
 export const pictureExtensions = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'heic', 'avif']
@@ -92,6 +93,7 @@ export function askPassword(app: App, name: string, prompt: string): Promise<str
 			modal.close()
 		})
 		modal.onClose = () => resolve(answer)
+		holdsWhileOpen(modal, 'a password being typed')
 		modal.open()
 		input.focus()
 	})

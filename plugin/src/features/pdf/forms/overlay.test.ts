@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { workHeld } from '../../../shared/held-work'
 import { doc } from '../../../testing/obsidian-dom'
 import { emptyCompanion } from '../core/companion'
 import type { Annotation, Companion } from '../core/types'
@@ -207,6 +208,18 @@ describe('typing in', () => {
 		view.input().dispatchEvent(new (doc.defaultView as unknown as { Event: typeof Event }).Event('change', { bubbles: true }))
 		expect(view.refusals()).toBe(1)
 		view.overlay.destroy()
+	})
+
+	test('a value still being typed is held, and kept as the view closes', async () => {
+		const view = viewWith([])
+		await settle()
+		view.storage().setValue('1R', { value: 'Gra' })
+		expect(workHeld()).not.toContain('a field of a form')
+		view.input().dispatchEvent(new (doc.defaultView as unknown as { Event: typeof Event }).Event('input', { bubbles: true }))
+		expect(workHeld()).toContain('a field of a form')
+		view.overlay.destroy()
+		expect(workHeld()).not.toContain('a field of a form')
+		expect(view.pdf.store.companion.annotations.map((a) => (a as { value?: unknown }).value)).toEqual(['Gra'])
 	})
 
 	test('a value typed is kept in the companion, and draws nothing again', async () => {

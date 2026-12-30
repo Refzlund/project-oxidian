@@ -7,6 +7,7 @@
 */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { workHeld } from '../../shared/held-work'
 import type { Device } from '@oxidian/protocol'
 import { withDefaults } from '../../settings/settings'
 import { DialogStandIn, dialogs, pressEnter } from '../../testing/dialog-stand-in'
@@ -233,4 +234,27 @@ describe('a yes that comes late', () => {
 		await settle(20)
 		expect([did, told]).toEqual([['remove p-bo'], ['Sync: the settings were closed before you answered, so your recovery link is still the one from before.']])
 	})
+})
+
+test('what is typed to join, a recovery link that is shown only once, and a code for a phone are held while the page has them', async () => {
+	await open('SyncSettings', { yaos: true })
+	expect(workHeld()).toEqual([])
+	const field = [...target.querySelectorAll('input')].find((input) => input.type === 'text' || input.type === '')!
+	field.value = 'https://sync.example'
+	field.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event)
+	expect(workHeld()).toEqual(['what was typed to set sync up'])
+	close()
+	expect(workHeld()).toEqual([])
+
+	await open('SyncSettings')
+	expect(workHeld()).toEqual([])
+	button('Make a new one', 'Recovery link').click()
+	await settle(20)
+	// (The question, and what it is about: it goes on if the page is closed.)
+	expect(workHeld().sort()).toEqual(['a question', 'something of sync'])
+	dialogs[0].press('Make a new one')
+	await settle(20)
+	expect(workHeld()).toEqual(['a new recovery link'])
+	close()
+	expect(workHeld()).toEqual([])
 })

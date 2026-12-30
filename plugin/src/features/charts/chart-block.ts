@@ -40,6 +40,7 @@ import type { PointInfo } from './interaction'
 import { changedRange, lineOffset } from '../drawings/format'
 import { onValuesArrived } from '../../shared/values-arrived'
 import { pluginColorHost } from '../../shared/color-host'
+import { holdsWork } from '../../shared/held-work'
 
 /** The parts of a chart that take their own pointer gestures; a double-click elsewhere edits the block. */
 const chartGestures = '.oxidian-chart-surface.can-zoom, .oxidian-chart-legend-item, .oxidian-chart-reset'
@@ -108,6 +109,7 @@ export class ChartBlock extends MarkdownRenderChild {
 			}
 		})
 		flushSync()
+		this.register(holdsWork('a chart in a note', () => this.#state.editing))
 		this.#listen(el)
 		this.#watchPrinting(el)
 		void this.#reload()

@@ -72,7 +72,7 @@ function phone({ starts = async () => true, sync = null }: { starts?: () => Prom
 	// (A device that syncs, unless the test's says otherwise.)
 	const syncs = sync && { stand: { kind: 'on' }, stop: async () => void log.push('sync stops'), hurryOwnCode: () => {}, ...sync }
 	const settings = { data: { updates: { auto: true } } }
-	const updates = new Updates({ app, manifest: { id: 'project-oxidian', version: '0.1.0', dir: DIR }, sync: syncs, settings, registerInterval: () => {} } as never)
+	const updates = new Updates({ app, manifest: { id: 'project-oxidian', version: '0.1.0', dir: DIR }, sync: syncs, settings, registerInterval: () => {}, register: () => {} } as never)
 	const text = (name: string) => new TextDecoder().decode(disk.get(`${DIR}/${name}`)?.bytes)
 	return { updates, log, disk, text, local, settings, known: () => plugins.manifests['project-oxidian'].version }
 }

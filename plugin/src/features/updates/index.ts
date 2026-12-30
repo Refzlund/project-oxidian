@@ -1,15 +1,20 @@
 import { apiVersion, Notice, Platform, requestUrl } from 'obsidian'
 import type OxidianPlugin from '../../main'
-import { olderVersion } from '@oxidian/protocol'
-import { reloadOxidian } from '../sync/self-update'
+import { manifestProtocol, olderVersion, PROTOCOL_VERSION } from '@oxidian/protocol'
+import { anythingUnsaved } from '../../shared/quit-saves'
+import { watchUse } from '../../shared/in-use'
+import { reloadBlocker, reloadOxidian } from '../sync/self-update'
 import { ObsidianVaultFs } from '../sync/vault-fs'
+import { ByItself } from './by-itself'
 import { comingText, installsByItself } from './coming'
-import { checkDue, checkPlugin, latestServer, waitingText, type CheckResult, type UpdatePorts } from './updater'
+import { checkDue, checkPlugin, IN_PLACE, latestServer, needsObsidian, waitingText, type CheckResult, type UpdatePorts } from './updater'
 import { updateServer, WORKFLOW_SOURCE, type ServerUpdateResult } from './server-updater'
 
 const LAST_CHECK = 'oxidian-last-update-check'
 /** The newer version the last check found and left to others, so the page still says so after a restart. */
 const LAST_SEEN = 'oxidian-last-update-seen'
+/** The versions that this device started by itself after sync had brought them (`ByItself`). */
+const TRIED = 'oxidian-updates-started-by-themselves'
 /** How long an update's reload waits for sync to finish what it's on. */
 const STOP_MS = 10_000
 /** How long what the person asked for waits for sync before the page says what they can do. */
@@ -30,6 +35,8 @@ interface Asker {
  */
 export class Updates {
 	last: CheckResult | null = null
+	/** Starts a build that is in place and doesn't run yet, once nobody uses Obsidian. Null on phones and tablets (see there), and before `register`. */
+	byItself: ByItself | null = null
 	private readonly listeners = new Set<() => void>()
 
 	constructor(private readonly plugin: OxidianPlugin) {}
@@ -38,8 +45,48 @@ export class Updates {
 		const { app, manifest } = this.plugin
 		const seen: unknown = app.loadLocalStorage(LAST_SEEN)
 		if (typeof seen === 'string' && olderVersion(manifest.version, seen)) this.last = { kind: 'available', version: seen, reason: null }
+		this.plugin.register(() => (this.isOff = true))
 		this.plugin.app.workspace.onLayoutReady(() => void this.checkIfDue())
 		this.plugin.registerInterval(window.setInterval(() => void this.checkIfDue(), LOOK_EVERY_MS))
+		if (!Platform.isDesktopApp) return
+		const byItself = (this.byItself = this.startsByItself())
+		this.plugin.register(() => byItself.over())
+	}
+
+	/** What `ByItself` asks of Obsidian, of sync and of the updates here. */
+	private startsByItself(): ByItself {
+		const { app, manifest, settings } = this.plugin
+		return new ByItself({
+			now: () => Date.now(),
+			every: (ms, run) => {
+				const timer = window.setInterval(run, ms)
+				return () => window.clearInterval(timer)
+			},
+			running: manifest.version,
+			allowed: () => settings.data.updates.auto,
+			stands: () => {
+				if (this.checking || this.serverRun || anythingUnsaved(this.plugin)) return 'no'
+				const { sync } = this.plugin
+				if (!sync?.device) return 'rest'
+				const { progress } = sync
+				// (This device has joined, but sync doesn't run: nothing says that all of it has reached the server.)
+				if (!progress) return 'no'
+				if (reloadBlocker(progress.state) === null) return 'rest'
+				const { failed, notTried, pullFailed, lookFailed } = progress.incomplete
+				const isWhole = !progress.first && !failed && !notTried && !pullFailed && !lookFailed && !progress.unseen?.some(({ files }) => files > 0)
+				return progress.state === 'syncing' && isWhole ? 'syncing' : 'no'
+			},
+			fits: async () => {
+				const manifest = (await this.readOwn('manifest.json')) ?? ''
+				// (Sync looks at the protocol before it puts a build in place. One that came another way would end sync here.)
+				return needsObsidian(manifest, apiVersion) === null && (!this.plugin.sync?.device || manifestProtocol(manifest) === PROTOCOL_VERSION)
+			},
+			sent: async () => (await this.plugin.sync?.engine?.flush({ waitMs: 0 }))?.done ?? false,
+			use: watchUse(this.plugin, () => Date.now()),
+			tried: () => (app.loadLocalStorage(TRIED) as string[] | null) ?? [],
+			setTried: (versions) => app.saveLocalStorage(TRIED, versions),
+			start: (version) => void this.reload(() => new Notice(`Project Oxidian updated to ${version}.`))
+		})
 	}
 
 	onChange(fn: () => void): () => void {
@@ -160,6 +207,7 @@ export class Updates {
 		this.last = result
 		this.doing = ''
 		if (result.kind === 'installed') new Notice(`Project Oxidian updated to ${result.to}.`)
+		if (result.kind === 'available' && result.reason === IN_PLACE) this.byItself?.inPlace(result.version)
 		// (The page says it too. But the person may have closed it: on a phone an update can take a while.)
 		if (who.asked && result.kind === 'failed' && result.version) new Notice(`Project Oxidian couldn't be updated to ${result.version}: ${result.message}`)
 		this.notify()
@@ -235,9 +283,22 @@ export class Updates {
 		return result
 	}
 
+	/** Oxidian's own folder. */
+	private get dir(): string {
+		const { app, manifest } = this.plugin
+		return manifest.dir ?? `${app.vault.configDir}/plugins/${manifest.id}`
+	}
+
+	/** One of Oxidian's own files as it is on the disk, or null when there is none. */
+	private async readOwn(file: string): Promise<string | null> {
+		const { adapter } = this.plugin.app.vault
+		const path = `${this.dir}/${file}`
+		return (await adapter.exists(path)) ? adapter.read(path) : null
+	}
+
 	private ports(who: Asker): UpdatePorts {
 		const { app, manifest } = this.plugin
-		const dir = manifest.dir ?? `${app.vault.configDir}/plugins/${manifest.id}`
+		const { dir } = this
 		const files = new ObsidianVaultFs(app, Platform.isDesktopApp)
 		return {
 			getJson,
@@ -260,7 +321,7 @@ export class Updates {
 				this.waiting = null
 				this.say(text)
 			},
-			read: async (file) => ((await app.vault.adapter.exists(`${dir}/${file}`)) ? app.vault.adapter.read(`${dir}/${file}`) : null),
+			read: (file) => this.readOwn(file),
 			write: async (file, text) => void (await files.write(`${dir}/${file}`, inPieces(new TextEncoder().encode(text)))),
 			reload: () => void this.reload()
 		}
@@ -269,15 +330,20 @@ export class Updates {
 	/**
 	 * Reloads Oxidian into its new files, once the old version has stopped syncing: the two never sync the same folder at once. Not
 	 * waited for longer than `STOP_MS`: what it's on may take as long as the network does.
+	 * @param started - for a reload that nobody pressed for: called once the new version has started. Switched off by the person while
+	 *   sync stops, Oxidian stays off then
 	 */
-	private async reload(): Promise<void> {
+	private async reload(started?: () => void): Promise<void> {
 		const stopped = this.plugin.sync?.stop().catch((e: unknown) => {
 			// REPORT: the reload stops it anyway.
 			console.error("Oxidian: sync didn't stop cleanly before the update's reload", e)
 		})
 		await Promise.race([stopped, new Promise((resolve) => window.setTimeout(resolve, STOP_MS))])
-		reloadOxidian(this.plugin)
+		if (!started || !this.isOff) reloadOxidian(this.plugin, started)
 	}
+
+	/** Oxidian was switched off, or is being reloaded. */
+	private isOff = false
 }
 
 const getJson = async (url: string): Promise<unknown> => (await requestUrl({ url, headers: { accept: 'application/vnd.github+json' } })).json

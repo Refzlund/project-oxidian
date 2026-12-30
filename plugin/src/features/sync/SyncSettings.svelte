@@ -23,6 +23,7 @@
 	import { DEPLOY_URL } from '@oxidian/protocol'
 	import { QUIET_DAY_CHOICES, quietLabel } from './on-demand-words'
 	import { DEVICE_PLUGIN_FILES } from '@oxidian/paths'
+	import { holdsWork, whileWorking } from '../../shared/held-work'
 
 	interface Props {
 		sync: SyncController
@@ -88,6 +89,12 @@
 		if (device) void sync.engine?.api.recovery().then((r) => (recoveryMade = r.created)).catch(() => {})
 	})
 
+	$effect(() =>
+		holdsWork('what was typed to set sync up', () => !device && (!!(server || vault || setupKey || setupLink) || link !== initial.link || personName !== initial.personName || deviceName !== initial.deviceName))
+	)
+	// (Shown only now, and the one before it is gone.)
+	$effect(() => holdsWork('a new recovery link', () => recoveryLink !== ''))
+
 	let isClosed = false
 	onDestroy(() => (isClosed = true))
 
@@ -151,7 +158,7 @@
 		if (busy) return
 		busy = true
 		try {
-			await action()
+			await whileWorking('something of sync', action)
 		} catch (e) {
 			new Notice(`Sync: ${e instanceof Error ? e.message : String(e)}`)
 		} finally {

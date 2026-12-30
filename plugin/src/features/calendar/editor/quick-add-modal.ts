@@ -27,6 +27,7 @@ import { undoNotice } from './history'
 import { cleanFolder } from './calendars-note'
 import { openEventEditor, type EditorContext } from './event-modal'
 import QuickAdd from './QuickAdd.svelte'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /** The end a quick-add line gives, or null (an hour, or the one day). */
 function quickEnd(q: QuickEvent): { day: Day; minutes: number } | null {
@@ -58,6 +59,7 @@ export class QuickAddModal extends Modal {
 	}
 
 	onOpen() {
+		holdsWhileOpen(this, 'an event being typed')
 		this.setTitle('Quick add event')
 		this.#component = mount(QuickAdd, {
 			target: this.contentEl,

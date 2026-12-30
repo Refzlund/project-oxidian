@@ -610,6 +610,25 @@ describe('a save that throws', () => {
 		expect(noticesBy.length).toBe(from)
 	})
 
+	// Mutants killed: an open spreadsheet always counts as unsaved, or never; a cell being typed doesn't.
+	test('it counts as unsaved while a cell is typed and until that is saved, and not for being open', async () => {
+		const { anythingUnsaved } = await import('../../shared/quit-saves')
+		// (What the tests before left unsaved is saved.)
+		await (await import('../../testing/quit')).quitObsidian()
+		const { view, session } = await openView({ Budget: noteText({ A1: '1' }) }, 'Budget')
+		// (Its own say alone: Obsidian's `dirty` is asked of the panes.)
+		const isUnsaved = () => anythingUnsaved({ app: { workspace: { iterateAllLeaves() {} } } } as never)
+		expect(isUnsaved()).toBe(false)
+		// (Only begun: nothing of it is in the spreadsheet yet.)
+		;(session as { editing?: unknown }).editing = { text: '2' }
+		expect(isUnsaved()).toBe(true)
+		;(session as { editing?: unknown }).editing = null
+		session.type('A2', '2')
+		expect(isUnsaved()).toBe(true)
+		await view.save()
+		expect(isUnsaved()).toBe(false)
+	})
+
 	// Mutant killed: left to the save two seconds later, which never comes.
 	test('the same, and Obsidian quits before that save: both are in the note by then', async () => {
 		const { quitObsidian } = await import('../../testing/quit')

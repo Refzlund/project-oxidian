@@ -383,10 +383,16 @@ export class SheetView extends TextFileView implements LiveHost {
 		this.register(watchSync(syncOf(this.plugin), (notice) => (this.#session.syncNotice = notice)))
 		this.register(this.plugin.settings.onChange(() => this.#applyOptions()))
 		// (Obsidian's own save as it quits knows of no cell that is still being typed.)
-		this.register(saveOnQuit(() => {
-			this.#session.commitEdit(null)
-			return this.save()
-		}))
+		this.register(
+			saveOnQuit(
+				() => {
+					this.#session.commitEdit(null)
+					return this.save()
+				},
+				// (And a change of rows or columns that waits for the other devices.)
+				() => this.#pending || !!this.#session.editing || this.#waiting !== null || this.#asked.length > 0
+			)
+		)
 	}
 
 	async onUnloadFile(file: TFile) {

@@ -6,6 +6,7 @@ import { folderPath, snippetOf, snippetPath, type Snippet } from './model'
 import type { SnippetPicture } from './picture-choice.svelte'
 import { encodePicture } from './picture-file'
 import { textElement } from './place'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -96,6 +97,7 @@ export function askTextSnippet(app: App): Promise<{ name: string; text: string }
 		let answer: { name: string; text: string } | null = null
 		class TextSnippetModal extends Modal {
 			onOpen(): void {
+				holdsWhileOpen(this, 'a snippet being written')
 				this.setTitle('New text snippet')
 				let name = 'Stamp'
 				let text = ''

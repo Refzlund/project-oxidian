@@ -452,6 +452,21 @@ describe('saving while a change arrives from elsewhere', () => {
 		expect(elementsIn(vault.disk('Sketch'))).toEqual([pin])
 	})
 
+	// Mutants killed: an open drawing always counts as unsaved, or never.
+	test('it counts as unsaved from a change until that is saved, and not for being open', async () => {
+		const { anythingUnsaved } = await import('../../shared/quit-saves')
+		// (What the tests before left unsaved is saved.)
+		await (await import('../../testing/quit')).quitObsidian()
+		const { view, session } = await openView({ Sketch: noteText([rect]) }, 'Sketch')
+		// (Its own say alone: Obsidian's `dirty` is asked of the panes.)
+		const isUnsaved = () => anythingUnsaved({ app: { workspace: { iterateAllLeaves() {} } } } as never)
+		expect(isUnsaved()).toBe(false)
+		session.edit((elements) => elements.map((el) => ({ ...el, x: 40 })))
+		expect(isUnsaved()).toBe(true)
+		await view.save()
+		expect(isUnsaved()).toBe(false)
+	})
+
 	// Mutant killed: left to the save two seconds later, which never comes.
 	test('the same, and Obsidian quits before that save: both are in the note by then', async () => {
 		const { quitObsidian } = await import('../../testing/quit')

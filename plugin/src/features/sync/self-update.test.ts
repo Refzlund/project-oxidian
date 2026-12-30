@@ -3,7 +3,7 @@ import { manifestProtocol, PROTOCOL_VERSION } from '@oxidian/protocol'
 import type { EngineEvents, SyncProgress } from '@oxidian/sync-client'
 import rootManifest from '../../../../manifest.json' with { type: 'json' }
 import pluginManifest from '../../../manifest.json' with { type: 'json' }
-import { heldText, offerSelfUpdates, reloadBlocker, updatedText, waitingText, type SelfUpdateEngine, type SelfUpdateUi } from './self-update'
+import { heldText, offerSelfUpdates, reloadBlocker, tooNewText, updatedText, waitingText, type SelfUpdateEngine, type SelfUpdateUi } from './self-update'
 
 /** A stand-in engine: tests fire its events and set its state. */
 function fakeEngine() {
@@ -29,6 +29,7 @@ function fakeUi() {
 	const shown: { text: string; reload?: () => void }[] = []
 	const ever: string[] = []
 	let reloads = 0
+	let needs: () => string | null = () => null
 	const ui: SelfUpdateUi = {
 		show(text, onReload) {
 			const entry = { text, reload: onReload }
@@ -36,9 +37,16 @@ function fakeUi() {
 			ever.push(text)
 			return { hide: () => void shown.splice(shown.indexOf(entry), 1) }
 		},
-		reload: () => void reloads++
+		reload: () => void reloads++,
+		needs: async () => needs()
 	}
-	return { ui, shown, ever, reloads: () => reloads }
+	return { ui, shown, ever, reloads: () => reloads, needsObsidian: (answer: () => string | null) => (needs = answer) }
+}
+
+/** What waits to reload by itself: only what it was told. */
+function fakeByItself() {
+	const told: string[] = []
+	return { told, inPlace: (version: string | null) => void told.push(`in place: ${version}`), look: () => void told.push('look'), over: () => void told.push('over') }
 }
 
 const oxidian = { app: {}, manifest: { id: 'project-oxidian', version: '0.1.0' } } as never
@@ -46,12 +54,37 @@ const oxidian = { app: {}, manifest: { id: 'project-oxidian', version: '0.1.0' }
 function setup() {
 	const engine = fakeEngine()
 	const screen = fakeUi()
-	const off = offerSelfUpdates(engine as unknown as SelfUpdateEngine, oxidian, screen.ui)
-	return { engine, screen, off }
+	const byItself = fakeByItself()
+	const off = offerSelfUpdates(engine as unknown as SelfUpdateEngine, oxidian, byItself, screen.ui)
+	return { engine, screen, byItself, off }
 }
 
 test('every build of Oxidian says the protocol it speaks, in both of its manifests', () => {
 	for (const manifest of [rootManifest, pluginManifest]) expect(manifestProtocol(JSON.stringify(manifest))).toBe(PROTOCOL_VERSION)
+})
+
+test('new code that needs a newer Obsidian: said without a button, and nothing waits to start it; not once a newer build is there, or the engine stopped', async () => {
+	const { engine, screen, byItself, off } = setup()
+	screen.needsObsidian(() => '1.17.0')
+	engine.fire('self-updated', { version: '0.2.0' })
+	await Bun.sleep(0)
+	expect(screen.shown).toEqual([{ text: tooNewText('0.2.0', '1.17.0', '0.1.0'), reload: undefined }])
+	expect(byItself.told).toEqual(['in place: 0.2.0', 'over'])
+	engine.fire('status', { state: 'idle', connected: true })
+	expect(screen.shown).toHaveLength(1)
+
+	engine.fire('self-updated', { version: '0.3.0' })
+	screen.needsObsidian(() => {
+		throw new Error('no such file')
+	})
+	engine.fire('self-updated', { version: '0.4.0' })
+	await Bun.sleep(0)
+	expect(screen.shown.map((m) => m.text)).toEqual([updatedText('0.4.0')])
+	screen.needsObsidian(() => '1.17.0')
+	engine.fire('self-updated', { version: '0.5.0' })
+	off()
+	await Bun.sleep(0)
+	expect(screen.shown).toEqual([])
 })
 
 test('Oxidian may reload only while sync is idle', () => {
@@ -119,6 +152,34 @@ test('an update held back is said with its reason, without a button, and leaves 
 	expect(heldText({ version: null, protocol: null, serverProtocol: 1 }, '0.1.0')).toBe(
 		"Oxidian arrived from another device but isn't put in place here: its manifest.json can't be read, so there's no telling whether it can sync. This device keeps running Oxidian 0.1.0."
 	)
+})
+
+test('what reloads by itself hears of the build, and of how sync stands each time that is said', async () => {
+	const { engine, byItself, off } = setup()
+	engine.fire('self-updated', { version: '0.2.0' })
+	engine.fire('status', { state: 'idle', connected: true })
+	// (Not within sync's own step: whatever goes wrong there would stop sync.)
+	expect(byItself.told).toEqual(['in place: 0.2.0'])
+	await Promise.resolve()
+	expect(byItself.told).toEqual(['in place: 0.2.0', 'look'])
+	// The engine ends, as when sync starts over: what waits goes on waiting.
+	off()
+	expect(byItself.told).toEqual(['in place: 0.2.0', 'look'])
+})
+
+test('Reload pressed: nothing reloads by itself any more. Held back, it still does, should nobody press again', () => {
+	const { engine, screen, byItself } = setup()
+	engine.fire('self-updated', { version: '0.2.0' })
+	engine.progress.state = 'syncing'
+	screen.shown[0].reload!()
+	expect(byItself.told).toEqual(['in place: 0.2.0'])
+	expect(screen.reloads()).toBe(0)
+
+	engine.progress.state = 'idle'
+	engine.fire('status', { state: 'idle', connected: true })
+	screen.shown[0].reload!()
+	expect(byItself.told).toEqual(['in place: 0.2.0', 'over'])
+	expect(screen.reloads()).toBe(1)
 })
 
 test('stopping takes the notices down and stops listening', () => {

@@ -1,3 +1,4 @@
+import { holdsCut } from '../../shared/held-work'
 import { chartBlock } from '../charts/block-source'
 import { calloutWithSource } from '../pdf/core/source'
 import { plotBlock } from '../plots/plot-source'
@@ -153,17 +154,22 @@ export const drawingClipboardType = 'application/x-oxidian-drawing'
 
 /** The last copy: the text put on the clipboard (line endings evened out), the elements it was made from, and their comments. */
 let lastCopy: { text: string; elements: readonly DrawingElement[]; comments: ClipboardComments | null } | null = null
+/** That one, while it is of a cut that hasn't been pasted: the menu's Paste gets only its text from the clipboard. */
+let unpasted: object | null = null
+holdsCut('shapes that were cut', () => unpasted)
 
 /**
  * The clipboard text for copied elements, remembered so pasting it into a drawing gives the elements
  * back. Their Markdown; where they have none (shapes, ink), the drawing's own form of them, which only
  * drawings read. Comment pins are left out of both; `comments` (the pins on them, with their threads'
  * lines) are remembered with the copy, for a paste into a drawing that only gets the text back.
+ * @param isCut - they go from the drawing with it
  */
-export function copyText(all: readonly DrawingElement[], links: MarkdownLinks, comments?: ClipboardComments): string {
+export function copyText(all: readonly DrawingElement[], links: MarkdownLinks, comments?: ClipboardComments, isCut = false): string {
 	const elements = canvasElements(all)
 	const text = elementsAsMarkdown(elements, links) || toClipboard(elements, comments)
 	lastCopy = { text: evenLines(text), elements, comments: comments?.pins.length ? comments : null }
+	unpasted = isCut ? lastCopy : null
 	return text
 }
 
@@ -173,10 +179,11 @@ export function copyText(all: readonly DrawingElement[], links: MarkdownLinks, c
  * own form (as copies without Markdown are). Null for any other text.
  */
 export function pastedFrom(text: string, own?: string): DrawingElement[] | null {
+	const isLast = !!lastCopy && !!text && evenLines(text) === lastCopy.text
+	if (isLast) unpasted = null
 	const fromOwn = own ? fromClipboard(own) : null
 	if (fromOwn) return fromOwn
-	if (lastCopy && text && evenLines(text) === lastCopy.text) return [...lastCopy.elements]
-	return fromClipboard(text)
+	return isLast ? [...lastCopy!.elements] : fromClipboard(text)
 }
 
 /** The comments the same paste carries (`pastedFrom`'s elements' pins and their threads' lines), or null. */

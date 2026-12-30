@@ -2,6 +2,7 @@ import { Modal, Notice, type App } from 'obsidian'
 import { ToolCancelled } from './cancelled'
 import { downloadKept, findKeptOnDemand, keptOnDemandCap, type KeptNotesReady } from './links'
 import { formatSize } from './options'
+import { holdsWhileOpen } from '../../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -99,6 +100,7 @@ function chooseForKept(app: App, count: number, bytes: number, pdfName: string):
 		buttons.createEl('button', { text: 'Skip them', cls: 'mod-warning' }).addEventListener('click', answer('skip'))
 		buttons.createEl('button', { text: 'Download and update', cls: 'mod-cta' }).addEventListener('click', answer('download'))
 		modal.onClose = () => resolve(choice)
+		holdsWhileOpen(modal, 'a question about notes kept on demand')
 		modal.open()
 	})
 }

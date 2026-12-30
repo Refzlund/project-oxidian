@@ -10,6 +10,7 @@
 	import { columnValues, filterConditions, filterRange, setColumnFilter, type FilterCondition } from './filter'
 	import type { GridView } from './grid-view.svelte'
 	import { icon, uniqueId } from './attachments'
+	import { holdsWork } from '../../shared/held-work'
 
 	let { view }: { view: GridView } = $props()
 
@@ -34,6 +35,9 @@
 
 	const listed = $derived(search.trim() ? values.filter((v) => v.text.toLowerCase().includes(search.trim().toLowerCase())) : values)
 	const needsValue = $derived(filterConditions.find((c) => c.op === op)?.needsValue ?? false)
+
+	// (There for as long as it's open.)
+	$effect(() => holdsWork('a filter being set'))
 
 	onMount(() => {
 		// Under its button, kept inside the spreadsheet: moved left or up when it would run off.

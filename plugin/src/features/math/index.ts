@@ -7,6 +7,7 @@ import { installFunction, mathjsEvaluate } from './job-function'
 import { installMathJobs, MathJobs } from './jobs'
 import { measureMathEngine, measurementText } from './measure'
 import { registerCurrencyRates } from './units/currency-service'
+import { holdsWhileOpen } from '../../shared/held-work'
 
 /*
 	──────────────────────────────
@@ -73,6 +74,7 @@ async function showMeasurement(app: App) {
 	modal.titleEl.setText('Maths engine')
 	const report = modal.contentEl.createEl('pre', { text: 'Measuring…' })
 	report.style.userSelect = 'text'
+	holdsWhileOpen(modal, 'a report on maths')
 	modal.open()
 
 	const host = new MathHost(source, browserPlatform(), limits())
