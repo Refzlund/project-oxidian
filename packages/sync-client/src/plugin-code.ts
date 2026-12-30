@@ -157,6 +157,9 @@ export function ownCodeOnServer(ctx: Ctx): Promise<Map<string, FileMeta>> {
 	return ctx.whileStarted(ctx.ownCodeThere);
 }
 
+/** The files that the plugin in `dir` can't start without. (Obsidian does without its styles.css.) */
+export const neededToStart = (dir: string): string[] => [`${dir}/main.js`, `${dir}/manifest.json`];
+
 /** @description A manifest's `version` field, or null when the text isn't JSON or has no string version. */
 export function manifestVersion(text: string): string | null {
 	try {

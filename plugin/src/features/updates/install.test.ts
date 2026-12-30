@@ -95,6 +95,17 @@ test('a release takes the place of each old file, the manifest last, then Oxidia
 	expect(notices).toEqual(['Project Oxidian updated to 0.2.0.'])
 })
 
+test("its folder is gone, and sync says whether it is still to bring what was in it: only then the release goes in", async () => {
+	for (const isExpected of [true, false]) {
+		const sync = { device: { device: {} }, serverHealth: async () => ({ protocol: 1 }), changeOwnCode: async (run: (coming: boolean, isExpected: () => boolean) => Promise<unknown>) => run(false, () => isExpected) }
+		const { updates, disk, text } = phone({ sync })
+		disk.clear()
+		expect((await updates.check(true)).kind).toBe(isExpected ? 'installed' : 'failed')
+		await Bun.sleep(5)
+		expect([disk.size, isExpected && Object.keys(release).map(text)]).toEqual(isExpected ? [3, Object.values(release)] : [0, false])
+	}
+})
+
 test("a reload that doesn't start it again is said, not dropped", async () => {
 	const errors = console.error
 	console.error = () => {}

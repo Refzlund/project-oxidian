@@ -2,7 +2,7 @@ import { pluginCodeDir } from '@oxidian/paths';
 import { manifestProtocol, PROTOCOL_VERSION, type FileMeta } from '@oxidian/protocol';
 import type { Ctx } from './context';
 import type { DiskState } from './planner';
-import { isOwnCode, keepCopy, manifestVersion, MARKS_ITS_UPDATES, ownCodeDir, tellReplaced, TO_COMPARE } from './plugin-code';
+import { isOwnCode, keepCopy, manifestVersion, MARKS_ITS_UPDATES, neededToStart, ownCodeDir, tellReplaced, TO_COMPARE } from './plugin-code';
 import type { Entry, Landing, LocalStore, Stat } from './ports';
 
 /**
@@ -102,7 +102,7 @@ export class PluginStaging {
 			this.left.delete(path);
 		}
 		for (const dir of [...this.placing]) {
-			if (this.leftIn(dir).length) continue;
+			if ((await this.missingFrom(dir)).length) continue;
 			try {
 				await this.place(dir, this.stagedIn(dir));
 			} catch (e) {
@@ -250,7 +250,7 @@ export class PluginStaging {
 
 	/**
 	 * Puts each plugin's staged files in place, all of them in a row, unless one of its code files still waits to be
-	 * fetched: then the whole plugin waits for the next try.
+	 * fetched: then the whole plugin waits for the next try (but see `missingFrom`).
 	 * @param waiting - the code files of the plugin in a folder that still have to come down (those left from before a
 	 *   restart needn't be among them)
 	 */
@@ -261,7 +261,7 @@ export class PluginStaging {
 		for (const dir of [...this.held.keys()]) if (!dirs.has(dir)) this.held.delete(dir);
 		for (const dir of dirs) {
 			const paths = this.stagedIn(dir);
-			const missing = [...new Set([...waiting(dir), ...this.leftIn(dir)])];
+			const missing = await this.missingFrom(dir, waiting(dir));
 			if (missing.length) {
 				if (this.hold(dir)) this.tell(dir, missing.filter((path) => !this.staged.has(path)).sort(), 'fetch');
 				continue;
@@ -320,7 +320,7 @@ export class PluginStaging {
 			}
 			todo.push(path);
 		}
-		if (this.leftIn(dir).length) return;
+		if (paths.some((path) => this.left.has(path))) return;
 
 		this.placing.add(dir);
 		await this.savePlacing();
@@ -445,6 +445,17 @@ export class PluginStaging {
 		return [...this.staged.keys()].filter((path) => pluginCodeDir(path, this.ctx.configDir) === dir);
 	}
 
+	/**
+	 * What the plugin in `dir` waits for, of its files in `waiting` and those left from before: over a version that is in place, all of them.
+	 * → KEY: where none is that could start, only what it can't start without. Kept back for its styles.css, a plugin would be nowhere on this
+	 *   device for as long as that doesn't come; and once Obsidian is closed, Oxidian itself could fetch nothing any more.
+	 */
+	private async missingFrom(dir: string, waiting: readonly string[] = []): Promise<string[]> {
+		const missing = [...new Set([...waiting, ...this.leftIn(dir)])];
+		if (!missing.length || (await isStartable(this.ctx, dir))) return missing;
+		return missing.filter((path) => neededToStart(dir).includes(path));
+	}
+
 	/** The code files of the plugin in `dir` that were staged once and must be fetched again. */
 	private leftIn(dir: string): string[] {
 		return [...this.left.keys()].filter((path) => pluginCodeDir(path, this.ctx.configDir) === dir);
@@ -507,6 +518,12 @@ export async function ownCodeReplaced(store: LocalStore, configDir: string, aske
 	await store.set(PLACING, ((await store.get<string[]>(PLACING)) ?? []).filter((dir) => dir !== ownCodeDir({ configDir })));
 	if (asked) await store.set(TO_COMPARE, true);
 	await store.delete(MARKS_ITS_UPDATES);
+}
+
+/** Whether the plugin in `dir` has on this disk what it can't start without. */
+export async function isStartable({ fs }: Pick<Ctx, 'fs'>, dir: string): Promise<boolean> {
+	for (const path of neededToStart(dir)) if (!(await fs.stat(path))) return false;
+	return true;
 }
 
 /** A plugin's code files with its manifest last (see `PluginStaging`: stopped before it, the plugin still loads). */

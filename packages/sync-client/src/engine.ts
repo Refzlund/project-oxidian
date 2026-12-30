@@ -1,7 +1,7 @@
 import { ERROR_MESSAGES, isErrorCode, laneFolders, LIMITS, olderVersion, randomId, SyncError, type AgentsGet, type CommitOp, type CommitResult, type Claim, type ErrorCode, type FileId, type FileMeta, type FoldersState, type Level, type LogEntry, type OthersSee, type PersonNotice, type SubscriptionSpec } from '@oxidian/protocol';
 import { mendWrites, ofAWrite, PART, waitsBeside } from './cut-short';
-import { clearOwnCopies, isOwnCode, ownCodeDir, OwnUpdates, runsOxidian } from './plugin-code';
-import { PluginStaging } from './plugin-staging';
+import { clearOwnCopies, isOwnCode, neededToStart, ownCodeDir, OwnUpdates, runsOxidian } from './plugin-code';
+import { isStartable, PluginStaging } from './plugin-staging';
 import { conflictName, deviceFilesOf, foldPath, isText, pluginCodeDir, syncs } from '@oxidian/paths';
 import { AgentApi } from './agent-api';
 import { atServer, type AskedAlong, type AtServer, type ByteHash, type InTheWay } from './at-server';
@@ -6219,16 +6219,33 @@ export class SyncEngine {
 
 	/**
 	 * Whether some files inside a folder (those `only` picks, if given) still have to come down or be sent: they failed
-	 * and wait for the next pass, or the server's version of them waits for Wi-Fi.
+	 * and wait for the next pass, the server's version of them waits for Wi-Fi, or they are to come down anew (`TO_FETCH`).
 	 */
 	waitingUnder(dir: string, only: (path: string) => boolean = () => true): boolean {
 		const under = dir.endsWith('/') ? dir : dir + '/';
-		return this.waitingPaths().some((p) => p.startsWith(under) && only(p));
+		return [...this.waitingPaths(), ...this.comingAnew(under.slice(0, -1))].some((p) => p.startsWith(under) && only(p));
 	}
 
-	/** Every path that waits (see `waitingUnder`), some more than once. */
+	/** Every path that waits (see `waitingUnder`), some more than once, but for what comes down anew (`comingAnew`). */
 	private waitingPaths(): string[] {
 		return [...this.progressOf.failed.keys(), ...[...this.retryRemote.values()].map((k) => k.replace(/^hidden:/, '')), ...this.wifiPaths.values()];
+	}
+
+	/**
+	 * What is to come down anew inside a folder and isn't here: each file that the server failed over, and what it hasn't been asked about yet. One
+	 * whose place is filled counts as here, and so does one in staging: it goes in with its plugin, as soon as nothing else of that is missing.
+	 * Of a plugin only what it can't start without: the version in place, if any, is without the rest too.
+	 * → KEY: without these, a plugin whose main.js is still to come would be put in place without it, and Oxidian itself wouldn't start any more.
+	 * @param dir - the folder; where the server hasn't said yet what is in it, it's taken for a plugin's
+	 */
+	private comingAnew(dir: string): string[] {
+		const parts = [...this.notAsked.keys()];
+		const unknown = parts.some((part) => within(dir, part)) ? neededToStart(dir) : [];
+		const isNeeded = (path: string) => {
+			const plugin = pluginCodeDir(path, this.ctx.configDir);
+			return plugin === null || neededToStart(plugin).includes(path);
+		};
+		return [...this.toCome.values(), ...parts, ...unknown].filter((path) => within(path, dir) && isNeeded(path) && !this.tree.get(path) && !this.ctx.staging!.has(path));
 	}
 
 	/**
@@ -6245,25 +6262,31 @@ export class SyncEngine {
 	 *   newer by number (`OwnUpdates.overVaults`), so nothing older is put back over it; else the vault's still comes.
 	 * → KEY: that is found out before sync next does anything about these files (`settleOwnCode`), and not here: the server may
 	 *   give no answer now, and Oxidian is about to be reloaded, which waits for this engine's end.
+	 * → KEY: where no build is in place that could start, and the vault's is still to come, it's done as if `asked`: that one may never come,
+	 *   and once Obsidian is closed there is no Oxidian here to fetch it.
 	 * @param run - `coming`: another build is on its way here from the vault and hasn't gone in yet, so whatever `run`
-	 *   wrote would only be replaced by it (never when `asked`)
+	 *   wrote would only be replaced by it (never when `asked`). `isExpected`: whether sync is to put these files here, now: only
+	 *   then is a folder without them no sign that Oxidian was uninstalled
 	 * @param asked - the person asked for it, just now
 	 * @returns what `run` returns
 	 * @throws what `run` throws, or loading the engine; and when sync stopped before its turn came: Oxidian may have been
 	 *   uninstalled meanwhile, and nothing may be written back into its folder
 	 */
-	changeOwnCode<T>(run: (coming: boolean) => Promise<T>, asked = false): Promise<T> {
+	changeOwnCode<T>(run: (coming: boolean, isExpected: () => boolean) => Promise<T>, asked = false): Promise<T> {
 		return new Promise((resolve, reject) => {
 			const take = async () => {
-				const { asked } = turn;
 				try {
 					await this.ready;
 					if (!this.started) throw new Error('Sync stopped on this device before Oxidian could be updated.');
 					const dir = ownCodeDir(this.ctx);
 					const known = this.tree.all().map((rec) => rec.path).filter((path) => isOwnCode(this.ctx, path));
-					const goesIn = asked || this.onlyReads(known);
 					const onItsWay = this.ctx.staging!.coming(dir) || this.waitingUnder(dir, (p) => pluginCodeDir(p, this.ctx.configDir) !== null);
-					const { result, changed } = await this.ctx.ownUpdates!.during(() => run(onItsWay && !goesIn), asked);
+					// (Staged, but for another protocol, it isn't on its way, and still nobody uninstalled anything.)
+					const isMissing = (onItsWay || neededToStart(dir).some((path) => this.ctx.staging!.has(path))) && !(await isStartable(this.ctx, dir));
+					// (Any file of it that comes down anew is unknown here: what was put in its place would give way to the vault's, among files of a newer build.)
+					const asked = turn.asked || isMissing || [...this.toCome.values(), ...this.notAsked.keys()].some((path) => within(path, dir) || within(dir, path));
+					const goesIn = asked || this.onlyReads(known);
+					const { result, changed } = await this.ctx.ownUpdates!.during(() => run(onItsWay && !goesIn, () => isMissing && this.started), asked);
 					if (goesIn && changed) await this.lookAgainAtOwnCode(dir);
 					// (Also with a build known in full, and none on its way: a newer one may be in the log, not read yet.)
 					if (asked && changed) this.ownCodeSettled = false;
@@ -6830,7 +6853,8 @@ export class SyncEngine {
 				}
 			}
 		});
-		await this.ports.store.set(TO_FETCH, [...left]);
+		// (Stopped, the list stays as it is: the engine started next may have added to it.)
+		if (this.started) await this.ports.store.set(TO_FETCH, [...left]);
 		this.notAsked.clear();
 		this.toCome = toCome;
 		this.onlyGits = onlyGits ? state(left) : null;
@@ -9154,7 +9178,7 @@ export class SyncEngine {
 			// (Of files that are missing together, the first may be staged while the next one's look is still to come. So may one be that was
 			// saved here just as its new version was to be fetched: it's looked at once more.)
 			const toLookAt = [...this.lookedAtNow, ...this.again].filter((p) => !this.ctx.staging!.has(p));
-			await this.ctx.staging!.flush((dir) => [...this.waitingPaths(), ...toLookAt].filter((p) => pluginCodeDir(p, this.ctx.configDir) === dir));
+			await this.ctx.staging!.flush((dir) => [...this.waitingPaths(), ...this.comingAnew(dir), ...toLookAt].filter((p) => pluginCodeDir(p, this.ctx.configDir) === dir));
 		} catch (e) {
 			this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
 		}

@@ -698,7 +698,7 @@ export class SyncController {
 				new Notice(
 					reason === 'write'
 						? `Sync: the update of plugin "${plugin}" can't be put in place: ${files.join(', ')} can't be written on this device (read-only, or open in another program?). It keeps running its old version here until then.`
-						: `Sync: the update of plugin "${plugin}" is waiting${files.length ? ` for ${files.join(', ')}` : ''}, which hasn't synced to this device yet. It keeps running its old version here until then. See Settings → Oxidian → Sync → Status.`
+						: `Sync: the update of plugin "${plugin}" is waiting${files.length ? ` for ${files.join(', ')}` : ''}, which hasn't synced to this device yet. If an old version of it is here, that keeps running until then. See Settings → Oxidian → Sync → Status.`
 				)
 			),
 			engine.on('notice', (notice) => new Notice(personNoticeText(notice), 0)),
@@ -1327,7 +1327,7 @@ export class SyncController {
 	 * @throws what `run` throws, or that sync hasn't started yet (it starts with Oxidian: nothing may change the files it
 	 *   is about to look at)
 	 */
-	async changeOwnCode<T>(run: (coming: boolean) => Promise<T>, asked = false): Promise<T> {
+	async changeOwnCode<T>(run: (coming: boolean, isExpected: () => boolean) => Promise<T>, asked = false): Promise<T> {
 		if (this.engine) return this.engine.changeOwnCode(run, asked)
 		if (this.startProblem === null && !this.held) throw new Error("Sync isn't running on this device yet.")
 		const done = this.changeWithoutSync(run, asked)
@@ -1347,12 +1347,12 @@ export class SyncController {
 	/** Oxidian's own files are being replaced while no sync runs here. */
 	private replacing: Promise<void> | null = null
 
-	private async changeWithoutSync<T>(run: (coming: boolean) => Promise<T>, asked: boolean): Promise<T> {
+	private async changeWithoutSync<T>(run: (coming: boolean, isExpected: () => boolean) => Promise<T>, asked: boolean): Promise<T> {
 		const { adapter, configDir } = this.plugin.app.vault
 		// (The updater writes it last, whatever else changed.)
 		const manifest = `${configDir}/plugins/${this.plugin.manifest.id}/manifest.json`
 		const before = await adapter.stat(manifest)
-		const result = await run(false)
+		const result = await run(false, () => false)
 		if (!sameStat(await adapter.stat(manifest), before)) await this.ownCodeReplaced(asked)
 		return result
 	}

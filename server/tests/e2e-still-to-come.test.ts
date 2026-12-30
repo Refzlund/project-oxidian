@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { MOBILE_DATA_DEFAULTS, type MobileDataLimits } from '@oxidian/protocol';
+import { MOBILE_DATA_DEFAULTS, OXIDIAN_PLUGIN_ID, PROTOCOL_VERSION, type MobileDataLimits } from '@oxidian/protocol';
 import { SyncEngine, within, type Ports, type SyncProgress } from '@oxidian/sync-client';
 import { joinAgent, makeAgent } from './agent-harness';
+import { checkPlugin } from '../../plugin/src/features/updates/updater';
 import { offline, online, until, World, type JoinOptions, type TestDevice } from './harness';
 
 /**
@@ -450,4 +451,296 @@ test('the vault was emptied, and something else was at the place of a file for a
 	net.fails = null;
 	await here.engine.syncNow();
 	expect([await said(here), here.fs.text('Else/e.md')]).toEqual([IN_SYNC, 'e\n']);
+});
+
+describe('code of plugins that comes down anew goes in with all that it needs to start, or not at all', () => {
+	const PLUGINS = '.obsidian/plugins';
+	const OWN = `${PLUGINS}/${OXIDIAN_PLUGIN_ID}`;
+	const OTHER = `${PLUGINS}/another`;
+	const build = (version: string) => ({
+		'manifest.json': JSON.stringify({ id: OXIDIAN_PLUGIN_ID, version, oxidianProtocol: PROTOCOL_VERSION }),
+		'main.js': `main ${version}`,
+		'styles.css': `.v${version}{}`
+	});
+	const putBuild = (d: TestDevice, version: string, dirs = [OWN, OTHER]) => {
+		for (const dir of dirs) for (const [file, text] of Object.entries(build(version))) d.fs.put(`${dir}/${file}`, text);
+	};
+
+	/** Two computers of one person with the same two plugins, one of them Oxidian. `net.over`: the server fails over every file with this in it. */
+	async function withPlugins() {
+		world = new World();
+		const ada = await world.setup('Ada');
+		await online(ada);
+		putBuild(ada, '0.1.0');
+		ada.fs.put('a.md', 'a\n');
+		await world.settle(2);
+		const net = { over: null as string | null, noList: false };
+		const failed = () => Response.json({ error: 'server-error', message: 'The server had a problem.' }, { status: 500 });
+		const answers = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (net.noList && LIST.test(String(input))) return failed();
+			const res = await fetch(input, init);
+			if (net.over === null || !String(input).includes('/chunks/') || (init?.method ?? 'GET') !== 'GET') return res;
+			const bytes = await res.arrayBuffer();
+			return new TextDecoder().decode(bytes).includes(net.over) ? failed() : new Response(bytes, { status: res.status, headers: res.headers });
+		}) as typeof fetch;
+		const here = await world.join(await ada.engine.api.invite('device'), 'Ada', 'Computer', undefined, { fetch: answers });
+		await online(here);
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER)]).toEqual([build('0.1.0'), build('0.1.0')]);
+		return { ada, here, net, told: tells(here) };
+	}
+	/** The files of a plugin that are in place. */
+	const at = (d: TestDevice, dir: string) => Object.fromEntries([...d.fs.files.keys()].filter((path) => path.startsWith(`${dir}/`)).map((path) => [path.slice(dir.length + 1), d.fs.text(path)]));
+	/** What the device says from now on of a new Oxidian in place. */
+	const tells = (d: TestDevice) => {
+		const told: unknown[] = [];
+		d.engine.on('self-updated', ({ version }) => told.push(version));
+		return told;
+	};
+	/** Another program takes the vault's files away, and the person has them brought back. */
+	const emptiedAndBack = async (d: TestDevice) => {
+		for (const path of [...d.fs.files.keys()]) if (!path.startsWith('.oxidian/')) d.fs.files.delete(path);
+		await d.engine.syncNow();
+		await d.engine.bringBack();
+		await d.engine.syncNow();
+	};
+
+	test("Oxidian's own main.js is the one that the server fails over, and another plugin's: nothing of either is put in place or told of until it's here", async () => {
+		const { here, net, told } = await withPlugins();
+		net.over = 'main 0.1.0';
+		await emptiedAndBack(here);
+		await here.engine.syncNow();
+		expect(await said(here)).toMatchObject({ state: 'incomplete', toCome: 2, failed: 0 });
+		expect([at(here, OWN), at(here, OTHER), told]).toEqual([{}, {}, []]);
+		expect([OWN, OTHER].map((dir) => here.engine.waitingUnder(dir))).toEqual([true, true]);
+		expect(here.fs.text('a.md')).toBe('a\n');
+
+		net.over = null;
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER), told]).toEqual([build('0.1.0'), build('0.1.0'), ['0.1.0']]);
+		// (By now, not only once the server has been asked again.)
+		expect([OWN, OTHER].map((dir) => here.engine.waitingUnder(dir))).toEqual([false, false]);
+		await here.engine.syncNow();
+		expect([await said(here), told]).toEqual([IN_SYNC, ['0.1.0']]);
+	}, 30_000);
+
+	test('nor over a restart, before the server has been asked again which files it has there', async () => {
+		const { here, net } = await withPlugins();
+		net.over = 'main 0.1.0';
+		await emptiedAndBack(here);
+		await offline(here);
+		here.engine = new SyncEngine((here.engine as unknown as { ports: Ports }).ports);
+		const told = tells(here);
+		net.noList = true;
+		await online(here);
+		await here.engine.syncNow();
+		expect(await said(here)).toMatchObject({ state: 'incomplete', toCome: null });
+		expect([at(here, OWN), at(here, OTHER), told, here.engine.waitingUnder(OWN)]).toEqual([{}, {}, [], true]);
+		net.noList = false;
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER), told]).toEqual([{}, {}, []]);
+		net.over = null;
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER), told]).toEqual([build('0.1.0'), build('0.1.0'), ['0.1.0']]);
+	}, 30_000);
+
+	test("a folder with plugins in it is kept again, and the server doesn't say what is in it: what comes of them another way waits, and that is told", async () => {
+		const { ada, here, net, told } = await withPlugins();
+		const waits: unknown[] = [];
+		here.engine.on('plugin-waiting', (e) => waits.push(e));
+		await here.engine.setDeviceMode(PLUGINS, 'skip');
+		await here.engine.syncNow();
+		expect(at(here, OTHER)).toEqual({});
+		net.noList = true;
+		await here.engine.setDeviceMode(PLUGINS, null);
+		// Its main.js stays as it was: the log, which this device goes on reading, doesn't name it.
+		for (const file of ['manifest.json', 'styles.css'] as const) ada.fs.put(`${OTHER}/${file}`, build('0.2.0')[file]);
+		await ada.engine.syncNow();
+		for (let i = 0; i < 6; i++) await here.engine.syncNow();
+		expect(await said(here)).toMatchObject({ state: 'incomplete', toCome: null, failed: 0 });
+		expect([at(here, OTHER), here.engine.waitingUnder(OTHER)]).toEqual([{}, true]);
+		expect(waits).toEqual([{ plugin: 'another', files: ['main.js'], reason: 'fetch' }]);
+		net.noList = false;
+		await here.engine.syncNow();
+		expect(at(here, OTHER)).toEqual({ ...build('0.2.0'), 'main.js': 'main 0.1.0' });
+		expect([at(here, OWN), told, here.engine.waitingUnder(OTHER)]).toEqual([build('0.1.0'), ['0.1.0'], false]);
+		expect(await said(here)).toEqual(IN_SYNC);
+	}, 30_000);
+
+	test('the server never says which files it has there: a new version of a plugin that the log brings whole goes in, and so does one that changes only some of it', async () => {
+		const { ada, here, net, told } = await withPlugins();
+		net.noList = true;
+		await emptiedAndBack(here);
+		expect([await said(here), at(here, OWN), told]).toMatchObject([{ state: 'incomplete', toCome: null }, {}, []]);
+		putBuild(ada, '0.2.0');
+		await ada.engine.syncNow();
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER), told]).toEqual([build('0.2.0'), build('0.2.0'), ['0.2.0']]);
+		const next = { ...build('0.3.0'), 'styles.css': build('0.2.0')['styles.css'] };
+		for (const [file, text] of Object.entries(next)) ada.fs.put(`${OWN}/${file}`, text);
+		await ada.engine.syncNow();
+		await here.engine.syncNow();
+		expect([at(here, OWN), told, here.engine.waitingUnder(OWN)]).toEqual([next, ['0.2.0', '0.3.0'], false]);
+	}, 30_000);
+
+	test('one file never comes: what is in place of other plugins goes on being updated, and the next version of that plugin goes in without the old file', async () => {
+		const { ada, here, net, told } = await withPlugins();
+		for (const file of Object.keys(build('0.1.0'))) here.fs.files.delete(`${OWN}/${file}`);
+		net.over = 'main 0.1.0';
+		await here.engine.syncNow();
+		await here.engine.bringBack();
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER)]).toEqual([{}, build('0.1.0')]);
+		putBuild(ada, '0.2.0', [OTHER]);
+		await ada.engine.syncNow();
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER), told]).toEqual([{}, build('0.2.0'), []]);
+		putBuild(ada, '0.3.0', [OWN]);
+		await ada.engine.syncNow();
+		await here.engine.syncNow();
+		expect([at(here, OWN), told]).toEqual([build('0.3.0'), ['0.3.0']]);
+		await here.engine.syncNow();
+		expect(await said(here)).toEqual(IN_SYNC);
+	}, 30_000);
+
+	/** What the server fails over, for each file of a build. */
+	const only = { 'main.js': 'main 0.1.0', 'manifest.json': '"version":"0.1.0"', 'styles.css': '.v0.1.0{}' };
+	/** (A main.js under 100 characters is no release to the updater.) */
+	const release = { ...build('0.2.0'), 'main.js': 'main 0.2.0'.padEnd(120) };
+	const UNINSTALLED = { kind: 'failed' as const, message: 'Oxidian was uninstalled before its update could go in.', version: '0.2.0' };
+	/** Oxidian's updater on that device looks for a new release, and finds 0.2.0. `atTurn`: what happens as it has its turn. */
+	const check = (d: TestDevice, asked: boolean, atTurn = () => {}) =>
+		checkPlugin(
+			{
+				getJson: async () => ({ tag_name: '0.2.0', assets: Object.keys(release).map((name) => ({ name, browser_download_url: name })) }),
+				getText: async (name) => release[name as keyof typeof release],
+				id: OXIDIAN_PLUGIN_ID,
+				version: '0.1.0',
+				appVersion: '1.15.1',
+				installsByItself: async () => true,
+				serverProtocol: async () => PROTOCOL_VERSION,
+				alone: (run, by) => d.engine.changeOwnCode((coming, isExpected) => (atTurn(), run(coming, isExpected)), by),
+				waits: () => {},
+				read: async (file) => (d.fs.files.has(`${OWN}/${file}`) ? d.fs.text(`${OWN}/${file}`)! : null),
+				write: async (file, text) => void d.fs.put(`${OWN}/${file}`, text),
+				reload: () => {},
+				progress: () => {}
+			},
+			() => asked
+		);
+
+	test('only its styles.css never comes: the rest goes in, also of its next version, and is there after a restart; the styles follow once they come', async () => {
+		const { ada, here, net, told } = await withPlugins();
+		const { 'styles.css': styles, ...rest } = build('0.1.0');
+		net.over = only['styles.css'];
+		await emptiedAndBack(here);
+		expect([at(here, OWN), at(here, OTHER), told]).toEqual([rest, rest, ['0.1.0']]);
+		expect([OWN, OTHER].map((dir) => here.engine.waitingUnder(dir))).toEqual([false, false]);
+		expect(await said(here)).toMatchObject({ state: 'incomplete', toCome: 2, failed: 0 });
+
+		const { 'styles.css': _, ...next } = build('0.3.0');
+		for (const [file, text] of Object.entries(next)) ada.fs.put(`${OWN}/${file}`, text);
+		await ada.engine.syncNow();
+		await here.engine.syncNow();
+		expect([at(here, OWN), told]).toEqual([next, ['0.1.0', '0.3.0']]);
+
+		await offline(here);
+		here.engine = new SyncEngine((here.engine as unknown as { ports: Ports }).ports);
+		await online(here);
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER)]).toEqual([next, rest]);
+		net.over = null;
+		await here.engine.syncNow();
+		expect([at(here, OWN), at(here, OTHER), await said(here)]).toEqual([{ ...next, 'styles.css': styles }, build('0.1.0'), IN_SYNC]);
+		await ada.engine.syncNow();
+		expect(at(ada, OWN)).toEqual(at(here, OWN));
+	}, 30_000);
+
+	for (const file of ['styles.css', 'main.js', 'manifest.json'] as const) for (const asked of [true, false]) {
+		test(`${file} of Oxidian's never comes, and there is a new release: it goes in ${asked ? 'as the person asks for it' : 'by itself'}, and to the vault`, async () => {
+			const { ada, here, net } = await withPlugins();
+			net.over = only[file];
+			await emptiedAndBack(here);
+			expect(Object.keys(at(here, OWN)).sort()).toEqual(file === 'styles.css' ? ['main.js', 'manifest.json'] : []);
+			// Also after a restart, before the server has said which files it has there.
+			if (file === 'main.js') {
+				await offline(here);
+				here.engine = new SyncEngine((here.engine as unknown as { ports: Ports }).ports);
+				net.noList = true;
+				await online(here);
+				await here.engine.syncNow();
+			}
+			expect(await check(here, asked)).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' });
+			expect(at(here, OWN)).toEqual(release);
+			net.noList = false;
+			for (let i = 0; i < 2; i++) await here.engine.syncNow();
+			expect(at(here, OWN)).toEqual(release);
+			net.over = null;
+			await world.settle(2);
+			expect([at(here, OWN), at(ada, OWN), at(here, OTHER), await said(here)]).toEqual([release, release, build('0.1.0'), IN_SYNC]);
+			expect([...here.events, ...ada.events].filter((e) => e.type === 'conflict')).toEqual([]);
+		}, 30_000);
+	}
+
+	test("uninstalled for real, nothing is written back: sync isn't to bring anything there, or it stops, with a file still to come too", async () => {
+		const { here, net } = await withPlugins();
+		for (const asked of [true, false]) {
+			// (Its folder goes in the very turn. Before sync looks again, it knows of nothing that is to come.)
+			expect(await check(here, asked, () => Object.keys(release).forEach((file) => here.fs.files.delete(`${OWN}/${file}`)))).toEqual(UNINSTALLED);
+			expect(at(here, OWN)).toEqual({});
+			await here.engine.syncNow();
+			expect(at(here, OWN)).toEqual(build('0.1.0'));
+		}
+		net.over = only['main.js'];
+		await emptiedAndBack(here);
+		let stopped: Promise<unknown> = Promise.resolve();
+		for (const asked of [true, false]) {
+			expect(await check(here, asked, () => void (stopped = offline(here)))).toEqual(UNINSTALLED);
+			await stopped;
+			expect(at(here, OWN)).toEqual({});
+			expect((await check(here, asked)).kind).toBe('failed');
+			expect(at(here, OWN)).toEqual({});
+			here.engine = new SyncEngine((here.engine as unknown as { ports: Ports }).ports);
+			await online(here);
+			await here.engine.syncNow();
+		}
+	}, 30_000);
+
+	test('Obsidian is closed as a plugin is put where none was, and its styles.css is lost from what waits: the rest goes in at the next start, without the network', async () => {
+		const { ada, here } = await withPlugins();
+		await offline(here);
+		const { store } = (here.engine as unknown as { ports: Ports }).ports;
+		const { files } = await ada.engine.api.snapshot();
+		const { 'styles.css': _, ...rest } = build('0.1.0');
+		for (const file of Object.keys(only)) here.fs.files.delete(`${OWN}/${file}`);
+		for (const [file, text] of Object.entries(rest)) here.fs.put(`.oxidian/staging/${OWN}/${file}`, text);
+		await store.set('staged-plugins', Object.keys(only).map((file) => `${OWN}/${file}`));
+		await store.set('staged-plugin-files', Object.fromEntries(files.filter(({ path }) => path.startsWith(OWN)).map((remote) => [remote.path, { remote, seen: { exists: false } }])));
+		await store.set('placing-plugins', [OWN]);
+		here.engine = new SyncEngine((here.engine as unknown as { ports: Ports }).ports);
+		here.online = false;
+		await here.engine.start();
+		expect(at(here, OWN)).toEqual(rest);
+		await online(here);
+		await here.engine.syncNow();
+		expect([at(here, OWN), await said(here)]).toEqual([build('0.1.0'), IN_SYNC]);
+	}, 30_000);
+});
+
+test('sync that is stopped while files come down leaves their list to the one that is started next', async () => {
+	const { here, net } = await deviceWithout('person');
+	const { store } = (here.engine as unknown as { ports: Ports }).ports;
+	let goOn = () => {};
+	const held = new Promise<void>((resolve) => (goOn = resolve));
+	let isAsked = false;
+	net.before = { url: /\/chunks\//, run: () => ((isAsked = true), held) };
+	const kept = here.engine.setDeviceMode('Work', null);
+	await until(() => isAsked);
+	const stopped = here.engine.stop();
+	here.online = false;
+	// (Listed by the next one meanwhile: a reload doesn't wait for this one for ever.)
+	await store.set('device-to-fetch', ['Work', 'Else/e.md']);
+	goOn();
+	await Promise.all([kept.catch(() => null), stopped]);
+	expect(await store.get<string[]>('device-to-fetch')).toEqual(['Work', 'Else/e.md']);
 });

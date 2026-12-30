@@ -145,7 +145,8 @@ describe("the controller and the engine's database", () => {
 		await store.set(MARKS_ITS_UPDATES, {})
 		const ran: boolean[] = []
 		const manifest = '.obsidian/plugins/project-oxidian/manifest.json'
-		const update = (text = 'the new build', asked = false) => sync.changeOwnCode(async (coming) => (ran.push(coming), void env.disk.set(manifest, text)), asked)
+		// (No build is on its way, and none is to come: an empty folder means that Oxidian was uninstalled.)
+		const update = (text = 'the new build', asked = false) => sync.changeOwnCode(async (coming, isExpected) => (ran.push(coming || isExpected()), void env.disk.set(manifest, text)), asked)
 		env.disk.set(manifest, 'the old')
 		expect(((await quietly(update)) as Error).message).toBe("Sync isn't running on this device yet.")
 		expect(ran).toEqual([])

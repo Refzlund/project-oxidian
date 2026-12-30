@@ -187,10 +187,36 @@ test("a build went in from the vault while it waited for its turn: the release g
 	}
 })
 
+test("no build that could start is in the folder, and sync is still to bring it: that isn't an uninstall, and the release goes in, by itself too", async () => {
+	for (const asked of [byHand, byItself]) {
+		const { p, disk, reloads } = ports()
+		disk.clear()
+		p.alone = (run) => run(false, () => true)
+		expect(await checkPlugin(p, asked)).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
+		expect([[...disk.keys()].sort(), reloads()]).toEqual([['main.js', 'manifest.json', 'styles.css'], 1])
+	}
+})
+
+test('a manifest without its main.js, as new as the release or newer: nothing is reloaded into that, the release goes in over it', async () => {
+	for (const there of ['0.2.0', '0.3.0']) for (const when of ['before', 'meanwhile']) for (const asked of [byHand, byItself]) {
+		const { p, written, disk } = ports()
+		const goes = () => (disk.delete('main.js'), disk.set('manifest.json', JSON.stringify({ id: 'project-oxidian', version: there })))
+		if (when === 'before') goes()
+		p.alone = (run) => (goes(), run(false))
+		const reloaded: unknown[] = []
+		p.reload = () => void reloaded.push([...disk.keys()].sort())
+		expect(await checkPlugin(p, asked)).toEqual({ kind: 'installed', from: '0.1.0', to: '0.2.0' })
+		expect([written.length, reloaded]).toEqual([3, [['main.js', 'manifest.json', 'styles.css']]])
+	}
+})
+
 test('uninstalled while it downloaded: its folder is not written back', async () => {
 	const { p, written, disk, reloads } = ports()
 	p.alone = (run) => (disk.clear(), run(false))
 	expect(await checkPlugin(p, byHand)).toEqual({ kind: 'failed', message: 'Oxidian was uninstalled before its update could go in.', version: '0.2.0' })
+	// Sync could have brought the files, and stopped just now.
+	p.alone = (run) => run(false, () => false)
+	expect((await checkPlugin(p, byHand)).kind).toBe('failed')
 	expect([written, reloads()]).toEqual([[], 0])
 })
 

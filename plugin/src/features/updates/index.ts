@@ -313,7 +313,7 @@ export class Updates {
 			},
 			serverProtocol: async () => (await this.plugin.sync?.serverHealth())?.protocol ?? null,
 			alone: (run, asked) => {
-				const turn = (coming: boolean) => (this.begins(), run(coming))
+				const turn = (coming: boolean, isExpected?: () => boolean) => (this.begins(), run(coming, isExpected))
 				return this.plugin.sync?.device ? this.plugin.sync.changeOwnCode(turn, asked) : turn(false)
 			},
 			waits: (version) => this.waits(version, who),

@@ -28,10 +28,11 @@ export interface UpdatePorts {
 	/**
 	 * Runs `run`, which writes the plugin's own files, while nothing else does: on a device that syncs, sync puts new
 	 * builds in the same folder (see `SyncEngine.changeOwnCode`).
-	 * @param run - `coming`: a build from the vault is on its way to this device and goes in next
+	 * @param run - `coming`: a build from the vault is on its way to this device and goes in next. `isExpected`: whether sync is
+	 *   still to bring the files that aren't in the folder now (absent: it isn't)
 	 * @param asked - the person asked for the update, so far: it doesn't wait for all that sync has to do
 	 */
-	alone<T>(run: (coming: boolean) => Promise<T>, asked: boolean): Promise<T>
+	alone<T>(run: (coming: boolean, isExpected?: () => boolean) => Promise<T>, asked: boolean): Promise<T>
 	/** The release `version` is downloaded and fits, and waits for its turn (`alone`): by itself that may take as long as a first sync does. */
 	waits(version: string): void
 	/** One of the plugin's own files as it is on the disk, or null when there is none. */
@@ -118,7 +119,7 @@ export async function checkPlugin(ports: UpdatePorts, asked: () => boolean): Pro
 		ports.progress('Looking for a newer version…')
 		const release = await latestRelease(ports)
 		// By the files, not the code that runs: they may be newer (not reloaded yet), or their manifest older (cut short).
-		const manifestThere = await ports.read('manifest.json')
+		const manifestThere = (await ports.read('main.js')) === null ? null : await ports.read('manifest.json')
 		const here = (manifestThere && manifestVersion(manifestThere)) || ports.version
 		if (!olderVersion(here, release.version)) {
 			const result = inPlace(ports, here, manifestThere, asked())
@@ -148,14 +149,15 @@ export async function checkPlugin(ports: UpdatePorts, asked: () => boolean): Pro
 		}
 		if (!files['main.js'] || files['main.js'].length < 100) throw new Error("The release's main.js is empty.")
 		ports.waits(version)
-		const result = await ports.alone(async (coming): Promise<CheckResult> => {
+		const result = await ports.alone(async (coming, isExpected): Promise<CheckResult> => {
 			ports.progress(`Putting ${release.version} in place…`)
 			// Installed over, it would only clash with this one, and win.
 			if (coming) return { kind: 'available', version: release.version, reason: 'Another version is on its way from your vault to this device; it goes in first.' + (asked() ? '' : ' To have this one now, press Update now.') }
 			// The download and the wait for this turn take a while: another build may have gone in, or the folder may be gone.
-			const there = await ports.read('manifest.json')
-			if (there === null && (await ports.read('main.js')) === null) throw new Error('Oxidian was uninstalled before its update could go in.')
-			const here = there === null ? null : manifestVersion(there)
+			const [code, there] = [await ports.read('main.js'), await ports.read('manifest.json')]
+			if (there === null && code === null && !isExpected?.()) throw new Error('Oxidian was uninstalled before its update could go in.')
+			// (A manifest without its code is no build that is there.)
+			const here = there === null || code === null ? null : manifestVersion(there)
 			if (here && !olderVersion(here, release.version)) return inPlace(ports, here, there, asked())
 			await installFiles(ports, files)
 			return { kind: 'installed', from: ports.version, to: release.version }
