@@ -1,5 +1,17 @@
 # @oxidian/metadata
 
+## 0.1.22
+
+### Patch Changes
+
+- 9380b2a: A line in a drawing that Oxidian can't read stays in the note as it is, also when its data is nested far too deep: whatever else was drawn beside such a line couldn't be saved. If it is the line with the drawing's own settings, those that can be read still count. The same goes for handwriting from the phone. What a drawing shows is read alike in the plugin and on the server.
+  
+  A copy nested that deep isn't pasted into a drawing as shapes any more.
+- b2531b1: The server refuses a request of Oxidian's apps whose data is nested deeper than they ever send it, before it does anything with it. A filter can still have hundreds of groups in one another.
+- ca9e277: A line in a spreadsheet whose data is nested far too deep stays in the note as it is, like any other line that Oxidian can't read. One such line kept everything else in the spreadsheet from being saved, and what was typed from reaching the others. A spreadsheet of a newer version is still only read, also if it's the line that says so. What a spreadsheet shows is read alike in the plugin and on the server.
+- Updated dependencies [b41bbfd]
+  - @oxidian/protocol@0.7.11
+
 ## 0.1.21
 
 ### Patch Changes

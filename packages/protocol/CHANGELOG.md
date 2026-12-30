@@ -1,5 +1,11 @@
 # @oxidian/protocol
 
+## 0.7.11
+
+### Patch Changes
+
+- b41bbfd: A new picture waits until it's clear which note it belongs to. Until then you find it in Settings → Oxidian → Sync → "Held back from others", where you can also share it yourself.
+
 ## 0.7.10
 
 ### Patch Changes

@@ -1,5 +1,38 @@
 # @oxidian/sync-client
 
+## 0.6.20
+
+### Patch Changes
+
+- b8b734c: Settings → Sync now lists the folders and files that this device doesn't keep or has on demand, with how much is in each. You can change each one there, or keep it here again. You can also type where a folder is in your vault to choose it. That way you can choose a hidden folder too, whose name begins with a dot and which Obsidian doesn't show. Nothing changes on your other devices.
+- b41bbfd: A new picture waits until it's clear which note it belongs to. Until then you find it in Settings → Oxidian → Sync → "Held back from others", where you can also share it yourself.
+- e71a1b0: A file that stays on your device for a while after you chose "Don't keep on this device", because a note or another program has it open, is no longer deleted for everybody when you then delete it yourself. Only your device lets go of it. It also goes by itself once the other program has closed it. Oxidian tries that every few minutes at first, later once an hour, and right away when you open Obsidian. You are told how many files can't be removed yet, and some of their names.
+  
+  A file that you move to another folder in Obsidian still moves for everybody. One that you deleted before you chose is still deleted for everybody. So is one that you delete after you chose to keep the folder on your device again. And so is a note that was open when you chose, if you rename its folder without a connection, close the note and then delete it. A file that an earlier version of Oxidian left on your device may not count as one that was to leave: for that one, choose to keep the folder on your device, and then not to, once more.
+  
+  A choice for a large folder is now carried out to the end when Obsidian closes on the way. Before, a folder that you wanted on your device again could stay empty.
+- 815c23d: What somebody else just wrote in a note no longer disappears for everybody when you open that note right after another program saved it. It could go without a conflict copy. What the program saved stays too when it takes the file away for a moment as you open the note.
+- f6d1e1a: A shape, a cell or a mark on a PDF no longer disappears for everybody when it's changed in two places at the same moment: where the drawing, spreadsheet or PDF is open, and by another program that saves the file, an earlier version that is restored, an agent, or handwriting on a phone. The same goes for a drawing or spreadsheet that you edit where another note shows it, or in its own note opened as Markdown. One of the two changes is shown, the same one for all of you. The other isn't, even if it was about something else of that shape, and you may not be told.
+  
+  A drawing in a note with Windows line endings no longer reads as empty when two people change it at the same moment, one of them before sync has opened the note.
+  
+  Update Oxidian on all devices, and the server: with an older version on one side, a shape can still disappear that way. So it can when somebody types in the lines of the drawing or spreadsheet itself, in the note opened as Markdown.
+- 0dbc59f: "Don't keep on this device" now only removes a file as it was when Oxidian last looked at it, a moment before. What another program saves in it just then, or before you open Obsidian again after it closed on the way, goes to the vault first. Only then does the file leave your device.
+  
+  If an earlier version of Oxidian was removing files as Obsidian closed, they are now compared with the vault before they go. One that may hold something that isn't in the vault now is kept in `.oxidian/unsaved/` on your device, and you are told. A file that another program has open no longer keeps sync from starting.
+  
+  Files of a large folder leave your device sooner on a slow disk.
+- Updated dependencies [9380b2a]
+- Updated dependencies [b41bbfd]
+- Updated dependencies [f6d1e1a]
+- Updated dependencies [b2531b1]
+- Updated dependencies [ca9e277]
+  - @oxidian/metadata@0.1.22
+  - @oxidian/protocol@0.7.11
+  - @oxidian/notes@0.1.22
+  - @oxidian/content@0.1.22
+  - @oxidian/paths@0.1.22
+
 ## 0.6.19
 
 ### Patch Changes

@@ -1,5 +1,56 @@
 # @oxidian/plugin
 
+## 0.17.15
+
+### Patch Changes
+
+- 622de15: When sync lets a drawing go and takes it up again before it was saved, a shape you had just drawn no longer comes back for everybody after somebody else deleted it in between, or you did.
+- d16fd28: While sync has let a drawing go for a moment, its file can change too. What somebody else then writes over your words still stays, and you are no longer told that two people changed the shape at once when they didn't. If another program wrote its own words into the file meanwhile, yours stay, and the message lets you copy the others.
+- 9380b2a: A line in a drawing that Oxidian can't read stays in the note as it is, also when its data is nested far too deep: whatever else was drawn beside such a line couldn't be saved. If it is the line with the drawing's own settings, those that can be read still count. The same goes for handwriting from the phone. What a drawing shows is read alike in the plugin and on the server.
+  
+  A copy nested that deep isn't pasted into a drawing as shapes any more.
+- b8b734c: Settings → Sync now lists the folders and files that this device doesn't keep or has on demand, with how much is in each. You can change each one there, or keep it here again. You can also type where a folder is in your vault to choose it. That way you can choose a hidden folder too, whose name begins with a dot and which Obsidian doesn't show. Nothing changes on your other devices.
+- b41bbfd: A new picture waits until it's clear which note it belongs to. Until then you find it in Settings → Oxidian → Sync → "Held back from others", where you can also share it yourself.
+- e71a1b0: A file that stays on your device for a while after you chose "Don't keep on this device", because a note or another program has it open, is no longer deleted for everybody when you then delete it yourself. Only your device lets go of it. It also goes by itself once the other program has closed it. Oxidian tries that every few minutes at first, later once an hour, and right away when you open Obsidian. You are told how many files can't be removed yet, and some of their names.
+  
+  A file that you move to another folder in Obsidian still moves for everybody. One that you deleted before you chose is still deleted for everybody. So is one that you delete after you chose to keep the folder on your device again. And so is a note that was open when you chose, if you rename its folder without a connection, close the note and then delete it. A file that an earlier version of Oxidian left on your device may not count as one that was to leave: for that one, choose to keep the folder on your device, and then not to, once more.
+  
+  A choice for a large folder is now carried out to the end when Obsidian closes on the way. Before, a folder that you wanted on your device again could stay empty.
+- d4f90e2: When you search for the same words again, *Redact every match* moves a mark it made in an earlier version onto its words, where that uncovers nothing beside them. The mark keeps its colour and label. If the words have another mark already, the earlier one is taken away. Everywhere else the earlier mark stays, and the words get a mark of their own next to it. Marks you drew, moved or resized stay where they are.
+- 30c8441: Drawings and PDFs: when others leave and come back while you are making or moving something, your pointer starts again from where it is by then.
+- 67c50bb: Drawings and PDFs: your pointer goes to the others together with what you are making or moving, also with tools that show them no preview of it.
+- f6d1e1a: A shape, a cell or a mark on a PDF no longer disappears for everybody when it's changed in two places at the same moment: where the drawing, spreadsheet or PDF is open, and by another program that saves the file, an earlier version that is restored, an agent, or handwriting on a phone. The same goes for a drawing or spreadsheet that you edit where another note shows it, or in its own note opened as Markdown. One of the two changes is shown, the same one for all of you. The other isn't, even if it was about something else of that shape, and you may not be told.
+  
+  A drawing in a note with Windows line endings no longer reads as empty when two people change it at the same moment, one of them before sync has opened the note.
+  
+  Update Oxidian on all devices, and the server: with an older version on one side, a shape can still disappear that way. So it can when somebody types in the lines of the drawing or spreadsheet itself, in the note opened as Markdown.
+- 0dbc59f: "Don't keep on this device" now only removes a file as it was when Oxidian last looked at it, a moment before. What another program saves in it just then, or before you open Obsidian again after it closed on the way, goes to the vault first. Only then does the file leave your device.
+  
+  If an earlier version of Oxidian was removing files as Obsidian closed, they are now compared with the vault before they go. One that may hold something that isn't in the vault now is kept in `.oxidian/unsaved/` on your device, and you are told. A file that another program has open no longer keeps sync from starting.
+  
+  Files of a large folder leave your device sooner on a slow disk.
+- 05532fc: While a note's properties can't be read, your sharing rules go by its folder, its name, and the tags and links in its text. If one of your rules needs the properties, others may not get the note until its properties can be read, and you're told of it. Somebody who has the note keeps it while you type in its properties, until you save your rules or move the note. If the properties are too large to read (such as over 64 KB), that goes for rules on tags and links too. With a link or a tag of more than 4,096 characters, such rules take the note from others at once.
+- ca9e277: A line in a spreadsheet whose data is nested far too deep stays in the note as it is, like any other line that Oxidian can't read. One such line kept everything else in the spreadsheet from being saved, and what was typed from reaching the others. A spreadsheet of a newer version is still only read, also if it's the line that says so. What a spreadsheet shows is read alike in the plugin and on the server.
+- Updated dependencies [9380b2a]
+- Updated dependencies [b8b734c]
+- Updated dependencies [b41bbfd]
+- Updated dependencies [e71a1b0]
+- Updated dependencies [815c23d]
+- Updated dependencies [f6d1e1a]
+- Updated dependencies [0dbc59f]
+- Updated dependencies [b2531b1]
+- Updated dependencies [ca9e277]
+  - @oxidian/drawing@0.2.19
+  - @oxidian/metadata@0.1.22
+  - @oxidian/sync-client@0.6.20
+  - @oxidian/protocol@0.7.11
+  - @oxidian/notes@0.1.22
+  - @oxidian/access@0.1.22
+  - @oxidian/calendar@0.1.22
+  - @oxidian/content@0.1.22
+  - @oxidian/filters@0.1.22
+  - @oxidian/paths@0.1.22
+
 ## 0.17.14
 
 ### Patch Changes

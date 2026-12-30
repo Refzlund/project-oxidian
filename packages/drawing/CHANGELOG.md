@@ -1,5 +1,18 @@
 # @oxidian/drawing
 
+## 0.2.19
+
+### Patch Changes
+
+- 9380b2a: A line in a drawing that Oxidian can't read stays in the note as it is, also when its data is nested far too deep: whatever else was drawn beside such a line couldn't be saved. If it is the line with the drawing's own settings, those that can be read still count. The same goes for handwriting from the phone. What a drawing shows is read alike in the plugin and on the server.
+  
+  A copy nested that deep isn't pasted into a drawing as shapes any more.
+- Updated dependencies [9380b2a]
+- Updated dependencies [b2531b1]
+- Updated dependencies [ca9e277]
+  - @oxidian/metadata@0.1.22
+  - @oxidian/content@0.1.22
+
 ## 0.2.18
 
 ### Patch Changes

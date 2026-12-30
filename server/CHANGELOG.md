@@ -1,5 +1,48 @@
 # @oxidian/server
 
+## 0.11.21
+
+### Patch Changes
+
+- 9380b2a: A line in a drawing that Oxidian can't read stays in the note as it is, also when its data is nested far too deep: whatever else was drawn beside such a line couldn't be saved. If it is the line with the drawing's own settings, those that can be read still count. The same goes for handwriting from the phone. What a drawing shows is read alike in the plugin and on the server.
+  
+  A copy nested that deep isn't pasted into a drawing as shapes any more.
+- b41bbfd: A new picture waits until it's clear which note it belongs to. Until then you find it in Settings → Oxidian → Sync → "Held back from others", where you can also share it yourself.
+- 394805b: A file that is moved or made in a folder just after its Private mark was taken off now also reaches the AI accesses of the other people who see it, once the half minute's wait is over. When a folder's Private mark is taken off, other people's accesses also get the pictures its notes show and what lies in lanes for it.
+- f6d1e1a: A shape, a cell or a mark on a PDF no longer disappears for everybody when it's changed in two places at the same moment: where the drawing, spreadsheet or PDF is open, and by another program that saves the file, an earlier version that is restored, an agent, or handwriting on a phone. The same goes for a drawing or spreadsheet that you edit where another note shows it, or in its own note opened as Markdown. One of the two changes is shown, the same one for all of you. The other isn't, even if it was about something else of that shape, and you may not be told.
+  
+  A drawing in a note with Windows line endings no longer reads as empty when two people change it at the same moment, one of them before sync has opened the note.
+  
+  Update Oxidian on all devices, and the server: with an older version on one side, a shape can still disappear that way. So it can when somebody types in the lines of the drawing or spreadsheet itself, in the note opened as Markdown.
+- 3d541bd: A file of yours that everybody else can already read doesn't wait under "Held back from others" when you move it while Oxidian isn't running, or on a device that hasn't caught up yet. They have it in its new place as after any other move, and so does whoever you invite next. Files that wait there already stay until you share them.
+- b2531b1: The server refuses a request of Oxidian's apps whose data is nested deeper than they ever send it, before it does anything with it. A filter can still have hundreds of groups in one another.
+- 05532fc: While a note's properties can't be read, your sharing rules go by its folder, its name, and the tags and links in its text. If one of your rules needs the properties, others may not get the note until its properties can be read, and you're told of it. Somebody who has the note keeps it while you type in its properties, until you save your rules or move the note. If the properties are too large to read (such as over 64 KB), that goes for rules on tags and links too. With a link or a tag of more than 4,096 characters, such rules take the note from others at once.
+- ca9e277: A line in a spreadsheet whose data is nested far too deep stays in the note as it is, like any other line that Oxidian can't read. One such line kept everything else in the spreadsheet from being saved, and what was typed from reaching the others. A spreadsheet of a newer version is still only read, also if it's the line that says so. What a spreadsheet shows is read alike in the plugin and on the server.
+- 9c0cc19: When the wait of several files ends at the same moment, they are shared in one go: the others, and their views, are told once, of what they have when all of it is done.
+- 9eaa155: A calendar view or widget on the phone that goes by links, such as `Group == link("Family")`, now also changes when the note a link leads to is made, renamed, moved or deleted. Until now it stayed as it was until one of its own notes changed. It mostly takes up to a minute. Where a filter asks for a great many different notes, it can take ten minutes, or up to an hour if they aren't named in the notes it goes through. Views that were there before this update follow once the server has gone through them again, one every few seconds, which can take some minutes the first time.
+  
+  A place given as a link, such as `Location: [[Work]]`, is also found as soon as the note Work is there, or gets that name as an alias. One whose name has a capital such as Å is now found too.
+- Updated dependencies [9380b2a]
+- Updated dependencies [b8b734c]
+- Updated dependencies [b41bbfd]
+- Updated dependencies [e71a1b0]
+- Updated dependencies [815c23d]
+- Updated dependencies [f6d1e1a]
+- Updated dependencies [0dbc59f]
+- Updated dependencies [b2531b1]
+- Updated dependencies [ca9e277]
+  - @oxidian/drawing@0.2.19
+  - @oxidian/metadata@0.1.22
+  - @oxidian/sync-client@0.6.20
+  - @oxidian/protocol@0.7.11
+  - @oxidian/notes@0.1.22
+  - @oxidian/access@0.1.22
+  - @oxidian/calendar@0.1.22
+  - @oxidian/cli@0.5.22
+  - @oxidian/content@0.1.22
+  - @oxidian/filters@0.1.22
+  - @oxidian/paths@0.1.22
+
 ## 0.11.20
 
 ### Patch Changes
