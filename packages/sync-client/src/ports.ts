@@ -212,6 +212,11 @@ export interface Ports {
 	 * other device's store is refused all the same (`StoreOfAnotherDevice`).
 	 */
 	formerDevice?: string;
+	/**
+	 * An agent's machine: whether it joined as a new one in an empty folder, and nothing was put into that since. With nothing in its store
+	 * either, it begins at the end of the server's log (`SyncEngine.hasNothing`). None: it reads the whole log, as every other device does.
+	 */
+	joinedEmpty?: () => Promise<boolean>;
 	/** A device's own keys, or an agent's machine's way to sign in. */
 	keys: Keys | SessionSource;
 	device: DeviceInfo;

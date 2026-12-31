@@ -1166,6 +1166,7 @@ export class VaultCore {
 	/** Before sign-in: a machine showing a workspace's key (the Worker hashed its secret). See `Agents.signIn`. */
 	agentSignIn(agentId: string, secretHash: string, info: MachineInfo): { person: string; device: string; agent: AgentSelf } {
 		const { rescoped, ...joined } = this.people.agents.signIn(agentId, secretHash, info);
+		this.sharing.agentMade.startsOver(joined.device);
 		if (rescoped) {
 			this.files.rescope(agentId);
 			this.tellRescoped();
@@ -2164,10 +2165,11 @@ export class VaultCore {
 	 * @description The log from `since` on, a page at a time.
 	 * @param most - the longest page the caller wants (at most `LIMITS.changesPage`). Absent, from a plugin that keeps its place
 	 *   only between pages: short ones until it has read the log to its end once (first-read.ts)
+	 * @param atEnd - an agent's machine that has nothing yet: only where the log ends. To a person's device it says nothing
 	 */
-	changes(p: Principal, since: number, most?: number): LogPage {
+	changes(p: Principal, since: number, most?: number, atEnd = false): LogPage {
 		const reader = this.people.authorize(p);
-		if (reader.agent) return this.files.changes(reader, since);
+		if (reader.agent) return this.files.changes(reader, since, undefined, atEnd ? p.device : undefined);
 		const page = this.files.changes(reader, since, Math.min(most ?? (this.firstReads.underWay(p.device) ? FIRST_READ_PAGE : Infinity), LIMITS.changesPage));
 		if (!page.more) this.firstReads.done(p.device);
 		return page;

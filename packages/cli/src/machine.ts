@@ -18,6 +18,7 @@ import { DiskRefusal, NodeFs } from './disk';
 import { claimedBy, Failure, failureOf, localFailure, offline, signedOut } from './failure';
 import { Gate } from './gate';
 import { EXIT, type ClaimJson, type FlushJson, type HeldMove, type KeepJson, type LaneJson, type ListJson, type PathWhy, type StatusJson } from './index';
+import { holdsFiles } from './join';
 import { besideOthers, isTheirs, laneInFull, lanesCalled, lanesInside, openedBy, type Asker, type AtWorkIn } from './lanes';
 import { whereListed } from './listed';
 import { changesBetween, lookOf, type Look } from './looks';
@@ -136,6 +137,8 @@ export class Machine {
 			fs: this.fs,
 			store: this.store,
 			formerDevice: state.adopt,
+			// (A folder that can't be read isn't known to be empty.)
+			joinedEmpty: state.joinedEmpty && (async () => !(await holdsFiles(state.folder).catch(() => true))),
 			keys: { signIn: () => this.signInAgain() },
 			device: { server: state.server, vault: state.vault, ...state.device },
 			fetch: this.net.fetch,

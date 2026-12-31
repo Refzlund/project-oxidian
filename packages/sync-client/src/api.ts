@@ -418,9 +418,13 @@ export class Api {
 	 * snapshot no longer lists (as when access is lost), and gets the ones it keeps that are new there.
 	 * `most`: long pages from the start, as this client keeps its place within one (`SyncEngine.placeKept`). A device that
 	 * doesn't ask gets short ones on its first read; servers from before that don't know the word.
+	 * `atEnd`: an agent's machine that has nothing asks where the log ends (`next`), in place of all that is in it. A server from before that doesn't
+	 * know the word either, and answers with the first page: without `end`. One that isn't there yet says `more`, and 0 for `next`: it's asked again.
 	 */
-	changes = async (since: number) =>
-		this.listed(await this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true } & AgentAudience>(`changes?since=${since}&most=${LIMITS.changesPage}`));
+	changes = async (since: number, atEnd = false) =>
+		this.listed(
+			await this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true; end?: true } & AgentAudience>(`changes?since=${since}&most=${LIMITS.changesPage}${atEnd ? '&end=1' : ''}`)
+		);
 
 	snapshot = async () => this.listed(await this.authed<{ files: FileMeta[]; head: number } & AgentAudience>('snapshot'));
 

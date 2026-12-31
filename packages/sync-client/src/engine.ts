@@ -60,6 +60,8 @@ const MOVE_COMING = 'move-coming:';
 const ASKED_ONE_BY_ONE = 10;
 /** So many pages of the server's log are read for `movedThere`: what this device sent itself is in it too, thousands of files maybe. */
 const LOG_PAGES_FOR_MOVES = 10;
+/** So often a new agent's machine asks where the log ends while the server still looks through it, before it reads all of it itself. */
+const END_ASKED_MAX = 200;
 /** Store key: files (ids) that another device moved to where this one syncs nothing: their records stay where they were (`movedOut`). */
 const MOVED_OUT = 'moved-out';
 /** Store key: what this device keeps of the vault (see `device-modes.ts`). Never sent anywhere. */
@@ -6473,6 +6475,9 @@ export class SyncEngine {
 	 */
 	keepTogether(paths: readonly string[], choose: (files: readonly FileMeta[]) => Promise<(path: string) => readonly string[]>): Promise<string[]> {
 		return this.choosing(async () => {
+			// (Its first question about the log went unanswered: asked before anything is kept, the end of it is enough still. RECOVER: else it's read whole
+			// afterwards, and `progress` says why it couldn't be.)
+			if (this.position === 0 && (await this.hasNothing())) await this.pullNow().catch(() => {});
 			try {
 				this.list = (await this.api.snapshot()).files;
 			} catch (e) {
@@ -8683,11 +8688,17 @@ export class SyncEngine {
 		try {
 			await this.settleOwnCode();
 			await this.resendFolderMoves();
-			for (let first = true; ; first = false) {
+			for (let first = true, asked = 0; ; first = false) {
 				if (!this.started) return;
 				const from = this.position;
 				this.trace('pull', { from });
-				const page = await this.api.changes(from);
+				const fromEnd = from === 0 && asked < END_ASKED_MAX && (await this.hasNothing());
+				const page = await this.api.changes(from, fromEnd);
+				// (The server looks through its log first, a part of it with each question: asked again until it's done, and nothing is kept of that.)
+				if (fromEnd && page.more && page.next === 0) {
+					asked++;
+					continue;
+				}
 				this.countRenames(page.entries);
 				// More than a page to read on a first sync (or one a restart cut short): the whole list says how much.
 				// (Not on an agent's machine: it keeps next to nothing of it, and shows no count.)
@@ -8712,6 +8723,9 @@ export class SyncEngine {
 				if (!(await this.applyPage(page.entries, count))) return;
 				if (page.rescope) await this.ports.store.set(RESCOPE, true);
 				await this.saveIgnoredChanges();
+				// (What it may see may have changed since it signed in, which the lines left out would have said. Asked once the place is known: what comes
+				// after that is read. And before it's kept: cut off in between, it begins anew. A server that doesn't know the question gave the first page.)
+				if (fromEnd && page.end && !page.entries.length && !page.more) await this.ports.rescoped?.();
 				await this.readTo(page.next);
 				if (!page.more) break;
 			}
@@ -8742,6 +8756,20 @@ export class SyncEngine {
 			if (transient(e)) this.logReachable = false;
 			throw e;
 		}
+	}
+
+	/**
+	 * @description Whether this is an agent's machine that just joined and has nothing: no place in the log, no record of a file, nothing kept, and an
+	 *   empty folder. The whole log would tell it nothing then: what it keeps later comes by a list of the server's, taken after its place in the log.
+	 * → KEY: in any doubt it has something, and reads the log from the start.
+	 */
+	private async hasNothing(): Promise<boolean> {
+		const { store, joinedEmpty, formerDevice } = this.ports;
+		// (Those that were deleted here, and that the server still has, are among them.)
+		if (!joinedEmpty || formerDevice || this.tree.all().length) return false;
+		// (Only an agent's machine can keep nothing at all. A folder that was empty by the list it was kept by may have got a file since.)
+		if (modeFor('', this.modes) !== 'skip' || this.modes.some(({ mode }) => mode !== 'skip')) return false;
+		return (await store.get('position')) === undefined && joinedEmpty();
 	}
 
 	/** The log is read up to and including the entry `seq`, also after a restart: what came before it isn't read again. */

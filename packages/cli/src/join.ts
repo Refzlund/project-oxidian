@@ -74,7 +74,7 @@ async function folderToJoin(asked: string): Promise<string> {
 }
 
 /** Whether a folder holds anything but what an earlier join left. */
-const holdsFiles = async (folder: string): Promise<boolean> => (await readdir(folder)).some((name) => name !== OWN_FOLDER);
+export const holdsFiles = async (folder: string): Promise<boolean> => (await readdir(folder)).some((name) => name !== OWN_FOLDER);
 
 export interface JoinRequest {
 	target: WorkspaceTarget & { key: WorkspaceKey };
@@ -135,6 +135,8 @@ export async function join(req: JoinRequest, before: (state: State) => Promise<v
 		machine,
 		device: { personId: device.personId, deviceId: device.deviceId },
 		adopt: moved ? (last.adopt ?? last.device.deviceId) : last?.adopt,
+		// (Joined again as the same machine, it stays what it was.)
+		joinedEmpty: !req.useExisting && (!known || (last?.joinedEmpty && !moved)) ? true : undefined,
 		self: session.agent,
 		fileMax: req.fileMax ?? last?.fileMax,
 		watch: last?.watch ?? false

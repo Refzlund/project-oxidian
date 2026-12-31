@@ -51,8 +51,8 @@ export interface JoinOptions {
 	/** Files it syncs at once, and the chunk bytes they may hold (`Ports.transfers`, `Ports.transferBytes`). */
 	transfers?: number;
 	transferBytes?: number;
-	/** What an agent's machine has besides (`Ports.outgoing`, `ignored`, `deleteBrake`, `poll`). */
-	agent?: Pick<Ports, 'outgoing' | 'ignored' | 'deleteBrake' | 'poll'>;
+	/** What an agent's machine has besides (`Ports.outgoing`, `ignored`, `deleteBrake`, `poll`, `joinedEmpty`, `rescoped`, `formerDevice`). */
+	agent?: Pick<Ports, 'outgoing' | 'ignored' | 'deleteBrake' | 'poll' | 'joinedEmpty' | 'rescoped' | 'formerDevice'>;
 	/** A phone: only its updater's changes to Oxidian's own code go up (`Ports.ownCodeByUpdaterOnly`). */
 	ownCodeByUpdaterOnly?: boolean;
 	/** Its network and mobile-data limits (`Ports.network`, `Ports.mobileData`), for a test of the limits. */

@@ -44,6 +44,8 @@ export interface State {
 	device: { personId: string; deviceId: string };
 	/** The machine it was before the server dropped that one: its store is taken over, once. */
 	adopt?: string;
+	/** It joined as a new machine in an empty folder (`Ports.joinedEmpty`). Absent: with `--use-existing`, or by a program from before this. */
+	joinedEmpty?: true;
 	/** The workspace as the server last described it. */
 	self: AgentSelf;
 	/** The largest file sent, in bytes; absent: `LIMITS.agentFileMax`. */

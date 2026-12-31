@@ -69,6 +69,11 @@ const CONFLICT = /^(.*) \(conflict\b[^/]*?(?:\)(\.[^./]+)?)?$/;
 /** So many names are kept at most (`AgentMade.hadName`), as an object of Cloudflare's has little memory: past that the log is read again. */
 const MOST_NAMES = 20_000;
 
+/** So many pages of the log are read for a machine at most while one question is answered (`AgentMade.readFor`). */
+const PAGES_AT_ONCE = 3;
+/** So many machines are read for at the same time at most: each asks on at once, but for one that never comes back. */
+const MOST_READING = 1000;
+
 /** A file as if it said nothing of itself: closed by where it is and what it's called alone, if at all. */
 const NO_FACTS = JSON.stringify(EMPTY_FACTS);
 const silent = (row: FileRow): FileRow => ({ ...row, facts: NO_FACTS });
@@ -91,6 +96,11 @@ export class AgentMade {
 	private copies = false;
 	/** Somebody only asks what an access gets. */
 	private asks = false;
+	/**
+	 * Machines that the log is being read for (`readFor`), by their id: whose each is, and up to where it was read. In memory: it's read again from its
+	 * start otherwise. (Not for `forget`: it's never read within what may be undone.)
+	 */
+	private readonly readTo = new Map<string, { agentId: string; line: number }>();
 	/** The people for whom a file began to wait since `takeNews`. */
 	private readonly news = new Set<string>();
 
@@ -147,6 +157,40 @@ export class AgentMade {
 		if (isOwn && !this.isClosedOut(row)) return true;
 		if (!had || !this.isOpening(row)) this.note(agentId, isOwn ? this.closers(silent(row), person) : by);
 		return true;
+	}
+
+	/**
+	 * @description A machine of an access begins at the end of the log. What it would have been given by reading all of that is noted first, as if it had:
+	 *   the log is read for it here, page by page, as it would itself.
+	 * → KEY: all of it for each machine, as each would read all of it: what was read for another of its access counts for that one alone.
+	 * → KEY: nobody is answered meanwhile, and a log can be long: a few pages each time it asks.
+	 * @param device - the machine's id, as the server gave it when it signed in
+	 * @param page - the log from a line on, as the machine gets it
+	 * @returns whether that is done
+	 */
+	readFor({ agentId, includePrivate }: AgentScope, device: string, page: (since: number) => { next: number; more: boolean }): boolean {
+		const at = this.readTo.get(device) ?? { agentId, line: 0 };
+		this.readTo.set(device, at);
+		// (The one that began longest ago goes. Should it ask on after all, it begins anew.)
+		if (this.readTo.size > MOST_READING) this.readTo.delete(this.readTo.keys().next().value!);
+		// (Given `any`, there is nothing more to note.)
+		for (let pages = 0; includePrivate && this.givenTo(agentId) !== 'any'; pages++) {
+			if (pages === PAGES_AT_ONCE) return false;
+			const { next, more } = page(at.line);
+			if (!more) break;
+			at.line = next;
+		}
+		this.readTo.delete(device);
+		return true;
+	}
+
+	/**
+	 * The log is to be read from its start again. For a machine that signed in: that may be another program than the one that asked until now, as where
+	 * its folder was copied. For all of an access's: what they may see changed other than by a file moving (`Files.rescope`), and no line names a file for it.
+	 * @param id - the machine's, or the access's
+	 */
+	startsOver(id: string): void {
+		for (const [device, { agentId }] of this.readTo) if (device === id || agentId === id) this.readTo.delete(device);
 	}
 
 	/** Whether a file is open by now, and whoever hasn't got it only waits for it: were it closed again until then, that is noted by itself (`closes`). */

@@ -330,9 +330,19 @@ export class Files {
 		});
 	}
 
-	/** @param most - entries of the log the page is made of, at most (an agent's: always `LIMITS.changesPage`) */
-	changes(reader: Reader, since: number, most: number = LIMITS.changesPage): LogPage {
-		if (reader.agent) return this.agentChanges(reader, reader.agent, since);
+	/**
+	 * @param most - entries of the log the page is made of, at most (an agent's: always `LIMITS.changesPage`)
+	 * @param endFor - an agent's machine (its id) that has nothing yet, and asks for the log's end in place of all that is in it (`LogPage.end`)
+	 */
+	changes(reader: Reader, since: number, most: number = LIMITS.changesPage, endFor?: string): LogPage {
+		if (reader.agent) {
+			const { agent } = reader;
+			if (endFor === undefined) return this.agentChanges(reader, agent, since);
+			// (First, as what the answer says of new files goes by it. Not done yet: it asks again, as if nothing had been said.)
+			const isDone = this.sharing.agentMade.readFor(agent, endFor, (line) => this.agentChanges(reader, agent, line));
+			const answer = this.agentChanges(reader, agent, this.head());
+			return isDone ? { ...answer, end: true } : { ...answer, next: 0, more: true };
+		}
 		const rows = this.sql.all<LogRow>(
 			'SELECT seq, file_id, action, path, from_path, person FROM log WHERE seq > ? AND (person IS NULL OR person = ?) ORDER BY seq LIMIT ?',
 			since,
@@ -435,6 +445,7 @@ export class Files {
 	 */
 	rescope(agentId: string): void {
 		this.rescoped.add(agentId);
+		this.sharing.agentMade.startsOver(agentId);
 	}
 
 	/** Whether an agent's machines are told to compare once this request is done. */
@@ -1063,6 +1074,8 @@ export interface LogPage extends AgentAudience {
 	more: boolean;
 	/** Only to an agent's machine: what it may see changed; it drops what the snapshot no longer lists, and gets what's new. */
 	rescope?: true;
+	/** Only to an agent's machine that asked for it (`changes?end=1`): it holds nothing, and `next` is the log's end. Not known yet: `next` is 0, with `more`. */
+	end?: true;
 }
 
 /** `Notes/Plan.md` + Basia → `Notes/Plan (Basia).md`. */

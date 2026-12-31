@@ -348,7 +348,9 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		if (!Number.isInteger(since) || since < 0) return fail('bad-request');
 		const most = url.searchParams.get('most');
 		if (most !== null && !/^[1-9]\d{0,5}$/.test(most)) return fail('bad-request');
-		return json(await call('changes', p, since, ...(most === null ? [] : [Number(most)])));
+		// (Asked for the log's end by a machine that has nothing of it: `LogPage.end`.)
+		const atEnd = since === 0 && url.searchParams.get('end') === '1';
+		return json(await call('changes', p, since, most === null ? undefined : Number(most), atEnd));
 	}
 	if (method === 'GET' && rest === 'snapshot') return json(await call('snapshot', p));
 	if (method === 'GET' && rest === 'invites/preview') return json(await call('invitePreview', p));
