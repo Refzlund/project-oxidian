@@ -1,5 +1,12 @@
 # @oxidian/drawing
 
+## 0.2.20
+
+### Patch Changes
+
+- @oxidian/content@0.1.23
+  - @oxidian/metadata@0.1.23
+
 ## 0.2.19
 
 ### Patch Changes

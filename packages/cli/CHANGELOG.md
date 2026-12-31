@@ -1,5 +1,20 @@
 # @oxidian/cli
 
+## 0.5.28
+
+### Patch Changes
+
+- b6c25cf: `oxidian add` on a machine that joined a vault, and a device that keeps a folder again, now get many notes and small files with one request, up to 200 notes or 32 files, where each took a request of its own. Where each answer takes a quarter of a second, a folder of 400 small files comes down in about 2 seconds instead of 100. On a slow line fewer come at once, so that a phone that is open for a few seconds only gets on with it each time. An older server that doesn't know the question for many notes gives them one by one, as before.
+- 5a5251b: `oxidian add` fetches a folder of many small files up to eight times as fast: it fetches eight files at a time, where it waited for each one's answer before it asked for the next. In Obsidian, a folder that a device keeps again comes back several files at a time as well, up to four times as fast on a computer and twice on a phone. A file that takes a while on the line there is still comes by itself, so that also a device that is open for a moment only gets on with it each time. When the connection breaks off, or the server's request limit is reached, nothing more is asked for until the next try, which fetches just the files that are still missing. Files that only the server fails over, or that something on the way to it holds back, keep none of the others from coming, however many they are. A new file at the place of one that others have just moved away is no longer written over the one that is still here.
+- Updated dependencies [b6c25cf]
+- Updated dependencies [8e3c9fe]
+- Updated dependencies [5a5251b]
+  - @oxidian/protocol@0.7.12
+  - @oxidian/sync-client@0.6.26
+  - @oxidian/access@0.1.24
+  - @oxidian/content@0.1.23
+  - @oxidian/paths@0.1.24
+
 ## 0.5.27
 
 ### Patch Changes

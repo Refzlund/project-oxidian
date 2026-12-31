@@ -1,5 +1,25 @@
 # @oxidian/server
 
+## 0.11.27
+
+### Patch Changes
+
+- 8e3c9fe: A device or a computer an AI works on that has many notes to fetch for the first time can ask the server for up to 200 of them at once, instead of for each one by itself.
+- Updated dependencies [b6c25cf]
+- Updated dependencies [8e3c9fe]
+- Updated dependencies [5a5251b]
+  - @oxidian/protocol@0.7.12
+  - @oxidian/sync-client@0.6.26
+  - @oxidian/cli@0.5.28
+  - @oxidian/access@0.1.24
+  - @oxidian/content@0.1.23
+  - @oxidian/filters@0.1.23
+  - @oxidian/metadata@0.1.23
+  - @oxidian/notes@0.1.23
+  - @oxidian/paths@0.1.24
+  - @oxidian/drawing@0.2.20
+  - @oxidian/calendar@0.1.23
+
 ## 0.11.26
 
 ### Patch Changes
