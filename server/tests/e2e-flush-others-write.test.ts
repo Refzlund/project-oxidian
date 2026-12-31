@@ -285,3 +285,45 @@ test('a file told of while its burst waits its turn is looked at once, and in it
 	await ada.engine.syncNow();
 	expect([a, b, 'Work/renamed.csv'].map((path) => ada.fs.text(path))).toEqual(['another file\n', 'five\n', 'four\n']);
 }, 30_000);
+
+test('a flush whose time is up is answered before what is queued, but not with done before a read that is', async () => {
+	const { agent } = await place(new Reads());
+	const engine = agent.engine as unknown as { enqueue(task: () => Promise<void>, reads?: boolean): void; enqueueRead(read: () => Promise<void>): void; reportInTurn(before: number, until: number): Promise<{ done: boolean }>; queueLookAtHeld(): void; queued: number };
+	for (const [what, done] of [['a read', true], ['something else', false]] as const) {
+		const order: unknown[] = [];
+		const task = async () => {
+			await Bun.sleep(100);
+			order.push(what);
+		};
+		if (what === 'a read') engine.enqueueRead(task);
+		else {
+			engine.enqueue(async () => {});
+			engine.enqueue(task);
+		}
+		await engine.reportInTurn(0, 0).then((report) => order.push(report.done));
+		await agent.engine.idle();
+		expect(order).toEqual(done ? [what, true] : [false, what]);
+	}
+	// And files told to wait have one look queued, however often they are asked about.
+	const before = engine.queued;
+	for (let i = 0; i < 3; i++) engine.queueLookAtHeld();
+	expect(engine.queued).toBe(before + 1);
+	await agent.engine.idle();
+}, 30_000);
+
+test('a file that was being written to and is as it was again isn’t waited for any more', async () => {
+	let writing = false;
+	const reads = new Reads();
+	const { agent } = await place(reads, async (path) => (writing && path === names[0] ? 'wait' : 'send'));
+	const { fs } = agent;
+	const { mtime } = fs.files.get(names[0]!)!;
+	writing = true;
+	fs.put(names[0]!, 'two\n');
+	expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting: [{ path: names[0] }] });
+	reads.from(agent);
+	fs.put(names[0]!, 'one\n');
+	fs.files.get(names[0]!)!.mtime = mtime;
+	const answer = await within(20_000, agent.engine.flush({ waitMs: 0 }));
+	reads.busy = false;
+	expect(answer).toMatchObject({ done: true, waiting: [] });
+}, 40_000);
