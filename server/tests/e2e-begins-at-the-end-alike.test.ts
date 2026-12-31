@@ -21,12 +21,12 @@ afterEach(async () => {
 });
 
 const BRAKE = { share: LIMITS.agentDeleteBrakeShare, min: LIMITS.agentDeleteBrakeMin, max: LIMITS.agentDeleteBrakeMax };
-/** Nothing is heard but by asking, and asked only when a step does. */
-const noSocket = (_url: string): SocketLike => {
-	const s: SocketLike = { binaryType: '', readyState: 0, send() {}, close() {}, onopen: null, onmessage: null, onclose: null, onerror: null };
-	setTimeout(() => s.onclose?.({ code: 1006, reason: '' }), 0);
-	return s;
-};
+/**
+ * Nothing is heard but by asking, and asked only when a step does.
+ * → KEY: it neither opens nor closes. One that closes is tried again after half a second, a second and so on of real time, and each try says that its
+ *   machine is there still, which keeps the folder it holds: whether that ran out by a step (the server's time goes in leaps) would be by chance.
+ */
+const noSocket = (_url: string): SocketLike => ({ binaryType: '', readyState: 0, send() {}, close() {}, onopen: null, onmessage: null, onclose: null, onerror: null });
 const never = { activeMs: 3_600_000, idleMs: 3_600_000 };
 /** The person's and others' devices as well: else it's by chance which of them hears of something first. */
 const quiet = { socket: noSocket, agent: { poll: never } };
