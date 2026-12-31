@@ -40,13 +40,25 @@ async function meanwhile(files: Record<string, string>): Promise<Record<string, 
 	await add(files);
 	return there();
 }
+/** A disk that tells of each file before it's written. */
+class TellingDisk extends MemoryFs {
+	onWrite: (() => Promise<void>) | null = null;
+	override async write(...args: Parameters<MemoryFs['write']>): Promise<string | null> {
+		await this.onWrite?.();
+		return super.write(...args);
+	}
+	override async replaceText(...args: Parameters<MemoryFs['replaceText']>): Promise<boolean> {
+		await this.onWrite?.();
+		return super.replaceText(...args);
+	}
+}
 /** The device on which the folder is renamed: a second one of Ada's, or a machine that keeps `Work`. */
-async function joins(who: Who, busy = true): Promise<void> {
+async function joins(who: Who, busy = true, { fs, fetch = net.fetch }: { fs?: MemoryFs; fetch?: typeof globalThis.fetch } = {}): Promise<void> {
 	if (who === WHO[0]) {
-		device = await world.join(await ada.engine.api.invite('device'), 'Ada', 'Ada’s phone', undefined, { fetch: net.fetch });
+		device = await world.join(await ada.engine.api.invite('device'), 'Ada', 'Ada’s phone', undefined, { fetch, fs });
 		await online(device);
 	} else {
-		device = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), [], { fetch: net.fetch, agent: { deleteBrake } });
+		device = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), [], { fetch, fs, agent: { deleteBrake } });
 		await device.engine.setDeviceMode('Work', 'keep');
 	}
 	if (!busy) await world.settle(2);
@@ -85,23 +97,29 @@ for (const who of WHO)
 		describe(`on ${who}, .${ext}`, () => {
 			const [old, more, deep] = [`${OLD}/old.${ext}`, `${OLD}/more.${ext}`, `${OLD}/In it/deep.${ext}`];
 
-			test('its first sync: every file is there under the new name, and is the file it was', async () => {
-				const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${OLD}/${i % 3 ? '' : 'In it/'}${i}.${ext}`, `number ${i}\n`]));
-				await vault({ ...files, 'Work/beside.md': 'beside\n' });
-				const was = await there();
-				let had = 0;
-				net.onAnswer = async () => {
-					if (had || !inOld().length) return;
-					had = inOld().length;
-					await rename(who);
-				};
-				await joins(who);
-				await settled();
-				expect(had).toBeGreaterThan(0);
-				expect(had).toBeLessThan(30);
-				expect(await there()).toEqual(moved(was));
-				expect(texts(device)).toEqual(moved({ ...files, 'Work/beside.md': 'beside\n' }));
-			}, 60_000);
+			// Many come with one answer. An older server gives one with each.
+			for (const many of [false, true])
+				test(`its first sync${many ? ', many files with one answer' : ''}: every file is there under the new name, and is the file it was`, async () => {
+					const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${OLD}/${i % 3 ? '' : 'In it/'}${i}.${ext}`, `number ${i}\n`]));
+					await vault({ ...files, 'Work/beside.md': 'beside\n' });
+					const was = await there();
+					let had = 0;
+					const fs = new TellingDisk();
+					const once = async (from: number) => {
+						if (had || inOld().length < from) return;
+						had = inOld().length;
+						await rename(who);
+					};
+					if (many) fs.onWrite = () => once(10);
+					else net.onAnswer = () => once(1);
+					const older = async (url: string, init?: RequestInit) => (/\/(notes\/states|chunks\/bundle)$/.test(url) ? Response.json({ error: 'not-found' }, { status: 404 }) : net.fetch(url, init));
+					await joins(who, true, { fs, fetch: many ? net.fetch : (older as typeof fetch) });
+					await settled();
+					expect(had).toBeGreaterThan(0);
+					expect(had).toBeLessThan(30);
+					expect(await there()).toEqual(moved(was));
+					expect(texts(device)).toEqual(moved({ ...files, 'Work/beside.md': 'beside\n' }));
+				}, 60_000);
 
 			test('new files, and a change of one that is there', async () => {
 				await vault({ [old]: 'old\n' });

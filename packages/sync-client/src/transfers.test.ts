@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { contentHash, sha256 } from '@oxidian/content';
 import { LIMITS, SyncError, type FileMeta } from '@oxidian/protocol';
 import type { Api } from './api';
+import { AHEAD_MS } from './ahead';
 import { MemoryFs } from './memory';
 import { WaitingForWifi } from './mobile-data';
 import { Transfers } from './transfers';
@@ -96,7 +97,7 @@ test('a gate refuses an upload or a download before a single chunk travels, and 
 
 describe('small files fetched before their turn', () => {
 	/** A server stub that has files, gives their chunks alone or in bundles, and records both. */
-	async function bundles(texts: string[], options: ConstructorParameters<typeof Transfers>[4] = null) {
+	async function bundles(texts: string[], options: ConstructorParameters<typeof Transfers>[4] = null, now?: () => number) {
 		const stored = new Map<string, Uint8Array>();
 		const asked = { alone: 0, bundles: [] as number[], hashes: [] as string[], atOnce: 0, most: 0 };
 		const files: FileMeta[] = [];
@@ -119,7 +120,7 @@ describe('small files fetched before their turn', () => {
 			}
 		};
 		const fs = new MemoryFs();
-		const transfers = new Transfers(stub as unknown as Api, fs, undefined, null, options);
+		const transfers = new Transfers(stub as unknown as Api, fs, undefined, null, options, now);
 		const all = async () => {
 			for (const file of files) await transfers.download(file, file.path);
 			return files.map((file) => fs.text(file.path));
@@ -248,6 +249,25 @@ describe('small files fetched before their turn', () => {
 		await coming;
 		// (Those that were out together, of ten.)
 		expect(asked.bundles).toEqual([32, 32, 32, 32]);
+	});
+
+	test('one that waited for more than a minute is fetched by itself, or brought anew: it may have been closed to this person since', async () => {
+		let time = 0;
+		const texts = ['one', 'two', 'three'];
+		const { transfers, files, asked, all } = await bundles(texts, null, () => time);
+		const here = () => files.map((file) => transfers.isHere(file));
+		await transfers.bringAhead(files.slice(0, 2));
+		time = AHEAD_MS;
+		expect(here()).toEqual([true, true, false]);
+		await transfers.bringAhead(files.slice(2));
+		time++;
+		expect(here()).toEqual([false, false, true]);
+		expect([await all(), asked.alone, held(transfers)]).toEqual([texts, 2, 0]);
+
+		await transfers.bringAhead(files);
+		time += AHEAD_MS + 1;
+		await transfers.bringAhead(files);
+		expect([await all(), asked.alone, asked.bundles, held(transfers)]).toEqual([texts, 2, [2, 1, 3, 3], 0]);
 	});
 
 	test('a file is here with all of its chunks only, and not where nobody knows which it has', async () => {

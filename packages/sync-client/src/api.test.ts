@@ -107,6 +107,18 @@ test('its news rise with each read of the log, and as this device is refused as 
 	expect(await risen(() => api.changes(0))).toBe(false);
 });
 
+test('it counts what came with its answers: the letters of what is JSON, the bytes of what isn’t, and nothing for one refused', async () => {
+	const answers = [Response.json({ update: 'ü', sv: '' }), new Response(new Uint8Array(700)), Response.json({ error: 'not-found' }, { status: 404 })];
+	const fetcher = async (url: string) => (url.endsWith('/session') ? Response.json({ token: 'token', expires: Date.now() + 3_600_000 }) : answers.shift()!);
+	const api = new Api(fetcher as never, { server: 'https://sync.example', vault: 'home', deviceId: 'd1', personId: 'p1' }, { sign: async () => 'signed' } as never);
+	expect(await api.noteState('n1', '')).toEqual({ update: 'ü', sv: '' });
+	expect(api.received).toBe('{"update":"ü","sv":""}'.length);
+	await api.getChunk('a hash');
+	expect(api.received).toBe('{"update":"ü","sv":""}'.length + 700);
+	await api.getChunk('another').catch(() => {});
+	expect(api.received).toBe('{"update":"ü","sv":""}'.length + 700);
+});
+
 test('an older server lists no folders and no notes whose properties can\'t be read', async () => {
 	expect(await asking({ files: [] }).api.held()).toEqual({ files: [], folders: [], unread: [] });
 	expect(await asking({ files: [], left: { files: 3, at: 7 } }).api.held()).toMatchObject({ left: { files: 3, at: 7 } });

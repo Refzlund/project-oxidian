@@ -1,4 +1,4 @@
-import { MemoryFs, type Landing } from '@oxidian/sync-client';
+import { MemoryFs, realClock, type Clock, type Landing } from '@oxidian/sync-client';
 import { joinAgent, makeAgent, type AgentDevice } from './agent-harness';
 import { online, snapshot, World, type JoinOptions, type TestDevice } from './harness';
 
@@ -21,8 +21,13 @@ export class Net {
 	/** The most files under way at once that were asked for by themselves. */
 	most = 0;
 	lists = 0;
-	/** How long each of them takes. */
+	/** How long each of them takes, and the server's list. */
 	ms: () => number = () => 5;
+	/** How long each takes by `clock`, which only they move: what a device learns of the line by it is the same on a machine that has a lot to do. */
+	takes: () => number = () => 5;
+	private time = 0;
+	private readonly began = Date.now();
+	readonly clock: Clock = { now: () => this.began + this.time, after: realClock.after };
 	/** What a file's own request comes to instead of the server's answer; it throws (rejects) for one that gets none. */
 	instead: (asked: string, nth: number) => Response | void | Promise<Response | void> = () => {};
 	/** The same for each request, whatever it asks for: the server's own trouble, or the line's. */
@@ -30,7 +35,8 @@ export class Net {
 	/** Changes the list before the device reads it. */
 	list: (files: any[]) => any[] = (files) => files;
 
-	constructor(readonly many = false) {}
+	/** @param many - whether it gives many files with one request; or what it answers instead */
+	constructor(public many: boolean | (() => Response | Promise<Response>) = false) {}
 
 	readonly fetch = (async (url: string, init?: RequestInit) => {
 		const [, what] = /\/((?:chunks|notes)\/[^/?]+)(?:\?.*)?$/.exec(url) ?? [];
@@ -39,7 +45,10 @@ export class Net {
 		if (instead) return instead;
 		if (/\/snapshot$/.test(url)) {
 			this.lists++;
+			const through = this.goesBy();
+			await Bun.sleep(this.ms());
 			const answer = (await (await fetch(url, init)).json()) as { files: any[] };
+			through();
 			return Response.json({ ...answer, files: this.list(answer.files) });
 		}
 		if (/\/(notes\/states|chunks\/bundle)$/.test(url)) {
@@ -48,19 +57,33 @@ export class Net {
 			if (ids) this.room.push(most);
 			// (It takes `states` for a note, and says that this is no change to one.)
 			const older = () => Response.json({ error: ids ? 'bad-request' : 'not-found' }, { status: ids ? 400 : 404 });
+			const through = this.goesBy();
 			await Bun.sleep(this.ms());
-			return this.many ? fetch(url, init) : older();
+			const { many } = this;
+			try {
+				return await (typeof many === 'function' ? many() : many ? fetch(url, init) : older());
+			} finally {
+				through();
+			}
 		}
 		if (!isFile) return fetch(url, init);
 		const nth = this.asked.push(what);
 		this.most = Math.max(this.most, ++this.now);
+		const through = this.goesBy();
 		try {
 			await Bun.sleep(this.ms());
 			return this.always(url) ?? (await this.instead(what, nth)) ?? (await fetch(url, init));
 		} finally {
 			this.now--;
+			through();
 		}
 	}) as typeof fetch;
+
+	/** One begins. To be called once it's through. */
+	private goesBy(): () => void {
+		const end = this.time + this.takes();
+		return () => void (this.time = Math.max(this.time, end));
+	}
 }
 
 /** A disk that says when two writes to one path meet, and refuses one path as long as it's told to. */

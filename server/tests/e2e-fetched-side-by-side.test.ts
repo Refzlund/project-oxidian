@@ -297,7 +297,7 @@ describe('the same as one after the other', () => {
 	}
 
 	/** What a device ends with, and says, that fetched a vault of many kinds of files into a folder that holds some already. */
-	async function endOf(seed: number, transfers: number, person: boolean) {
+	async function endOf(seed: number, transfers: number, person: boolean, together = false) {
 		const pick = chance(seed);
 		const [files, here]: Record<string, string | Uint8Array>[] = [{}, {}];
 		for (let i = 0; i < 230; i++) {
@@ -312,7 +312,7 @@ describe('the same as one after the other', () => {
 		files['Work/a/twin.png'] = files['Work/twin.png'] = randomBytes(70_000, 7);
 
 		const { laptop } = (last = await laptopWith(files, true));
-		const [net, fs] = [new Net(), new Disk(undefined, true)];
+		const [net, fs] = [new Net(together), new Disk(undefined, true)];
 		net.ms = () => Math.random() * 6;
 		const without = ['Work/not here'];
 		const d = await (person ? deviceOf : machineOf)(laptop, net, { fs, transfers });
@@ -340,6 +340,12 @@ describe('the same as one after the other', () => {
 				expect(many.asked).toBe(one.asked);
 				expect([one.most, many.most]).toEqual([1, 8]);
 				expect(many.met).toEqual([]);
+				// And with a server that gives many files with one request.
+				const together = await endOf(seed, 8, person, true);
+				expect(together.end).toEqual(one.end);
+				expect(together.downloaded).toEqual(one.downloaded);
+				expect(together.asked).toBeLessThan(one.asked / 3);
+				expect(together.met).toEqual([]);
 				expect(Object.keys(one.end.files).length).toBeGreaterThan(150);
 				expect(one.end.conflicts.length).toBeGreaterThan(3);
 			}, 120_000);

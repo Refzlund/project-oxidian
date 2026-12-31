@@ -1,6 +1,6 @@
 import { chunkStream, contentHash, sha256, DEFAULT_CHUNKING, type ChunkerOptions } from '@oxidian/content';
 import { LIMITS, SyncError, type ChunkRef, type FileMeta } from '@oxidian/protocol';
-import { Ahead } from './ahead';
+import { Ahead, AHEAD_MS } from './ahead';
 import type { Api } from './api';
 import { WaitingForWifi } from './mobile-data';
 import type { Progress } from './progress';
@@ -28,22 +28,23 @@ export interface Uploaded {
 }
 
 /** The largest file `Transfers.bringAhead` fetches. For a larger one it's the bytes that take their time, not the asking. */
-const SMALL_FILE = 1024 * 1024;
+export const SMALL_FILE = 1024 * 1024;
 /** How many bundles it asks for at once, and the bytes each may have. */
 const BUNDLES_AT_ONCE = 4;
 const BUNDLE_BYTES = LIMITS.aheadBytes / BUNDLES_AT_ONCE;
 
 /** Chunk uploads and downloads. One chunk of a file is held in memory at a time, so a file's size never matters. */
 export class Transfers {
-	/** Chunks of small files, fetched before their turn, each with how many of those files' chunks it still is. */
-	private readonly ahead = new Ahead<{ bytes: Uint8Array; uses: number }>(LIMITS.aheadBytes, () => this.api.news);
+	/** Chunks of small files, fetched before their turn, each with when it came and how many of those files' chunks it still is. */
+	private readonly ahead = new Ahead<{ bytes: Uint8Array; uses: number; at: number }>(LIMITS.aheadBytes, () => this.api.news);
 
 	constructor(
 		private readonly api: Api,
 		private readonly fs: VaultFs,
 		private readonly chunking: ChunkerOptions = DEFAULT_CHUNKING,
 		private readonly progress: Progress | null = null,
-		private readonly gate: TransferGate | null = null
+		private readonly gate: TransferGate | null = null,
+		private readonly now: () => number = Date.now
 	) {}
 
 	/**
@@ -150,7 +151,7 @@ export class Transfers {
 	async bringAhead(files: readonly FileMeta[]): Promise<void> {
 		if (!this.ahead.isWorthAsking || (this.gate && this.gate.limits())) return;
 		const { round } = this.ahead;
-		const bundles = bundlesOf(files, (hash) => !!this.ahead.get(hash)).values();
+		const bundles = bundlesOf(files, (hash) => !!this.brought(hash)).values();
 		let came = 0;
 		let failure: { why: unknown } | null = null;
 		const bring = async () => {
@@ -162,7 +163,7 @@ export class Transfers {
 					await this.gate?.spent(bytes);
 					for (const [hash, uses] of wanted) {
 						const bytes = chunks.get(hash);
-						if (bytes && (await sha256(bytes)) === hash) this.ahead.put(round, hash, { bytes, uses }, bytes.length);
+						if (bytes && (await sha256(bytes)) === hash) this.ahead.put(round, hash, { bytes, uses, at: this.now() }, bytes.length);
 					}
 				} catch (e) {
 					// RECOVER: see above.
@@ -177,9 +178,17 @@ export class Transfers {
 		else if (failure) this.ahead.failed((failure as { why: unknown }).why);
 	}
 
-	/** Whether a file is here already, all of it (`bringAhead`), for whoever fetches it next. */
+	/** Whether a file is here already, all of it (`bringAhead`), and not too old, for whoever fetches it next. */
 	isHere(file: FileMeta): boolean {
-		return !!file.chunks && file.chunks.every(({ hash }) => !!this.ahead.get(hash));
+		return !!file.chunks && file.chunks.every(({ hash }) => !!this.brought(hash));
+	}
+
+	/** A chunk that `bringAhead` fetched, if it may still be used (`AHEAD_MS`): one that is too old is let go of. */
+	private brought(hash: string): { bytes: Uint8Array; uses: number } | undefined {
+		const chunk = this.ahead.get(hash);
+		if (!chunk || this.now() - chunk.at <= AHEAD_MS) return chunk;
+		this.ahead.drop(hash);
+		return undefined;
 	}
 
 	/** Lets go of what `bringAhead` fetched and nobody took. */
@@ -189,7 +198,7 @@ export class Transfers {
 
 	/** One chunk's bytes, fetched now unless they are here already. @param travelled - told how many came for this */
 	private async chunk(hash: string, travelled: (bytes: number) => void): Promise<Uint8Array> {
-		const brought = this.ahead.get(hash);
+		const brought = this.brought(hash);
 		if (brought) {
 			if (--brought.uses <= 0) this.ahead.drop(hash);
 			return brought.bytes;

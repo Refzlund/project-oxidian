@@ -7,6 +7,7 @@ import { AgentApi } from './agent-api';
 import { atServer, type AskedAlong, type AtServer, type ByteHash, type InTheWay } from './at-server';
 import { Api } from './api';
 import { diskState, sameAsSynced, standsForText, syncBlob, uploadTogether } from './blob-sync';
+import { Bringer, type Fetching } from './bringer';
 import { Connection, type ConnectionHandlers } from './connection';
 import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, deleteRefused, freePath, mayDelete, moveToUnsaved, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP, sendDelete } from './context';
 import { Emitter, type EngineEvents } from './events';
@@ -916,7 +917,7 @@ export class SyncEngine {
 			fs: ports.fs,
 			store: ports.store,
 			tree: this.tree,
-			transfers: new Transfers(this.api, ports.fs, ports.chunking, this.progressOf, this.mobile),
+			transfers: new Transfers(this.api, ports.fs, ports.chunking, this.progressOf, this.mobile, () => clock.now()),
 			notes: this.notes,
 			events: this.events,
 			progress: this.progressOf,
@@ -1577,6 +1578,7 @@ export class SyncEngine {
 	async stop(): Promise<void> {
 		if (this.started && this.toldGone.size) this.queueTask(() => this.judgeGone({ last: true }));
 		this.started = false;
+		this.forgetAhead();
 		for (const giveUp of [...this.untilStopped]) giveUp();
 		this.cancelPoll();
 		this.hourTimer?.();
@@ -6605,7 +6607,7 @@ export class SyncEngine {
 			// afterwards, and `progress` says why it couldn't be.)
 			if (this.position === 0 && (await this.hasNothing())) await this.pullNow().catch(() => {});
 			try {
-				this.list = await this.api.snapshot();
+				this.list = await this.fetchList();
 			} catch (e) {
 				for (const path of paths) if (this.onDevice(path).files) await this.chooseMode(path, 'keep');
 				await this.takeBack();
@@ -6696,7 +6698,15 @@ export class SyncEngine {
 	}
 
 	/** The server's list of files, while a step has one that is still true of what this device last knew (`keepTogether`). `head`: how far the log was by then. */
-	private list: { files: readonly FileMeta[]; head: number } | null = null;
+	private list: Awaited<ReturnType<SyncEngine['fetchList']>> | null = null;
+
+	/** The server's list of files; and how much came with it in what time, as it is the first that says how quick the line is (`Bringer`). */
+	private async fetchList(): Promise<{ files: readonly FileMeta[]; head: number; seen: { bytes: number; ms: number } }> {
+		const since = this.clock().now();
+		const before = this.api.received;
+		const { files, head } = await this.api.snapshot();
+		return { files, head, seen: { bytes: this.api.received - before, ms: Math.max(1, this.clock().now() - since) } };
+	}
 
 	/** Runs a choice of what this device keeps in the engine's queue, once it's loaded. */
 	private choosing<T>(run: () => Promise<T>): Promise<T> {
@@ -6938,7 +6948,7 @@ export class SyncEngine {
 		}
 		let list: NonNullable<SyncEngine['list']>;
 		try {
-			list = this.list ?? (await this.api.snapshot());
+			list = this.list ?? (await this.fetchList());
 		} catch {
 			return downloaded;
 		}
@@ -7012,15 +7022,21 @@ export class SyncEngine {
 		const begun = new Set<FileMeta>();
 		const failed: unknown[] = [];
 		const goesOn = () => this.started && !outOfReach && !failed.length;
+		const ahead = this.bringer(wanted, pool, goesOn, list.seen);
 		await this.counting(count, async () => {
-			for (const file of wanted) {
+			for (const at of wanted.keys()) {
 				await pool.vacancy();
+				const file = await ahead.before(at);
+				// (That may have taken its time: stopped meanwhile, or failed with a file before, it begins no further one.)
 				if (!goesOn()) break;
 				begun.add(file);
-				void pool.run([file.path, `id:${file.fileId}`], holds(file), () => bring(file).catch((e: unknown) => void failed.push(e)));
+				// (One that became a stand-in, since it waits for Wi-Fi, didn't come.)
+				const task = () => bring(file).then(() => ahead.after(file, came.has(file)));
+				void pool.run([file.path, `id:${file.fileId}`], holds(file), () => task().catch((e: unknown) => void failed.push(e)));
 			}
 			await pool.idle();
 		});
+		this.forgetAhead();
 		// PROPAGATE: this device's own store failed. All of the parts stay listed.
 		if (failed.length) throw failed[0];
 		downloaded.push(...wanted.flatMap((file) => came.get(file) ?? []));
@@ -7031,6 +7047,27 @@ export class SyncEngine {
 		this.toCome = toCome;
 		this.onlyGits = onlyGits ? state(left) : null;
 		return downloaded;
+	}
+
+	/** Has the files of a long run brought before their turns, many with one request (`Bringer`). @param pool - what each is fetched in */
+	private bringer(files: readonly FileMeta[], pool: KeyedPool, goesOn: () => boolean, list: { bytes: number; ms: number }): Bringer {
+		const { transfers } = this.ctx;
+		const by: Fetching = {
+			now: () => this.clock().now(),
+			received: () => this.api.received,
+			news: () => this.api.news,
+			idle: () => pool.idle(),
+			goesOn,
+			isHere: (file) => (file.kind === 'note' ? this.notes.isHere(file.fileId) : transfers.isHere(file)),
+			// (Not what is Git's to keep here, or ignored; nor what comes as a stand-in, "On demand"; nor a plugin's file that is here, and waits in
+			// staging for the rest of it.)
+			travels: (file) => willSync(this.ctx, file.path) && modeFor(file.path, this.modes) === 'keep' && !this.ctx.staging!.holds(file.path, file),
+			// (Something at a file's place may be the same, and is compared first. RECOVER: where the disk won't say, its own turn does.)
+			isNew: async (file) => file.kind === 'note' || (await this.ports.fs.stat(file.path).catch(() => undefined)) === null,
+			bringNotes: (some, most) => this.notes.bringAhead(some, most),
+			bringOthers: (some) => transfers.bringAhead(some)
+		};
+		return new Bringer(files, by, list);
 	}
 
 	/**
@@ -7046,6 +7083,12 @@ export class SyncEngine {
 			return !transient(e);
 		}
 		return true;
+	}
+
+	/** Lets go of what was brought before its turn (`Bringer`), and of what is still on its way. */
+	private forgetAhead(): void {
+		this.notes.forgetAhead();
+		this.ctx.transfers.forgetAhead();
 	}
 
 	/**

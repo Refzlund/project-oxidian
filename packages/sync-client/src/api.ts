@@ -46,8 +46,11 @@ import {
 } from '@oxidian/protocol';
 import type { DeviceInfo, Fetch, Keys, SessionSource } from './ports';
 
-/** One request to a server, its refusal thrown as a `SyncError` (`detail`: what it carried besides the code). */
-export async function request<T>(fetcher: Fetch, url: string, init: RequestInit = {}): Promise<T> {
+/**
+ * One request to a server, its refusal thrown as a `SyncError` (`detail`: what it carried besides the code).
+ * @param came - told how much was in the answer, once it is here: bytes, of JSON letters
+ */
+export async function request<T>(fetcher: Fetch, url: string, init: RequestInit = {}, came?: (bytes: number) => void): Promise<T> {
 	const headers = new Headers(init.headers);
 	headers.set('x-oxidian-protocol', String(PROTOCOL_VERSION));
 	if (init.body && typeof init.body === 'string') headers.set('content-type', 'application/json');
@@ -64,7 +67,10 @@ export async function request<T>(fetcher: Fetch, url: string, init: RequestInit 
 		throw new SyncError(code, res.status, body?.removed ?? body?.current);
 	}
 	const type = res.headers.get('content-type') ?? '';
-	return (type.includes('json') ? await res.json() : new Uint8Array(await res.arrayBuffer())) as T;
+	const isJson = type.includes('json');
+	const answer = isJson ? await res.text() : new Uint8Array(await res.arrayBuffer());
+	came?.(answer.length);
+	return isJson ? JSON.parse(answer as string) : (answer as T);
 }
 
 /** An address of a vault's API on its server. */
@@ -248,6 +254,10 @@ export class Api {
 	 */
 	news = 0;
 
+	/** About how many bytes came with the answers so far: what is JSON counts by its letters, unpacked. It tells how quick the line is (`Pace`). */
+	received = 0;
+	private readonly came = (bytes: number): void => void (this.received += bytes);
+
 	private async authed<T>(rest: string, init: RequestInit = {}): Promise<T> {
 		try {
 			return await this.signed<T>(rest, init);
@@ -262,14 +272,14 @@ export class Api {
 		const token = await this.session();
 		headers.set('authorization', `Bearer ${token}`);
 		try {
-			return await request<T>(this.fetcher, this.url(rest), { ...init, headers });
+			return await request<T>(this.fetcher, this.url(rest), { ...init, headers }, this.came);
 		} catch (e) {
 			// An agent's session is refused before its time when its key was replaced, its workspace ended, or its machine was
 			// dropped for newer ones: the key says which, and gets a new session if it's still good.
 			if ('signIn' in this.keys && e instanceof SyncError && (e.code === 'unauthorized' || e.code === 'agent-ended')) {
 				if (this.token?.value === token) this.token = null;
 				headers.set('authorization', `Bearer ${await this.session()}`);
-				return await request<T>(this.fetcher, this.url(rest), { ...init, headers });
+				return await request<T>(this.fetcher, this.url(rest), { ...init, headers }, this.came);
 			}
 			// Removed while its session was still good: a fresh session request says when and by whom.
 			if (e instanceof SyncError && e.code === 'revoked' && !this.toldRemoved) {

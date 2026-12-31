@@ -581,7 +581,10 @@ test('they are put back while he is asked: the question ends by itself, and that
 test('he brings them back, and the network ends after some of them: the rest comes later, and he isn’t asked again', async () => {
 	const { ports } = pc.engine as unknown as { ports: Ports };
 	const net = { left: Infinity };
-	await closed(() => {}, { fetch: (url, init) => (net.left-- <= 0 ? Promise.reject(new TypeError('no network')) : ports.fetch(url, init)) });
+	// (From a server that gives one file with each request: all of these small ones would come with a single one.)
+	const older = () => Response.json({ error: 'not-found' }, { status: 404 });
+	const answer = async (url: string, init?: RequestInit) => (/\/(notes\/states|chunks\/bundle)$/.test(url) ? older() : ports.fetch(url, init));
+	await closed(() => {}, { fetch: (url, init) => (net.left-- <= 0 ? Promise.reject(new TypeError('no network')) : answer(url, init)) });
 	for (const after of [1, 2, 10, 35]) {
 		net.left = Infinity;
 		await closed(() => lose(old));

@@ -93,8 +93,8 @@ export class Ahead<T> {
 }
 
 /**
- * How long a note may be here before its turn (`NoteDocs.bringAhead`). Nothing goes wrong with an older one, but one that was closed to
- * this person since would be written to their disk all the later, until the log says so.
+ * How long a note or a file may be here before its turn (`NoteDocs.bringAhead`, `Transfers.bringAhead`). Nothing goes wrong with an older
+ * one, but one that was closed to this person since would be written to their disk all the later, until the log says so.
  */
 export const AHEAD_MS = 60_000;
 /**
