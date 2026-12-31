@@ -1,5 +1,13 @@
 # @oxidian/server
 
+## 0.11.26
+
+### Patch Changes
+
+- Updated dependencies [8149de6]
+  - @oxidian/sync-client@0.6.25
+  - @oxidian/cli@0.5.27
+
 ## 0.11.25
 
 ### Patch Changes
