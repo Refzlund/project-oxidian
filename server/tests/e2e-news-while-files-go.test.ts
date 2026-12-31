@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import type { Outgoing } from '@oxidian/sync-client';
 import { joinAgent, makeAgent, type AgentDevice } from './agent-harness';
 import { online, until, World, type TestDevice } from './harness';
 
@@ -19,6 +20,7 @@ interface Inside {
 	pull(): void;
 	queuePass(): void;
 	keepTold(): Promise<void>;
+	lookAtHeld(): Promise<void>;
 	enqueue(task: () => Promise<void>): void;
 	syncPath(path: string, ...rest: unknown[]): Promise<void>;
 	sendNewFiles(...args: unknown[]): Promise<unknown>;
@@ -38,7 +40,7 @@ class Log {
 	}) as typeof fetch;
 }
 
-async function place(files: number, ext = 'csv'): Promise<{ ada: TestDevice; agent: AgentDevice; names: string[]; log: Log }> {
+async function place(files: number, ext = 'csv', ports: { outgoing?(path: string): Promise<Outgoing> } = {}): Promise<{ ada: TestDevice; agent: AgentDevice; names: string[]; log: Log }> {
 	world = new World();
 	const log = new Log();
 	const ada = await world.setup('Ada');
@@ -46,7 +48,7 @@ async function place(files: number, ext = 'csv'): Promise<{ ada: TestDevice; age
 	const names = Array.from({ length: files }, (_, i) => `Work/${String(i).padStart(2, '0')}.${ext}`);
 	for (const path of [...names, 'Work/keep.csv']) ada.fs.put(path, 'first\n');
 	await world.settle(2);
-	const agent = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { fetch: log.fetch, transfers: 1 });
+	const agent = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { fetch: log.fetch, transfers: 1, agent: ports });
 	await world.settle(1);
 	return { ada, agent, names, log };
 }
@@ -260,6 +262,64 @@ test('and once more, when that read fails', async () => {
 	const { agent, log } = await place(6);
 	expect(await behindAPass(agent, log, (read) => read === 0)).toEqual(['a read that fails', 'a read', 'what was queued']);
 }, 30_000);
+
+for (const queued of ['something', 'something that fails'])
+	test(`what was told of while files were only seen to be written to still is read before ${queued} that is queued behind that`, async () => {
+		const writing = async (path: string): Promise<Outgoing> => (path === 'Work/log.csv' && agent.fs.text(path) !== 'first\n' ? 'wait' : 'send');
+		const { ada, agent, log } = await place(1, 'csv', { outgoing: (path) => writing(path) });
+		agent.fs.put('Work/log.csv', 'first\n');
+		expect(await agent.engine.flush()).toMatchObject({ done: true });
+		agent.fs.put('Work/log.csv', 'second\n');
+		expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting: [{ path: 'Work/log.csv' }] });
+
+		const engine = inside(agent);
+		const order: string[] = [];
+		// (It stands unread as they are looked at, and the read of it is queued behind the rest.)
+		engine.enqueue(async () => {
+			engine.pullWanted = true;
+			log.during = () => void order.push('a read');
+			engine.enqueue(async () => {
+				order.push('first');
+				if (queued.endsWith('fails')) throw new Error('The disk is full.');
+			});
+			engine.enqueue(async () => void order.push('second'));
+			engine.enqueue(async () => engine.pull());
+		});
+		engine.enqueue(() => engine.lookAtHeld());
+		await until(() => order.includes('second'), 10_000);
+		expect(order.slice(0, 3)).toEqual(['a read', 'first', 'second']);
+		log.during = null;
+		expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting: [{ path: 'Work/log.csv' }] });
+		await ada.engine.syncNow();
+		expect(ada.fs.text('Work/log.csv')).toBe('first\n');
+	}, 30_000);
+
+for (const ext of ['csv', 'md'])
+	test(`a file (${ext}) that was written to until a moment ago isn’t looked at before what is new is read`, async () => {
+		const path = `Work/log.${ext}`;
+		let asked = -1;
+		const { ada, agent, log } = await place(1, 'csv', { outgoing: async (of) => (of === path && asked >= 0 && !asked++ ? 'wait' : 'send') });
+		agent.fs.put(path, 'first\n');
+		expect(await agent.engine.flush()).toMatchObject({ done: true });
+		asked = 0;
+		agent.fs.put(path, 'second\n');
+		expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting: [{ path }] });
+
+		// (It waits when it is asked about as it is its turn, and no more right after.)
+		asked = 0;
+		const engine = inside(agent);
+		const unread = lookedUnread(agent);
+		engine.enqueue(async () => void (engine.pullWanted = true));
+		engine.enqueue(() => engine.lookAtHeld());
+		await engine.queue;
+		expect(unread.get(path)).toBeUndefined();
+		const reads = log.begun;
+		expect(await agent.engine.flush()).toMatchObject({ done: true, waiting: [] });
+		expect(log.begun).toBeGreaterThan(reads);
+		expect(unread.get(path)).toBe(false);
+		await ada.engine.syncNow();
+		expect(ada.fs.text(path)).toBe('second\n');
+	}, 30_000);
 
 test('new files that go up together have no read after each of them, but one before they are there for others', async () => {
 	const { ada, agent, log } = await place(1);

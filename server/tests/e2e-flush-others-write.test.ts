@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import type { Outgoing } from '@oxidian/sync-client';
 import { joinAgent, makeAgent, type AgentDevice } from './agent-harness';
 import { online, World, type TestDevice } from './harness';
 
@@ -41,13 +42,13 @@ class Reads {
 	}
 }
 
-async function place(reads: Reads): Promise<{ ada: TestDevice; agent: AgentDevice }> {
+async function place(reads: Reads, outgoing?: (path: string) => Promise<Outgoing>): Promise<{ ada: TestDevice; agent: AgentDevice }> {
 	world = new World();
 	const ada = await world.setup('Ada');
 	await online(ada);
 	for (const path of names) ada.fs.put(path, 'one\n');
 	await world.settle(2);
-	const agent = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { fetch: reads.fetch });
+	const agent = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { fetch: reads.fetch, ...(outgoing && { agent: { outgoing } }) });
 	await agent.engine.syncNow();
 	return { ada, agent };
 }
@@ -104,6 +105,47 @@ test('what others wrote comes down all the same, by itself, and between the file
 	expect(cameAfter).toBeGreaterThan(5);
 	expect(cameAfter).toBeLessThan(FILES);
 }, 60_000);
+
+for (const ext of ['csv', 'md'])
+	test(`files (${ext}) that something here still writes to have no read before each look at them, and go up once it has ended`, async () => {
+		const writing = new Set<string>();
+		const reads = new Reads();
+		const { ada, agent } = await place(reads, async (path) => (writing.has(path) ? 'wait' : 'send'));
+		const mine = Array.from({ length: 12 }, (_, i) => `Work/log ${i}.${ext}`);
+		for (const path of mine) agent.fs.put(path, 'one\n');
+		expect(await agent.engine.flush()).toMatchObject({ done: true });
+
+		const engine = agent.engine as unknown as { syncPath(path: string, ...rest: unknown[]): Promise<unknown> };
+		const syncPath = engine.syncPath.bind(agent.engine);
+		// How many reads there had been when each of them was looked at that may go up.
+		const readBefore: number[] = [];
+		engine.syncPath = async (path, ...rest) => {
+			if (mine.includes(path) && !writing.has(path)) readBefore.push(reads.ended.length);
+			return syncPath(path, ...rest);
+		};
+		for (const path of mine) {
+			writing.add(path);
+			agent.fs.put(path, 'two\n');
+		}
+		reads.from(agent);
+		const cut = await within(20_000, agent.engine.flush({ waitMs: 2_000 }));
+		const begun = reads.begun.length;
+		const flush = agent.engine.flush({ waitMs: 20_000 });
+		await Bun.sleep(1_000);
+		writing.clear();
+		const answer = await within(20_000, flush);
+		reads.busy = false;
+		expect(cut).toMatchObject({ done: false });
+		expect((cut as { waiting: { path: string }[] }).waiting.map(({ path }) => path).sort()).toEqual([...mine].sort());
+		// (Some four or five looks at the twelve of them.)
+		expect(begun).toBeLessThan(30);
+		expect(answer).toMatchObject({ done: true, waiting: [] });
+		// (Something new is told of during each read, so each of them has one of its own.)
+		expect(readBefore.length).toBeGreaterThanOrEqual(mine.length);
+		expect(new Set(readBefore).size).toBe(readBefore.length);
+		await ada.engine.syncNow();
+		expect(mine.map((path) => ada.fs.text(path))).toEqual(mine.map(() => 'two\n'));
+	}, 60_000);
 
 for (const readsLater of [0, 5, 15])
 	test(`a flush ${readsLater} reads after a syncNow is answered soon, and with done`, async () => {

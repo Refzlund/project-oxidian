@@ -10301,8 +10301,8 @@ export class SyncEngine {
 
 	/**
 	 * Looks at each file, several at once (`KeyedPool`: never two on one path). Between files, a read of the log a push
-	 * asked for runs first (`pullBetween`), with nothing else running; but not for a file that the caller has nothing to send of (`skipUnchanged`,
-	 * `isAsSynced`): where others write all the time a read is always asked for, and each of many hundred files took as long as one.
+	 * asked for runs first (`pullBetween`), with nothing else running; but not for a file that nothing is sent of
+	 * (`sendsNothing`): where others write all the time a read is always asked for, and each of many hundred files took as long as one.
 	 * `after` hears each result and says whether to stop (the server's request limit): no further file is started, and those running finish. `skipUnchanged`:
 	 * see `syncPath`.
 	 * @returns false when it stopped early (`after` said so, or the engine stopped)
@@ -10323,7 +10323,7 @@ export class SyncEngine {
 			}
 			if (this.pullWanted) {
 				// → KEY: such a file isn't looked at any more. Changed since it was asked, it's sent after a look of its own, by then with the news read.
-				if (skipUnchanged && (await this.isAsSynced(file.path))) {
+				if (await this.sendsNothing(file.path, skipUnchanged)) {
 					this.newsPutOff = true;
 					if (after({}, file)) stop = true;
 					continue;
@@ -10341,16 +10341,19 @@ export class SyncEngine {
 	}
 
 	/**
-	 * Whether a look at `path` would find nothing to do: a known file, whole and where it belongs, and what is on the disk now is what was last synced. It's
-	 * recorded again then, as by that look. In any doubt, no.
+	 * Whether a look at `path` would send nothing: a known file, whole and where it belongs, that still has to wait as something writes to it, or that is on the
+	 * disk now as it was last synced (it's recorded again then, as by that look). In any doubt, no.
+	 * @param skipUnchanged - see `syncPath`: without it, one that is as last synced is looked at all the same
 	 */
-	private async isAsSynced(path: string): Promise<boolean> {
+	private async sendsNothing(path: string, skipUnchanged: boolean): Promise<boolean> {
 		const rec = this.tree.get(path);
 		if (!rec || rec.placeholder || this.unsettled(rec) || this.knownAt(path) !== rec || this.movedAway(path) || this.waitsToGo(rec)) return false;
 		if (this.progressOf.failed.has(path) || this.madeHere.has(path) || isOwnCode(this.ctx, path)) return false;
 		try {
 			if ((await this.inRepository(path)) || (await this.hasOther(path))) return false;
-			return await (rec.kind === 'note' ? noteAsSynced : sameAsSynced)(this.ctx, path);
+			const stat = await this.ports.fs.stat(path);
+			if (stat && (await this.leaving.stillWaits(path, stat))) return true;
+			return skipUnchanged && (await (rec.kind === 'note' ? noteAsSynced : sameAsSynced)(this.ctx, path));
 		} catch {
 			// RECOVER: its look fails the same way, and says so.
 			return false;
