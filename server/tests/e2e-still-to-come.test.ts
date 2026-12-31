@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { MOBILE_DATA_DEFAULTS, OXIDIAN_PLUGIN_ID, PROTOCOL_VERSION, type MobileDataLimits } from '@oxidian/protocol';
+import { MOBILE_DATA_DEFAULTS, OXIDIAN_PLUGIN_ID, PROTOCOL_VERSION, SyncError, type MobileDataLimits } from '@oxidian/protocol';
 import { SyncEngine, within, type Ports, type SyncProgress } from '@oxidian/sync-client';
 import { joinAgent, makeAgent } from './agent-harness';
 import { checkPlugin } from '../../plugin/src/features/updates/updater';
@@ -119,6 +119,50 @@ describe.each(['person', 'agent'] as const)('a folder is kept again on the devic
 		expect(paths(here)).toEqual(ALL);
 	});
 
+	test('the server can’t be reached any more: those it wasn’t even asked for are still to come too, but for what never comes', async () => {
+		const { ada, here, net } = await deviceWithout(who, { agent: { exclusions: ['Work/Shut'] } } as JoinOptions);
+		for (let i = 0; i < 30; i++) ada.fs.put(`Work/Many/${i}.txt`, `${i}\n`);
+		for (let i = 0; i < 5; i++) ada.fs.put(`Work/Shut/${i}.txt`, `not here ${i}\n`);
+		await world.settle(2);
+		await here.engine.syncNow();
+		let asked = 0;
+		Object.assign(net, { fails: (url: string) => !LIST.test(url) && (!CONTENTS.test(url) || ++asked > 0), drops: true });
+		await keep(here);
+		expect(await said(here)).toMatchObject({ state: 'incomplete', toCome: 34 });
+		expect(asked).toBeLessThan(34);
+		net.fails = null;
+		await here.engine.syncNow();
+		expect([await said(here), paths(here).length]).toEqual([IN_SYNC, ALL.length + 30]);
+	});
+
+	test('a file waits as the log has yet to tell where the one at its place went: it is still to come', async () => {
+		const { ada, here } = await deviceWithout(who);
+		const moves = async (from: string, to: string) => {
+			await ada.fs.rename(from, to);
+			ada.engine.fileRenamed(from, to);
+			await ada.engine.syncNow();
+		};
+		await moves('Else/e.md', 'Work/e.md');
+		await world.settle(2);
+		expect(paths(here)).toEqual(['Work/e.md']);
+		const { api } = here.engine;
+		const { changes } = api;
+		api.changes = () => Promise.reject(new SyncError('network'));
+		await moves('Work/e.md', 'Work/Out.md');
+		ada.fs.put('Work/e.md', 'another\n');
+		ada.engine.fileChanged('Work/e.md');
+		// (An access gets a new note once the server has looked into it.)
+		await world.settle(2);
+		await keep(here);
+		expect(await said(here)).toMatchObject({ state: 'incomplete', toCome: 1 });
+		expect(here.fs.text('Work/e.md')).toBe('e\n');
+
+		api.changes = changes;
+		await here.engine.syncNow();
+		await world.settle(2);
+		expect([await said(here), here.fs.text('Work/Out.md'), here.fs.text('Work/e.md')]).toEqual([IN_SYNC, 'e\n', 'another\n']);
+	});
+
 	test('the connection drops, and the program ends before it is back', async () => {
 		const { here, net } = await deviceWithout(who);
 		Object.assign(net, { fails: (url: string) => CONTENTS.test(url), drops: true });
@@ -224,7 +268,9 @@ describe.each(['person', 'agent'] as const)('a folder is kept again on the devic
 			if (path === 'Work/c.txt') throw new Error('EACCES: permission denied');
 			return write(path, ...rest);
 		};
-		net.fails = (url) => url.includes('/chunks/') && here.engine.progress.incomplete.failed > 0;
+		// (Both are on their way at once: it's the other one that the server fails over.)
+		const refused = (await here.engine.api.snapshot()).files.find((file) => file.path === 'Work/c.txt')!.chunks![0].hash;
+		net.fails = (url) => url.includes('/chunks/') && !url.endsWith(refused);
 		await keep(here);
 		expect(await said(here)).toMatchObject({ state: 'incomplete', toCome: 1, failed: 1 });
 		here.fs.write = write;
@@ -466,7 +512,12 @@ describe('code of plugins that comes down anew goes in with all that it needs to
 		for (const dir of dirs) for (const [file, text] of Object.entries(build(version))) d.fs.put(`${dir}/${file}`, text);
 	};
 
-	/** Two computers of one person with the same two plugins, one of them Oxidian. `net.over`: the server fails over every file with this in it. */
+	/**
+	 * Two computers of one person with the same two plugins, one of them Oxidian. `net.over`: the server fails over every file with this in it, and over
+	 * an answer with many files if one of them has. `net.isCodeLast`: its list has plugins' code behind all else, then what is in "Later", and each main.js
+	 * last. `net.isBusy`: it gives one file with each request, and none of "Later": there it has the device wait. `net.asked`: the files that were
+	 * asked for, by their hash.
+	 */
 	async function withPlugins() {
 		world = new World();
 		const ada = await world.setup('Ada');
@@ -474,12 +525,22 @@ describe('code of plugins that comes down anew goes in with all that it needs to
 		putBuild(ada, '0.1.0');
 		ada.fs.put('a.md', 'a\n');
 		await world.settle(2);
-		const net = { over: null as string | null, noList: false };
+		const net = { over: null as string | null, noList: false, isBusy: false, isCodeLast: false, later: [] as string[], asked: [] as string[] };
 		const failed = () => Response.json({ error: 'server-error', message: 'The server had a problem.' }, { status: 500 });
 		const answers = (async (input: RequestInfo | URL, init?: RequestInit) => {
 			if (net.noList && LIST.test(String(input))) return failed();
+			const isGiven = /\/chunks\/(bundle$|\w+$)/.test(String(input)) && ((init?.method ?? 'GET') === 'GET' || String(input).endsWith('/bundle'));
+			if (net.isBusy && String(input).endsWith('/bundle')) return Response.json({ error: 'not-found' }, { status: 404 });
+			if (isGiven) net.asked.push(...(init?.body ? (JSON.parse(init.body as string) as { hashes: string[] }).hashes : [String(input).split('/').at(-1)!]));
+			if (net.isBusy && net.later.includes(String(input).split('/').at(-1)!)) return Response.json({ error: 'rate-limited' }, { status: 429 });
 			const res = await fetch(input, init);
-			if (net.over === null || !String(input).includes('/chunks/') || (init?.method ?? 'GET') !== 'GET') return res;
+			if (net.isCodeLast && LIST.test(String(input))) {
+				const list = (await res.json()) as { files: { path: string; chunks?: { hash: string }[] }[] };
+				net.later = list.files.filter(({ path }) => path.startsWith('Later/')).flatMap(({ chunks = [] }) => chunks.map(({ hash }) => hash));
+				const place = ({ path }: { path: string }) => (path.endsWith('/main.js') ? 3 : path.startsWith('Later/') ? 2 : path.startsWith(PLUGINS) ? 1 : 0);
+				return Response.json({ ...list, files: [...list.files].sort((a, b) => place(a) - place(b)) });
+			}
+			if (net.over === null || !isGiven) return res;
 			const bytes = await res.arrayBuffer();
 			return new TextDecoder().decode(bytes).includes(net.over) ? failed() : new Response(bytes, { status: res.status, headers: res.headers });
 		}) as typeof fetch;
@@ -522,6 +583,41 @@ describe('code of plugins that comes down anew goes in with all that it needs to
 		expect([OWN, OTHER].map((dir) => here.engine.waitingUnder(dir))).toEqual([false, false]);
 		await here.engine.syncNow();
 		expect([await said(here), told]).toEqual([IN_SYNC, ['0.1.0']]);
+	}, 30_000);
+
+	test('nor where the server gives no more files before their main.js are even asked for', async () => {
+		const { ada, here, net, told } = await withPlugins();
+		// (More of those it doesn't give than are asked for at once.)
+		for (let i = 0; i < 30; i++) ada.fs.put(`${i < 20 ? 'Many' : 'Later'}/${i}.txt`, `${i}\n`);
+		await world.settle(2);
+		const code = (await here.engine.api.snapshot()).files.filter(({ path }) => path.endsWith('/main.js')).flatMap(({ chunks = [] }) => chunks.map(({ hash }) => hash));
+		net.isCodeLast = net.isBusy = true;
+		net.asked = [];
+		await emptiedAndBack(here);
+		expect(paths(here)).toHaveLength(21);
+		expect([code.length > 0, net.asked.filter((hash) => code.includes(hash))]).toEqual([true, []]);
+		expect(await said(here)).toMatchObject({ state: 'incomplete', toCome: 12, failed: 0 });
+		expect([at(here, OWN), at(here, OTHER), told]).toEqual([{}, {}, []]);
+		expect([OWN, OTHER].map((dir) => here.engine.waitingUnder(dir))).toEqual([true, true]);
+		net.isBusy = false;
+		await here.engine.syncNow();
+		expect([await said(here), at(here, OWN), at(here, OTHER), told]).toEqual([IN_SYNC, build('0.1.0'), build('0.1.0'), ['0.1.0']]);
+	}, 30_000);
+
+	test('what waits here for its main.js is asked for no second time as other files come', async () => {
+		const { ada, here, net } = await withPlugins();
+		for (let i = 0; i < 10; i++) ada.fs.put(`Many/${i}.txt`, `${i}\n`);
+		await world.settle(2);
+		net.isCodeLast = true;
+		net.over = 'main 0.1.0';
+		await emptiedAndBack(here);
+		await here.engine.setDeviceMode('Many', 'skip');
+		net.asked = [];
+		await here.engine.setDeviceMode('Many', null);
+		expect(paths(here)).toHaveLength(11);
+		const { files } = await ada.engine.api.snapshot();
+		const asked = files.filter(({ chunks }) => chunks?.some(({ hash }) => net.asked.includes(hash))).map(({ path }) => path);
+		expect(asked.filter((path) => !path.startsWith('Many/')).sort()).toEqual([OTHER, OWN].map((dir) => `${dir}/main.js`));
 	}, 30_000);
 
 	test('nor over a restart, before the server has been asked again which files it has there', async () => {

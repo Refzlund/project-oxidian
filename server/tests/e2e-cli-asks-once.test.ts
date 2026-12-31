@@ -23,7 +23,7 @@ const PLAN = Array.from({ length: 40 }, (_, i) => `Site/Claude/plan/${String(i).
 const FILES = Object.fromEntries([...PLAN, 'Site/Claude/app/a.md', 'Site/Claude/app/lib/b.md'].map((path) => [path, `${path}\n`]));
 
 /** Joins a machine through a server in front of the real one, and tells how many lists a command of it asked for. */
-async function joined(made: MadeAgent, ask?: (path: string) => Promise<void>): Promise<{ box: Box; lists: (...command: string[]) => Promise<{ lists: number; json: any }> }> {
+async function joined(made: MadeAgent, ask?: (path: string) => Promise<Response | void>): Promise<{ box: Box; lists: (...command: string[]) => Promise<{ lists: number; json: any }> }> {
 	const f = front(world.server.url, { ask });
 	const box = await newBox();
 	const lists = async (...command: string[]) => {
@@ -63,6 +63,26 @@ test(
 		} finally {
 			limits.changesPage = page;
 		}
+	},
+	LONG
+);
+
+test(
+	'`add` waits for eight files’ answers at once, where each is asked for by itself',
+	async () => {
+		const { made } = await start(FILES);
+		const underWay = { now: 0, most: 0 };
+		const { box } = await joined(made, async (path) => {
+			if (/\/(notes\/states|chunks\/bundle)$/.test(path)) return new Response('', { status: 502 });
+			if (!/\/(chunks|notes)\//.test(path)) return;
+			underWay.most = Math.max(underWay.most, ++underWay.now);
+			// (The very first one goes alone. After it, each waits until so many are under way, but not for ever.)
+			await until(() => underWay.most >= 8, 500).catch(() => {});
+			underWay.now--;
+		});
+		expect(await box.ask('add', 'Site/Claude')).toMatchObject({ json: { ok: true, missing: [] } });
+		expect(await box.vault()).toEqual(expect.arrayContaining(Object.keys(FILES)));
+		expect(underWay.most).toBe(8);
 	},
 	LONG
 );

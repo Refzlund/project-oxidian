@@ -45,6 +45,12 @@ const VERSION_MS = 5_000;
 const CLOSED_MS = 4_000;
 /** Conflicts remembered for the next `flush` or `status`. */
 const CONFLICTS_MAX = 200;
+/**
+ * Files synced at once. More than in Obsidian (`LIMITS.transfersDesktop`), which shares a browser's 6 connections to a server with
+ * everything else there: a machine that joins has little else to do, and waits for most of its small files' answers. What they hold
+ * together in memory, here and on the server, stays as much (`LIMITS.transferBytes`), and it is no request more.
+ */
+const TRANSFERS = 8;
 
 export interface MachineOptions {
 	/** The program's version. */
@@ -146,6 +152,7 @@ export class Machine {
 			joinChoices: { folders: [{ path: '', mode: 'skip' }] },
 			presence: { name: state.self.name, color: state.self.color },
 			build: this.options.version,
+			transfers: TRANSFERS,
 			ignored: (path) => gate.ignored(path),
 			rescoped: () => this.learnSelf(),
 			hidden: () => this.state.self.hidden ?? NONE,

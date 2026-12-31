@@ -222,6 +222,12 @@ const LET_GO_FORGOTTEN_MS = 2 * LET_GO_MAX_MS;
 /** How long a stand-in is left alone that the disk wouldn't have replaced, at first and at most (`SyncEngine.downloadPlaceholder`). */
 const STAND_IN_KEPT_MS = 60_000;
 const STAND_IN_KEPT_MAX_MS = 30 * 60_000;
+/**
+ * After so many downloads failing one after the other, with none in between that worked, the server is asked for something else
+ * (`SyncEngine.isInReach`). When that fails too, no more is asked of it for now. Else it was those files, that it fails over or that something
+ * on the way holds back, and all others come.
+ */
+const OUT_OF_REACH_AFTER = 8;
 /** How long `flush` waits for files something still writes to, unless told; and how often it looks at them meanwhile. */
 const FLUSH_WAIT_MS = 30_000;
 const FLUSH_LOOK_MS = 500;
@@ -6354,9 +6360,9 @@ export class SyncEngine {
 	}
 
 	/**
-	 * What is to come down anew inside a folder and isn't here: each file that the server failed over, and what it hasn't been asked about yet. One
-	 * whose place is filled counts as here, and so does one in staging: it goes in with its plugin, as soon as nothing else of that is missing.
-	 * Of a plugin only what it can't start without: the version in place, if any, is without the rest too.
+	 * What is to come down anew inside a folder and isn't here: each file that the last try left for another time, and what the server hasn't
+	 * been asked about yet. One whose place is filled counts as here, and so does one in staging: it goes in with its plugin, as soon as nothing
+	 * else of that is missing. Of a plugin only what it can't start without: the version in place, if any, is without the rest too.
 	 * → KEY: without these, a plugin whose main.js is still to come would be put in place without it, and Oxidian itself wouldn't start any more.
 	 * @param dir - the folder; where the server hasn't said yet what is in it, it's taken for a plugin's
 	 */
@@ -6599,14 +6605,14 @@ export class SyncEngine {
 			// afterwards, and `progress` says why it couldn't be.)
 			if (this.position === 0 && (await this.hasNothing())) await this.pullNow().catch(() => {});
 			try {
-				this.list = (await this.api.snapshot()).files;
+				this.list = await this.api.snapshot();
 			} catch (e) {
 				for (const path of paths) if (this.onDevice(path).files) await this.chooseMode(path, 'keep');
 				await this.takeBack();
 				throw e;
 			}
 			try {
-				const without = await choose(this.list);
+				const without = await choose(this.list.files);
 				const chosen: ChosenMode[] = [];
 				for (const path of paths) chosen.push(await this.chooseMode(path, 'keep', without(path)));
 				return [...chosen.flatMap(({ result }) => result.downloaded), ...(await this.bringChosen(chosen))];
@@ -6689,8 +6695,8 @@ export class SyncEngine {
 		return [...this.retryRemote].flatMap(([fileId, path]) => (path.startsWith('hidden:') ? [] : [{ fileId, path }]));
 	}
 
-	/** The server's list of files, while a step has one that is still true of what this device last knew (`keepTogether`). */
-	private list: readonly FileMeta[] | null = null;
+	/** The server's list of files, while a step has one that is still true of what this device last knew (`keepTogether`). `head`: how far the log was by then. */
+	private list: { files: readonly FileMeta[]; head: number } | null = null;
 
 	/** Runs a choice of what this device keeps in the engine's queue, once it's loaded. */
 	private choosing<T>(run: () => Promise<T>): Promise<T> {
@@ -6917,6 +6923,8 @@ export class SyncEngine {
 	/**
 	 * Downloads what this device keeps again in the parts waiting for it, from the server's list of files (the log
 	 * has moved past them). A part stays waiting until every file in it came down; returns the paths downloaded.
+	 * → KEY: several files at once (`KeyedPool`), as a page of the log is applied: what a small file takes is the wait for its answer.
+	 *   All of them are new to this device, so none moves or removes another, and nothing has to run alone.
 	 * → KEY: a file in a Git repository here never comes down, however often the list is asked for, which is the heaviest request
 	 *   there is. Once only such files are missing, it isn't asked for again until the parts or the repositories are others.
 	 */
@@ -6928,12 +6936,13 @@ export class SyncEngine {
 			this.notAsked.clear();
 			return downloaded;
 		}
-		let files: readonly FileMeta[];
+		let list: NonNullable<SyncEngine['list']>;
 		try {
-			files = this.list ?? (await this.api.snapshot()).files;
+			list = this.list ?? (await this.api.snapshot());
 		} catch {
 			return downloaded;
 		}
+		const { files } = list;
 		const left = new Set<string>();
 		const toCome = new Map<string, string>();
 		let onlyGits = true;
@@ -6941,43 +6950,81 @@ export class SyncEngine {
 		this.headsAhead.clear();
 		await this.fetchHeadsAhead(files.filter((f) => partOf(f.path) !== undefined));
 		const known = (fileId: string) => !!(this.tree.byFile(fileId) ?? this.tree.leftFile(fileId));
-		const wanted = files.filter((file) => partOf(file.path) !== undefined && !file.deleted && modeFor(file.path, this.modes) !== 'skip' && !known(file.fileId));
+		// → KEY: not a new file at the place of one that is here, while the log is behind this list: it has yet to tell where that one went. Written over
+		//   it, it was gone from here. In other letters, on a disk that takes them for one name, the vault then got the new one's text for it, and
+		//   the new one was deleted for all. Its part stays listed, for the log or the next list to bring it.
+		const isBehind = list.head > this.position;
+		const asksAgain = (file: FileMeta, isGits = false) => {
+			left.add(partOf(file.path)!);
+			onlyGits &&= isGits;
+		};
+		// (One that isn't synced here never comes.)
+		const comesLater = (file: FileMeta) => {
+			asksAgain(file);
+			if (willSync(this.ctx, file.path)) toCome.set(file.fileId, file.path);
+		};
+		const wanted = files.filter((file) => {
+			if (partOf(file.path) === undefined || file.deleted || modeFor(file.path, this.modes) === 'skip' || known(file.fileId)) return false;
+			if (!isBehind || !this.spelledLike(file.path)) return true;
+			comesLater(file);
+			return false;
+		});
 		const count = new PullCount();
 		for (const file of wanted) {
 			const bytes = this.arriving(file);
 			if (bytes !== null) count.expect(file.fileId, bytes);
 		}
+		const came = new Map<FileMeta, string>();
+		/** Failures without a success in between, of the network or the server; and whether to ask it for nothing more. */
+		let inARow = 0;
+		let outOfReach = false;
+		/** The question whether it is in reach, while it's on its way: one for all that failed meanwhile. */
+		let asking: Promise<boolean> | null = null;
+		const bring = async (file: FileMeta): Promise<void> => {
+			// Recorded meanwhile (by an earlier file's apply): left alone, as before the count was taken.
+			if (this.tree.byFile(file.fileId)) return count.applied(file.fileId);
+			const entry = { seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry;
+			try {
+				await this.apply(entry);
+				inARow = 0;
+			} catch (e) {
+				// (RECOVER: with the server out of reach, its part is asked for again. Else it's this file alone, tried again by itself.)
+				if (!transient(e)) return await this.notApplied(entry, file.path, e);
+				comesLater(file);
+				if (!mayBeItAlone(e)) outOfReach = true;
+				else if (++inARow >= OUT_OF_REACH_AFTER && !outOfReach) {
+					asking ??= this.isInReach().finally(() => (asking = null));
+					if (await asking) inARow = 0;
+					else outOfReach = true;
+				}
+				return;
+			} finally {
+				count.applied(file.fileId);
+			}
+			const rec = this.tree.byFile(file.fileId);
+			if (rec && !rec.placeholder) came.set(file, rec.path);
+			// (One this device ignores never comes: it's remembered, see `leaveIgnored`.)
+			else if (!rec && !(this.ports.ignored && this.leftAlone(file.path))) asksAgain(file, this.leftAlone(file.path));
+		};
+
+		const pool = new KeyedPool(this.pool.size, this.pool.budget);
+		const holds = (file: FileMeta) => Math.min(file.size, this.pool.chunk);
+		const begun = new Set<FileMeta>();
+		const failed: unknown[] = [];
+		const goesOn = () => this.started && !outOfReach && !failed.length;
 		await this.counting(count, async () => {
 			for (const file of wanted) {
-				const part = partOf(file.path)!;
-				// Recorded meanwhile (by an earlier file's apply): left alone, as before the count was taken.
-				if (this.tree.byFile(file.fileId)) {
-					count.applied(file.fileId);
-					continue;
-				}
-				const entry = { seq: 0, action: file.kind === 'note' ? 'note' : 'put', file } as LogEntry;
-				try {
-					await this.apply(entry);
-				} catch (e) {
-					// (RECOVER: with the server out of reach, its part is asked for again. Else it's this file alone, tried again by itself.)
-					if (transient(e)) {
-						left.add(part);
-						toCome.set(file.fileId, file.path);
-						onlyGits = false;
-					} else await this.notApplied(entry, file.path, e);
-					continue;
-				} finally {
-					count.applied(file.fileId);
-				}
-				const rec = this.tree.byFile(file.fileId);
-				if (rec && !rec.placeholder) downloaded.push(rec.path);
-				// (One this device ignores never comes: it's remembered, see `leaveIgnored`.)
-				else if (!rec && !(this.ports.ignored && this.leftAlone(file.path))) {
-					left.add(part);
-					onlyGits &&= this.leftAlone(file.path);
-				}
+				await pool.vacancy();
+				if (!goesOn()) break;
+				begun.add(file);
+				void pool.run([file.path, `id:${file.fileId}`], holds(file), () => bring(file).catch((e: unknown) => void failed.push(e)));
 			}
+			await pool.idle();
 		});
+		// PROPAGATE: this device's own store failed. All of the parts stay listed.
+		if (failed.length) throw failed[0];
+		downloaded.push(...wanted.flatMap((file) => came.get(file) ?? []));
+		for (const file of wanted) if (!begun.has(file)) comesLater(file);
 		// (Stopped, the list stays as it is: the engine started next may have added to it.)
 		if (this.started) await this.ports.store.set(TO_FETCH, [...left]);
 		this.notAsked.clear();
@@ -6987,11 +7034,26 @@ export class SyncEngine {
 	}
 
 	/**
+	 * Whether the server answers at all, asked for something small that is about no file: this device's own name.
+	 * → KEY: not told by files that fail, however many. A server may fail over some of them, or a company's network cut off those of a kind, each
+	 *   time: a fetch that ended with those would end there at every pass, and nothing behind them would ever come.
+	 */
+	private async isInReach(): Promise<boolean> {
+		try {
+			await this.api.call('device');
+		} catch (e) {
+			// (RECOVER: a refusal is an answer too.)
+			return !transient(e);
+		}
+		return true;
+	}
+
+	/**
 	 * What is on `TO_FETCH` since the server was last asked which files it has there (at the start: all of it). Of a single file its id, which
 	 * tells whether it's here: at its path there may be another one by now. Null: a part, or that isn't known.
 	 */
 	private notAsked = new Map<string, string | null>();
-	/** The files that the server failed over in the last `fetchPending`: their ids, and where the vault has them. */
+	/** The files that the last `fetchPending` left for another time: their ids, and where the vault has them. */
 	private toCome: ReadonlyMap<string, string> = new Map();
 	/** The placeholders (ids) wanted whole here that the last `downloadPending` left as they were. */
 	private standInsToCome: ReadonlySet<string> = new Set();
@@ -6999,9 +7061,9 @@ export class SyncEngine {
 	/**
 	 * How many files that this device keeps again haven't come down (`SyncProgress.incomplete.toCome`): while there are any, nothing is said to
 	 * be in sync. Null: which are missing isn't known, as the server hasn't been asked, or gave no answer.
-	 * → KEY: of what is fetched anew, only what the server failed over. A part can stay listed for ever over a file that never comes: it's in a Git
-	 *   repository here, or isn't synced here (`fetchPending`). Nor does what has come some other way count, what was set to "Not on this
-	 *   device" since, or what is told of otherwise: as failed, or as waiting for Wi-Fi.
+	 * → KEY: of what is fetched anew, only what the last try left for another time. A part can stay listed for ever over a file that never comes:
+	 *   it's in a Git repository here, or isn't synced here (`fetchPending`). Nor does what has come some other way count, what was set to "Not
+	 *   on this device" since, or what is told of otherwise: as failed, or as waiting for Wi-Fi.
 	 */
 	private stillToCome(): number | null {
 		const keepsAny = (part: string) => modeFor(part, this.modes) !== 'skip' || this.modes.some((m) => m.mode !== 'skip' && within(m.path, part));
@@ -10603,6 +10665,11 @@ async function firstBytes(fs: Ports['fs'], path: string): Promise<string> {
 function transient(e: unknown): boolean {
 	if (!(e instanceof SyncError)) return false;
 	return e.code === 'network' || e.code === 'rate-limited' || e.code === 'server-error' || e.code === 'unauthorized' || e.code === 'agent-ended';
+}
+
+/** Whether a `transient` failure may be about the one file asked for. The server's limits and a refused sign-in never are: any other would only meet them too. */
+function mayBeItAlone(e: unknown): boolean {
+	return e instanceof SyncError && (e.code === 'network' || e.code === 'server-error');
 }
 
 /** Somebody waits to change Oxidian's own code (`SyncEngine.changeOwnCode`). */
