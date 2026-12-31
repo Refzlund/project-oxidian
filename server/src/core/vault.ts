@@ -104,7 +104,7 @@ import { NoteHost, type NoteFacts } from './notes';
 import { NoteSegments } from './segments';
 import { FactsReread, type NoteReread } from './facts-reread';
 import { RulesAgain } from './rules-again';
-import { NoteHistory, type NoteVersion } from './note-history';
+import { deviceOf, NoteHistory, type NoteVersion } from './note-history';
 import { PdfNotes } from './pdf-note-joins';
 import { pdfOfNote, type JoinedPdfNotes } from '@oxidian/notes/pdf-notes';
 import { applyChange, changeBetween, fileOfKey, joinTexts, writeNoteText } from '@oxidian/notes';
@@ -237,6 +237,28 @@ export interface VaultOptions {
 	push?: (device: string, token: string) => void;
 }
 
+/** What a device was sent of the log is taken to be there after this long, though it didn't ask for more: sent in vain, it asks again long before. */
+const ARRIVES_MS = 5_000;
+/** Of how many devices `VaultCore.toldUpTo` is kept: some 100 bytes each. */
+const TOLD_DEVICES = 2000;
+/** What is remembered of a widget's delete that was refused for words somebody had just written (`VaultCore.widgetCommand`). */
+const UNSEEN_WORDS = '{"error":"conflict"}';
+
+/** Of how many notes `VaultCore.lastWords` is kept: some 200 bytes each. */
+const LAST_WORDS = 2000;
+
+/**
+ * What a device knows of what others wrote in a note. `all`: all of it. `unsure`: what the log told it of. A set: that too, but a delete of its was refused
+ * for the rest, so it knows all once it has fetched the note: the parts that it has since.
+ */
+type Knows = 'all' | 'unsure' | Set<string>;
+
+/** The last words in a note (`VaultCore.lastWords`): the device that wrote them (null: not sure), and what others know of them, or it of those below. */
+interface LastWords {
+	by: string | null;
+	knows: Map<string, Knows>;
+}
+
 /**
  * The vault: every decision about people, files, notes and access, on one SQLite database. The Durable Object
  * and the local server are thin shells around it.
@@ -319,6 +341,7 @@ export class VaultCore {
 		this.notes = new NoteHost(sql);
 		this.segments = new NoteSegments(sql, this.notes, now, (fileId) => this.readersNow(fileId));
 		this.history = new NoteHistory(sql, now);
+		this.wokeAt = this.files.head();
 		this.sharing = new Sharing(sql, this.files, this.people, attachments, this.configDir, now);
 		this.pdfNotes = new PdfNotes(sql, this.files, this.sharing, now);
 		this.files.sharing = this.sharing;
@@ -370,6 +393,8 @@ export class VaultCore {
 			now,
 			commit: (p, ops, facts) => this.commit(p, ops, facts),
 			setNoteText: (p, fileId, text) => this.setNoteText(p, fileId, text),
+			unheard: (p, fileId) => this.unheardByTool(p.device, fileId),
+			shown: (p, fileId) => void this.unheardByTool(p.device, fileId),
 			copied: (make) => this.folderState.copied(make),
 			markChosen: (personId, path) => this.folderState.markChosen(personId, [path]),
 			laneClosed: (folder) => this.folderState.laneClosed(folder),
@@ -512,12 +537,12 @@ export class VaultCore {
 			docs.forEach((d, i) => d.on('update', (u: Uint8Array) => updates.set(keys[i], u)));
 			writeNoteText(texts, getFile(this.sql, fileId)!.path, old, 'restore');
 			try {
-				this.applyNoteUpdates(reader, fileId, [...updates], null, null);
+				this.applyNoteUpdates(reader, fileId, [...updates], null, null, p.device);
 				this.history.takenOver(fileId, editorOf(reader));
 			} catch (e) {
 				if (!(e instanceof SyncError && e.code === 'too-large')) throw e;
 				// Too much for one segment (say the note was wiped and the old text is all of it): new segments.
-				this.rewriteNote(reader, fileId, old);
+				this.rewriteNote(reader, fileId, old, p.device);
 			}
 			// Kept only once the restore worked: a refused one leaves the history as it was.
 			return { kept: this.history.keep(fileId, now, null) };
@@ -526,10 +551,11 @@ export class VaultCore {
 		}
 	}
 
-	/** Replaces a note's whole text with new segments, as the server's own layout change. */
-	private rewriteNote(reader: Reader, fileId: string, text: string): void {
+	/** Replaces a note's whole text with new segments, as the server's own layout change. `device`: whose doing it is. */
+	private rewriteNote(reader: Reader, fileId: string, text: string, device: string): void {
 		this.readBefore(fileId);
 		const row = getFile(this.sql, fileId)!;
+		const knew = !this.unheard(device, fileId);
 		const layout = this.sql.tx(() => {
 			this.pdfNotes.changed(fileId, row.path, [{ before: this.segments.text(fileId), after: text }]);
 			const r = this.segments.rewrite(fileId, text, row.path, !!row.private);
@@ -538,6 +564,7 @@ export class VaultCore {
 			this.history.takenOver(fileId, editorOf(reader));
 			return r.layout;
 		});
+		this.wroteLast(device, fileId, knew, false);
 		this.announceLayout(fileId, layout);
 		this.announceHead();
 	}
@@ -554,7 +581,7 @@ export class VaultCore {
 	}
 
 	/** Makes a PDF's second annotations note part of its first (pdf-note-joins.ts), as a live edit that only adds. Its own text is kept in the first one's history. */
-	private joinPdfNote(device: string | null, reader: Reader, { file_id, path }: FileRow, { text, edits }: JoinedPdfNotes, second: string): void {
+	private joinPdfNote(device: string, reader: Reader, { file_id, path }: FileRow, { text, edits }: JoinedPdfNotes, second: string): void {
 		if (!edits.length) return;
 		this.history.keep(file_id, second, editorOf(reader));
 		const longest = Math.max(...this.segments.layout(file_id).keys.map((key) => this.notes.text(key).length));
@@ -562,7 +589,7 @@ export class VaultCore {
 		// (Found out before anything is written: a refused edit couldn't be taken back in the commit it is part of.)
 		if (longest + added > LIMITS.segmentHardCap) {
 			this.folderState.beforeWrite(reader, device, path, 'edit');
-			this.rewriteNote(reader, file_id, text);
+			this.rewriteNote(reader, file_id, text, device);
 		} else this.editSegments(`${device}:join`, reader, file_id, (texts) => edits.forEach(({ from, to, insert }) => applyChange(texts, from, to, insert, 'join')));
 	}
 
@@ -879,7 +906,7 @@ export class VaultCore {
 
 	/** When a file last changed for a reader (`FilesAtAnswer`), as the log has it; a note with a change that isn't in the log yet (`logNote`): now. */
 	private changedAt(reader: Reader, fileId: string): { changed?: number } {
-		if (this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d != null) return { changed: this.now() };
+		if (this.isDue(fileId)) return { changed: this.now() };
 		const at = this.sql.all<{ at: number | null }>('SELECT MAX(at) AS at FROM log WHERE file_id = ? AND (person IS NULL OR person = ?)', fileId, reader.person)[0]?.at;
 		return at == null ? {} : { changed: at };
 	}
@@ -1429,7 +1456,7 @@ export class VaultCore {
 			// What an ordinary edit does as it's applied (`applyNoteUpdates`): the text before is kept, first, as an agent may be
 			// refused by that, and an agent's change listed.
 			this.history.keep(fileId, this.segments.text(fileId), editorOf(reader));
-			this.rewriteNote(reader, fileId, text);
+			this.rewriteNote(reader, fileId, text, p.device);
 			this.files.afterWrite(reader, getFile(this.sql, fileId)!, 'edit', false);
 		}
 	}
@@ -1496,7 +1523,8 @@ export class VaultCore {
 	 * @description A widget's small edit, made as an ordinary change: to-dos and properties as a live edit of the
 	 * note (facts read again, access worked out, open editors updated), new and deleted notes as an ordinary
 	 * commit by the widget's person. A command with an `id` that was applied before returns its first result and
-	 * changes nothing (a retry after a lost answer); a refused one is not remembered, so it can be tried again.
+	 * changes nothing (a retry after a lost answer); a refused one is not remembered, so it can be tried again. Only a delete that was
+	 * refused for words somebody just wrote is: sent again as it was, nobody there has been told, and the next one would go (`unheardByTool`).
 	 * @param p - the caller (a widget key or a full device)
 	 * @param cmd - the command, as `WidgetCommandSchema` checked it
 	 * @returns per command: `{ fileId }`; add-note `{ fileId, path }`; ink `{ fileId, path, deleted }`
@@ -1508,20 +1536,31 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		if (cmd.id) {
 			const done = this.sql.all<{ result: string }>('SELECT result FROM widget_cmds WHERE device_id = ? AND cmd_id = ?', p.device, cmd.id)[0];
+			if (done?.result === UNSEEN_WORDS) throw new SyncError('conflict');
 			if (done) return JSON.parse(done.result);
 		}
 		const result = this.runWidgetCommand(p, reader, cmd);
-		if (cmd.id) this.sql.run('INSERT OR REPLACE INTO widget_cmds (device_id, cmd_id, result, at) VALUES (?, ?, ?, ?)', p.device, cmd.id, JSON.stringify(result), this.now());
+		this.answered(p, cmd, JSON.stringify(result));
 		return result;
 	}
 
-	/** Applies one widget command (no id bookkeeping; see `widgetCommand`) and returns its result. */
+	/** Remembers what a command was answered, by its id. */
+	private answered(p: Principal, { id }: WidgetCommand, result: string): void {
+		if (id) this.sql.run('INSERT OR REPLACE INTO widget_cmds (device_id, cmd_id, result, at) VALUES (?, ?, ?, ?)', p.device, id, result, this.now());
+	}
+
+	/** Applies one widget command (see `widgetCommand`) and returns its result. */
 	private runWidgetCommand(p: Principal, reader: Reader, cmd: WidgetCommand): unknown {
 		if (cmd.t === 'add-note') return this.addNote(p, reader, cmd);
 		if (cmd.t === 'ink') return this.ink(p, reader, cmd);
 		if (this.readable(reader, cmd.fileId) !== 'edit') throw new SyncError('forbidden');
 		if (cmd.t === 'delete-note') {
 			const row = getFile(this.sql, cmd.fileId)!;
+			// (What somebody wrote in it a moment ago may not show there yet.)
+			if (this.unheardByTool(p.device, cmd.fileId)) {
+				this.answered(p, cmd, UNSEEN_WORDS);
+				throw new SyncError('conflict');
+			}
 			const [result] = this.commit(p, [{ op: 'delete', fileId: row.file_id, base: row.version }]);
 			if (!result.ok) throw new SyncError(result.code);
 			return { fileId: cmd.fileId };
@@ -2172,10 +2211,17 @@ export class VaultCore {
 		// (Not within the op: what refuses it there would undo this too.)
 		this.folderState.markChosen(p.person, ops.flatMap((op) => (op.op === 'note' || (op.op === 'put' && op.base === null) ? [op.path] : [])));
 		this.sharing.leftClosed.begins();
+		const unseen: string[] = [];
 		const results = this.files.commit(
 			reader,
 			ops,
 			{
+				unseen: (fileId, has) => {
+					// (The server's own deletes, `fromDevice` false, are of what it read or made in the same step.)
+					const isUnseen = has ? this.segments.textBeyond(fileId, has) : fromDevice && this.unheard(p.device, fileId);
+					if (isUnseen) unseen.push(fileId);
+					return isUnseen;
+				},
 				create: (fileId, updates, path) => {
 					const facts = this.segments.create(fileId, updates, path);
 					this.pdfNotes.made(fileId, path, p.device, () => this.segments.text(fileId));
@@ -2213,7 +2259,10 @@ export class VaultCore {
 		for (const person of this.people.agents.logBrakes()) this.nudge('agents', person);
 		// → GOTCHA: not for an answer that only says what is there already (`had`): its device, told of a change, would look, find its note
 		//   unanswered still, and send it again at once, for as long as the answers get lost.
-		if (opened || results.some((r) => r.ok || (r.joined && !r.had))) this.announceHead();
+		for (const fileId of unseen) this.knowsNow(p.device, fileId, new Set());
+		// (One commit may delete a note once more, and say then what its device has of it: that one went, and nothing is told of it after that.)
+		const isTold = this.tellNow(unseen.filter((fileId) => !getFile(this.sql, fileId)!.deleted));
+		if (isTold || opened || results.some((r) => r.ok || (r.joined && !r.had))) this.announceHead();
 		return results;
 	}
 
@@ -2225,8 +2274,11 @@ export class VaultCore {
 	 */
 	changes(p: Principal, since: number, most?: number, atEnd = false): LogPage {
 		const reader = this.people.authorize(p);
-		if (reader.agent) return this.files.changes(reader, since, undefined, atEnd ? p.device : undefined);
-		const page = this.files.changes(reader, since, Math.min(most ?? (this.firstReads.underWay(p.device) ? FIRST_READ_PAGE : Infinity), LIMITS.changesPage));
+		const page = reader.agent
+			? this.files.changes(reader, since, undefined, atEnd ? p.device : undefined)
+			: this.files.changes(reader, since, Math.min(most ?? (this.firstReads.underWay(p.device) ? FIRST_READ_PAGE : Infinity), LIMITS.changesPage));
+		this.toldTo(p.device, since, page.next);
+		if (reader.agent) return page;
 		if (!page.more) this.firstReads.done(p.device);
 		return page;
 	}
@@ -2280,8 +2332,15 @@ export class VaultCore {
 		const reader = this.people.authorize(p);
 		const fileId = fileOfKey(key);
 		this.readable(reader, fileId);
-		if (!this.segments.layout(fileId).keys.includes(key)) throw new SyncError('old-epoch');
+		const { keys } = this.segments.layout(fileId);
+		if (!keys.includes(key)) throw new SyncError('old-epoch');
 		const state = this.notes.state(key, fromBase64(sv));
+		// What a refused delete makes a device do: it brings the note back, with all that is in it.
+		const knows = this.lastWords.get(fileId)?.knows.get(p.device);
+		if (knows instanceof Set) {
+			knows.add(key);
+			if (keys.every((part) => knows.has(part))) this.knowsNow(p.device, fileId, 'all');
+		}
 		return { update: toBase64(state.update), sv: toBase64(state.sv) };
 	}
 
@@ -2690,8 +2749,15 @@ export class VaultCore {
 	 * Updates to one or more segments of a note, as one edit: all are applied, or (one refused: past the cap, or a
 	 * segment the layout replaced) none, so an edit over a boundary never lands half.
 	 */
-	/** `source`: the device (or widget key) the change came from, for history; null keeps no version (a restore). */
-	private applyNoteUpdates(reader: Reader, fileId: string, parts: [string, Uint8Array][], from: Conn | null, source: string | null): void {
+	/** `source`: the device (or widget key) the change came from, for history; null keeps no version (a restore, by `device`). */
+	private applyNoteUpdates(
+		reader: Reader,
+		fileId: string,
+		parts: [string, Uint8Array][],
+		from: Conn | null,
+		source: string | null,
+		device = source === null ? null : deviceOf(source)
+	): void {
 		this.readBefore(fileId);
 		const row = getFile(this.sql, fileId);
 		if (!row || row.kind !== 'note' || row.deleted) throw new SyncError('not-found');
@@ -2715,6 +2781,8 @@ export class VaultCore {
 		// would go from the PDF, and a mark that was deleted with it would be back.
 		// → KEY: only of one part: the split below stops after the first that is too large, and one left as it is takes no stroke any more.
 		const max = !from && parts.length === 1 && pdfOfNote(row.path) !== null ? LIMITS.noteLiveMax : LIMITS.segmentHardCap;
+		// (What comes by a tool or a widget is by a caller that may never read the log.)
+		const knew = device === null || !this.unheard(device, fileId, !source?.startsWith('widget:'));
 		let result: true | null;
 		try {
 			result = this.sql.tx(() => {
@@ -2788,6 +2856,7 @@ export class VaultCore {
 			throw e;
 		}
 		if (!result) return;
+		if (device !== null) this.wroteLast(device, fileId, knew, source !== null);
 		const updated = getFile(this.sql, fileId)!;
 		// Passed on one segment at a time: every device reads those, and each part is whole on its own. (One too large for a message comes with
 		// the segments that its own was split into.)
@@ -2822,13 +2891,124 @@ export class VaultCore {
 		const wait = last !== undefined && made !== undefined && last <= made ? Math.min(gather, LIMITS.noteFirstLogMs) : gather;
 		if (wait <= 0 || last === undefined || this.now() - last >= wait) {
 			this.files.log(fileId, 'note', path);
-			if (this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d != null) this.sql.run('UPDATE files SET log_due = NULL WHERE file_id = ?', fileId);
+			if (this.isDue(fileId)) this.sql.run('UPDATE files SET log_due = NULL WHERE file_id = ?', fileId);
 			return true;
 		}
 		const pending = this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d;
 		if (pending == null) this.sql.run('UPDATE files SET log_due = ? WHERE file_id = ?', last + wait, fileId);
 		this.subs.touched(fileId);
 		return false;
+	}
+
+	/**
+	 * How far each device is in the log: up to where it had it when it asked last (`has`), and with what it was sent then (`sent`, `at`), which may not
+	 * have come there. The one heard of last is at the end. In memory only, as `lastWords` is: `unheard` alone goes by them, and does without.
+	 */
+	private readonly toldUpTo = new Map<string, { has: number; sent: number; at: number }>();
+
+	/**
+	 * Where the log ended as the server woke. Until a device asks for the log again, what was told by then counts as heard: a program asks before it deletes
+	 * anything, and the server sleeps only once nobody has asked for anything for a while. (It also starts anew with a new version, or after a crash, at any
+	 * moment. Of what was told right before that, what was still on its way counts as heard too.)
+	 */
+	private readonly wokeAt: number;
+
+	/**
+	 * By a note's id: who knows of the words in it, where that isn't just what the history and the log say (`unheard`): the last ones were written on top
+	 * of words that their device hadn't heard of; they came by a restore, of which the history doesn't say who did it; or a device was told of them or shown
+	 * them otherwise. Each writing ends what was known. The note changed last is at the end. Forgotten, whoever is asked about it goes by the log alone
+	 * (`NoteHistory.bySeveral`).
+	 */
+	private readonly lastWords = new Map<string, LastWords>();
+
+	/**
+	 * @description Whether somebody else wrote in a note and the device hasn't been told: for a delete that doesn't say what its device has of the
+	 *   note (`CommitOp`'s `has`), so that words which nobody there can have seen aren't deleted.
+	 * → KEY: that the device wrote in it last itself says nothing: an older program sends what was still to be sent, and its delete right behind it, with
+	 *   the words that it wrote on top of never shown to anybody there (`wroteLast`).
+	 * → KEY: refused, it's told of them (`knowsNow`, `tellNow`), and once it has them its next delete goes, unless somebody wrote since.
+	 * → NOTE: not noticed where a device asked for the log twice while its delete, or its own words before it, were on the way here.
+	 * @param asks - whether the device reads the log. Of a key or a phone's widget, which don't, it isn't known: there what was written lately counts
+	 */
+	private unheard(device: string, fileId: string, asks = true): boolean {
+		const words = this.wordsOf(fileId);
+		const knows = words?.knows.get(device);
+		if (!words || knows === 'all' || (words.by === device && !knows)) return false;
+		// (What is typed in a note it has open goes there as it comes.)
+		for (const c of this.fullConns()) if (c.principal.device === device && c.open.has(fileId)) return false;
+		if (this.isDue(fileId)) return true;
+		const [entry] = this.sql.all<{ seq: number; at: number }>("SELECT seq, at FROM log WHERE file_id = ? AND action = 'note' AND person IS NULL ORDER BY seq DESC LIMIT 1", fileId);
+		if (!entry) return false;
+		const told = this.toldUpTo.get(device);
+		if (!told) return asks ? entry.seq > this.wokeAt : this.now() - entry.at < LIMITS.noteLogMs;
+		return entry.seq > (this.now() - told.at < ARRIVES_MS ? told.has : told.sent);
+	}
+
+	/** `lastWords` of a note, or what the history says of who wrote them. Undefined: nobody wrote in it since it was made. */
+	private wordsOf(fileId: string): LastWords | undefined {
+		const words = this.lastWords.get(fileId);
+		if (words) return words;
+		const last = this.history.lastDevice(fileId);
+		return last ? { by: last.several ? null : last.device, knows: new Map() } : undefined;
+	}
+
+	/**
+	 * Notes that a device wrote in a note. `knew`: whether it knew of all that was in it (`unheard`, asked before). If so there's nothing to keep, where the
+	 * history says who wrote (`isKept`; else see `NoteHistory.takenOver`).
+	 */
+	private wroteLast(device: string, fileId: string, knew: boolean, isKept: boolean): void {
+		this.lastWords.delete(fileId);
+		if (!knew) this.history.bySeveral(fileId);
+		if (!knew || !isKept) this.keepWords(fileId, { by: device, knows: new Map(knew ? [] : [[device, 'unsure']]) });
+	}
+
+	/** Notes what a device knows of what others wrote in a note, if anybody did. */
+	private knowsNow(device: string, fileId: string, knows: Knows): void {
+		const words = this.wordsOf(fileId);
+		words?.knows.set(device, knows);
+		if (words) this.keepWords(fileId, words);
+	}
+
+	/** Keeps `lastWords` of a note: of the notes that had any last, `LAST_WORDS` at most. */
+	private keepWords(fileId: string, words: LastWords): void {
+		this.lastWords.delete(fileId);
+		this.lastWords.set(fileId, words);
+		if (this.lastWords.size > LAST_WORDS) this.lastWords.delete(this.lastWords.keys().next().value!);
+	}
+
+	/**
+	 * `unheard`, of a delete that isn't a device's commit but asked for by hand, or by an agent. The answer tells of it, so asked again it goes. So does
+	 * one after the note was shown whole (`VaultHost.shown`), which is noted in the same way.
+	 */
+	private unheardByTool(device: string, fileId: string): boolean {
+		const isUnheard = this.unheard(device, fileId, false);
+		if (isUnheard) this.knowsNow(device, fileId, 'all');
+		return isUnheard;
+	}
+
+	/** Notes how far a device is in the log (`toldUpTo`): of the devices heard of last, `TOLD_DEVICES` at most. */
+	private toldTo(device: string, has: number, sent: number): void {
+		this.toldUpTo.delete(device);
+		this.toldUpTo.set(device, { has, sent, at: this.now() });
+		if (this.toldUpTo.size > TOLD_DEVICES) this.toldUpTo.delete(this.toldUpTo.keys().next().value!);
+	}
+
+	/** Whether a note's last change waits to be logged (`logNote`). */
+	private isDue(fileId: string): boolean {
+		return this.sql.all<{ d: number | null }>('SELECT log_due AS d FROM files WHERE file_id = ?', fileId)[0]?.d != null;
+	}
+
+	/** Logs what waits of these notes (`logNote`) now. Returns whether there was any. */
+	private tellNow(fileIds: readonly string[]): boolean {
+		const due = fileIds.filter((fileId) => this.isDue(fileId));
+		if (due.length)
+			this.sql.tx(() => {
+				for (const fileId of due) {
+					this.files.log(fileId, 'note', getFile(this.sql, fileId)!.path);
+					this.sql.run('UPDATE files SET log_due = NULL WHERE file_id = ?', fileId);
+				}
+			});
+		return due.length > 0;
 	}
 
 	/** Live notes whose log entry is due (see `logNote`). Returns how many were logged. */

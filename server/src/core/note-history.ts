@@ -45,17 +45,24 @@ const TEXT = {
 	agents: 2
 } as const;
 
-/** Where a note's last change came from. `by`: who made it (`editorOf`); null from before that was kept. */
+/** Where a note's last change came from. `by`: who made it (`editorOf`); null from before that was kept. `several`: see `NoteHistory.bySeveral`. */
 interface Source {
 	source: string;
 	at: number;
 	by: string | null;
+	several?: true;
 }
+
+/** Stands behind a source in `note_sources` that is `several`. What reads it without knowing of this still finds the device (`deviceOf`). */
+const SEVERAL = ':several';
 
 /** A piece of a kept text, as the platform hands bytes over. */
 interface Part {
 	data: Uint8Array | ArrayBuffer;
 }
+
+/** The device a change came from. A source is a device and what it did: `<device>:live`, `<device>:sync`, `widget:<device>`. */
+export const deviceOf = (source: string): string => source.replace(/^widget:/, '').split(':')[0];
 
 /** A kept text, put together from its pieces in their order; null when there are none. */
 function textOf(parts: readonly Part[]): string | null {
@@ -131,7 +138,8 @@ export class NoteHistory {
 			if (write) this.switchedAt.set(fileId, now);
 		}
 		if (!write) {
-			if (this.recent.has(fileId) || stored?.source !== source || stored.by !== by) this.recent.set(fileId, { source, at: now, by });
+			if (stored && !stored.several && deviceOf(stored.source) !== deviceOf(source)) this.bySeveral(fileId);
+			if (this.recent.has(fileId) || stored?.source !== source || stored.by !== by || stored.several) this.recent.set(fileId, { source, at: now, by });
 			return;
 		}
 		this.recent.delete(fileId);
@@ -139,12 +147,24 @@ export class NoteHistory {
 	}
 
 	/**
-	 * A change `changedBy` isn't told of (a restore, a text written anew) made a note someone's. Written down only when that
-	 * was an agent's until now: whose a text is matters for nothing else.
+	 * The last words in a note aren't, or may not be, those of the device that is said to have changed it last, or it hadn't heard of all below them: another
+	 * wrote too, within the half minute in which that isn't stored (`changedBy`), or by a change `changedBy` isn't told of. Stored at once and only once, until
+	 * a source is again: only so is it known after an eviction that nobody can be taken to know what is in the note. All else goes by that source as before.
+	 */
+	bySeveral(fileId: string): void {
+		const recent = this.recent.get(fileId);
+		if (recent) recent.several = true;
+		this.sql.run('UPDATE note_sources SET source = source || ? WHERE file_id = ? AND source NOT LIKE ?', SEVERAL, fileId, `%${SEVERAL}`);
+	}
+
+	/**
+	 * A change `changedBy` isn't told of (a restore, a text written anew) made a note someone's. Whose is written down only when
+	 * that was an agent's until now: it matters for nothing else. The device stays the one before: `bySeveral`.
 	 */
 	takenOver(fileId: string, by: string): void {
 		const last = this.lastSource(fileId);
 		if (this.isAgents(fileId) && last?.by !== by) this.changedBy(fileId, last?.source ?? 'server', by);
+		this.bySeveral(fileId);
 	}
 
 	/**
@@ -168,7 +188,8 @@ export class NoteHistory {
 	}
 
 	private stored(fileId: string): Source | undefined {
-		return this.sql.all<Source>('SELECT source, at, by_person AS by FROM note_sources WHERE file_id = ?', fileId)[0];
+		const [row] = this.sql.all<Source>('SELECT source, at, by_person AS by FROM note_sources WHERE file_id = ?', fileId);
+		return row?.source.endsWith(SEVERAL) ? { ...row, source: row.source.slice(0, -SEVERAL.length), several: true } : row;
 	}
 
 	/**
@@ -188,13 +209,15 @@ export class NoteHistory {
 		return this.keep(fileId, text, by);
 	}
 
-	/** The device or machine that changed a note last, and whether it is an agent's; null when that isn't known. */
-	lastDevice(fileId: string): { device: string; agent: boolean } | null {
-		// A source is a device and what it did: `<device>:live`, `<device>:sync`, `widget:<device>`.
+	/**
+	 * The device or machine that changed a note last, and whether it is an agent's; null when that isn't known. `several`: the last words needn't be that
+	 * device's, nor need it know of all the others' (`bySeveral`).
+	 */
+	lastDevice(fileId: string): { device: string; agent: boolean; several: boolean } | null {
 		const last = this.lastSource(fileId);
 		if (!last) return null;
-		const device = last.source.replace(/^widget:/, '').split(':')[0];
-		return { device, agent: last.by === null ? this.sql.all('SELECT 1 FROM agent_machines WHERE device_id = ?', device).length > 0 : isAgent(last.by) };
+		const device = deviceOf(last.source);
+		return { device, several: !!last.several, agent: last.by === null ? this.sql.all('SELECT 1 FROM agent_machines WHERE device_id = ?', device).length > 0 : isAgent(last.by) };
 	}
 
 	/** Whether the text a note has now is an agent's, any one's: it wrote last, or made the note and nobody wrote in it since. */

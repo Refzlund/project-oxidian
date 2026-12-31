@@ -137,8 +137,8 @@ export async function editMuch(d: TestDevice, paths: string[], letters: number):
 }
 
 /** A laptop with files that the server has too. */
-export async function laptopWith(files: Record<string, string | Uint8Array>, caseInsensitive = false): Promise<{ world: World; laptop: TestDevice }> {
-	const world = new World(undefined, caseInsensitive);
+export async function laptopWith(files: Record<string, string | Uint8Array>, caseInsensitive = false, serverOptions: { noteLogMs?: number } = {}): Promise<{ world: World; laptop: TestDevice }> {
+	const world = new World(undefined, caseInsensitive, serverOptions);
 	const laptop = await world.setup('Ada');
 	for (const [path, content] of Object.entries(files)) laptop.fs.put(path, content);
 	await online(laptop);

@@ -292,6 +292,53 @@ for (const read of ['later', 'for a question alone'])
 		expect(Object.values(filesOn(agent)).filter((text) => String(text).endsWith('and more\n')).length).toBe(36);
 	}, 60_000);
 
+for (const person of [false, true])
+	test(`notes that came in a portion are deleted on ${person ? 'a person’s device' : 'an agent’s machine'}: they go at once, but for those that somebody wrote in after the portion left`, async () => {
+		const paths = Array.from({ length: 200 }, (_, i) => `Work/${String(i).padStart(3, '0')}.md`);
+		// (Told of what is written in a note as seldom as by a real server.)
+		const { laptop, world } = (last = await laptopWith(Object.fromEntries(paths.map((path) => [path, long(path, 2000)])), false, { noteLogMs: undefined }));
+		const writes = async (path: string, word: string) => {
+			laptop.fs.put(path, `${laptop.fs.text(path)}${word}\n`);
+			laptop.engine.fileChanged(path);
+			await laptop.engine.syncNow();
+		};
+		const [written, left] = [paths.slice(180, 184), paths.slice(184, 200)];
+		for (const path of written) await writes(path, 'told');
+		const [net, fs] = [new Net(true), new Disk()];
+		const d = await (person ? deviceOf : machineOf)(laptop, net, { fs, clock: net.clock });
+		fs.ms = 100;
+		const kept = add(d, 'Work');
+		const { files } = await laptop.engine.api.snapshot();
+		const ids = files.filter((f) => written.includes(f.path)).map((f) => f.fileId);
+		const { ahead } = (d.engine as unknown as { notes: { ahead: { get(fileId: string): unknown } } }).notes;
+		await until(() => ids.every((id) => ahead.get(id)), 20_000);
+		for (const path of written) await writes(path, 'NOT TOLD');
+		// (Here already, but in no file.)
+		expect(ids.filter((id) => !ahead.get(id))).toEqual([]);
+		fs.ms = 0;
+		await kept;
+		for (const path of written) expect(d.fs.text(path)).toEndWith('told\n');
+		expect(ids.filter((id) => net.asked.includes(`notes/${id}`))).toEqual([]);
+
+		const commits: string[] = [];
+		const { api } = d.engine;
+		const commit = api.commit.bind(api);
+		api.commit = (ops, marker) => (commits.push(...ops.map((op) => op.op)), commit(ops, marker));
+		for (const path of [...written, ...left]) d.fs.files.delete(path);
+		if (person) {
+			for (const path of [...written, ...left]) d.engine.fileDeleted(path);
+			await d.engine.syncNow();
+		} else expect((await d.engine.flush({ allowDeletes: true })).refused.map((r) => r.path).sort()).toEqual(written);
+		await world.settle(2);
+		// (Each once: of none was asked again.)
+		expect(commits).toEqual(Array(20).fill('delete'));
+		for (const on of [d, laptop]) {
+			expect(left.map((path) => on.fs.text(path))).toEqual(left.map(() => undefined));
+			for (const path of written) expect(on.fs.text(path)).toEndWith('told\nNOT TOLD\n');
+			expect(here(on)).toBe(184);
+		}
+	}, 60_000);
+
 test('a computer that slept with a portion half taken, and woke without a connection, writes no more of it: it may have been closed to this person since', async () => {
 	const { laptop, world } = (last = await laptopWith({ ...some('Work', 60), ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`Work/${i}.txt`, `row ${i}\n`])) }));
 	const [net, fs] = [new Net(true), new Disk()];

@@ -652,6 +652,8 @@ for (const [how, comesBack] of Object.entries(COMES_BACK)) {
 			return isHeldThere(at, before, ['Work/letter.txt'], ['Work/letter.md']);
 		}
 		await comesBack(at, act, change(at));
+		// (With a line more under another name it isn't known as that file: its own name had nothing any more, and has it again. Asked for, that's no news.)
+		if (!how.endsWith('asked for again')) expect((await flushed(at)).refused).toEqual(['Work/letter.md']);
 		if (isToday) {
 			await isHeldThere(at, before, ['Work/letter.txt']);
 			expect([at.agent.fs.text('Work/letter.md'), at.agent.fs.text('Work/letter.txt')]).toEqual([`${LETTER}Water the garden.\n`, `${LETTER}one more line\n`]);

@@ -4,16 +4,16 @@ import { joinTexts, textOf, Y } from '@oxidian/notes';
 import { decodeFrame, FRAME, fromBase64, LIMITS, SyncError, toBase64, type ErrorCode, type FileMeta, type NoteStatesAnswer } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Connection } from './connection';
-import { EDITED_NOTES, NoteDocs, REMOTE, TOLD_MARK } from './live-notes';
+import { EDITED_NOTES, NoteDocs, REMOTE, TOLD_MARK, type LiveNote } from './live-notes';
 import { MemoryStore } from './memory';
 /**
  * A note's documents with no network: `hasState` reads only what this device holds.
  * → GOTCHA: its clock never fires. On the real one, an edit's catch-up and layout check ran later against the
  *   missing network, and their reported failures landed in whichever test was running then.
  */
-function docs(store = new MemoryStore()) {
+function docs(store = new MemoryStore(), api: Partial<Api> | null = null) {
 	const never = { now: () => 0, after: () => () => {} };
-	return { store, notes: new NoteDocs(null as unknown as Api, store, { connected: false } as unknown as Connection, never, () => {}, { name: 'd', color: '#000' }) };
+	return { store, notes: new NoteDocs(api as Api, store, { connected: false, send: () => false } as unknown as Connection, never, () => {}, { name: 'd', color: '#000' }) };
 }
 
 describe('whether this device holds a note’s Yjs state', () => {
@@ -46,6 +46,189 @@ describe('whether this device holds a note’s Yjs state', () => {
 		textOf(second).insert(0, 'two');
 		await store.set('doc:n3~2', Y.encodeStateAsUpdate(second));
 		expect(await notes.hasState('n3')).toBe(true);
+	});
+});
+
+describe('what of a note was seen here, for its delete', () => {
+	/** A note with the text `mine`, and what somebody else then put before it, as an update. */
+	async function note(mine = 'mine') {
+		const { store, notes } = docs();
+		const doc = await notes.doc('n1');
+		textOf(doc).insert(0, mine);
+		const theirs = new Y.Doc();
+		Y.applyUpdate(theirs, Y.encodeStateAsUpdate(doc));
+		textOf(theirs).insert(0, 'theirs ');
+		return { store, notes, doc, mine: { n1: toBase64(Y.encodeStateVector(doc)) }, both: { n1: toBase64(Y.encodeStateVector(theirs)) }, comes: () => Y.applyUpdate(doc, Y.encodeStateAsUpdate(theirs), REMOTE) };
+	}
+	const had = (text: string) => (now: string) => now === text;
+	/** A view has the note on the screen from here on, as the plugin's do: it hears when it's closed under it. */
+	const show = (opened: LiveNote) => (opened.onClosed(() => {}), opened);
+	const NONE = toBase64(Y.encodeStateVector(new Y.Doc()));
+
+	test('nothing is said of one whose text was never here', async () => {
+		expect(await docs().notes.seen('n1', had(''))).toBeUndefined();
+	});
+
+	test('what came from others counts once it is in the file, and not before', async () => {
+		const { notes, mine, both, comes } = await note();
+		expect(await notes.seen('n1', had('mine'))).toEqual(mine);
+		comes();
+		expect(await notes.seen('n1', had('mine'))).toEqual(mine);
+		// (Written there, with more come meanwhile: that isn't in the file yet.)
+		await notes.written('n1', 'mine');
+		expect(await notes.seen('n1', had('mine'))).toEqual(mine);
+		await notes.written('n1', 'theirs mine');
+		expect(await notes.seen('n1', had('theirs mine'))).toEqual(both);
+		// (What is typed here from then on is no news from others.)
+		expect(await notes.seen('n1', had('mine'))).toEqual({});
+	});
+
+	test('where the file has all of it, all of it was seen, however it came there', async () => {
+		const { notes, both, comes } = await note();
+		comes();
+		expect(await notes.seen('n1', had('theirs mine'))).toEqual(both);
+	});
+
+	test('nothing is said of one that was only opened: no view has it, and no word that came is in the file', async () => {
+		const { notes } = await note();
+		(await notes.open('n1')).release();
+		expect(await notes.seen('n1', had(''))).toEqual({});
+	});
+
+	test('of what came in several goes, nothing counts', async () => {
+		const { notes, doc, mine, comes } = await note();
+		comes();
+		const more = new Y.Doc();
+		Y.applyUpdate(more, Y.encodeStateAsUpdate(doc));
+		textOf(more).insert(0, 'more of ');
+		Y.applyUpdate(doc, Y.encodeStateAsUpdate(more), REMOTE);
+		expect(await notes.seen('n1', had('mine'))).toEqual(mine);
+	});
+
+	test('what came into it while a view had it was on the screen, saved or not', async () => {
+		const { notes, both, comes } = await note();
+		const open = show(await notes.open('n1'));
+		comes();
+		expect(await notes.seen('n1', had('mine'))).toEqual(both);
+		open.close();
+		expect(await notes.seen('n1', had('mine'))).toEqual(both);
+		// (But not once it was forgotten.)
+		await notes.drop('n1');
+		textOf(await notes.doc('n1')).insert(0, 'again');
+		expect(await notes.seen('n1', had('mine'))).toEqual({});
+	});
+
+	test('what came while it was only being opened wasn’t on any screen, and is once a view has it', async () => {
+		const { notes, mine, both, comes } = await note();
+		const open = await notes.open('n1');
+		comes();
+		expect(await notes.seen('n1', had('mine'))).toEqual(mine);
+		// (Let go of without a view: its tab was closed by then, or had been typed in.)
+		(await notes.open('n1')).release();
+		expect(await notes.seen('n1', had('mine'))).toEqual(mine);
+		show(open);
+		expect(await notes.seen('n1', had('mine'))).toEqual(both);
+		open.release();
+		expect(await notes.seen('n1', had('mine'))).toEqual(both);
+		// (An opening that has ended is no view.)
+		open.onClosed(() => {});
+		const more = new Y.Doc();
+		Y.applyUpdate(more, Y.encodeStateAsUpdate(await notes.doc('n1')));
+		textOf(more).insert(0, 'more of ');
+		Y.applyUpdate(await notes.doc('n1'), Y.encodeStateAsUpdate(more), REMOTE);
+		expect(await notes.seen('n1', had('mine'))).toEqual(both);
+	});
+
+	test('what came before it was opened is read with the rest of it', async () => {
+		const { notes, both, comes } = await note();
+		comes();
+		const open = show(await notes.open('n1'));
+		expect(await notes.seen('n1', had('mine'))).toEqual(both);
+		open.close();
+		expect(await notes.seen('n1', had('mine'))).toEqual(both);
+	});
+
+	test('with its only view closed, what comes isn’t on the screen, though another pane is still opening it', async () => {
+		const { notes, mine, both, comes } = await note();
+		const first = show(show(await notes.open('n1')));
+		const second = await notes.open('n1');
+		const third = await notes.open('n1');
+		first.close();
+		third.close();
+		show(third);
+		comes();
+		expect(await notes.seen('n1', had('mine'))).toEqual(mine);
+		show(second);
+		expect(await notes.seen('n1', had('mine'))).toEqual(both);
+	});
+
+	test('what comes while its text is being compared isn’t counted', async () => {
+		const { notes, mine, comes } = await note();
+		const isAll = async (text: string) => {
+			await Promise.resolve();
+			comes();
+			return text === 'mine';
+		};
+		expect(await notes.seen('n1', isAll)).toEqual(mine);
+	});
+
+	test('of the server’s copy, taken in the place of what was written here, nothing counts until it is in the file or on the screen', async () => {
+		const theirs = new Y.Doc();
+		textOf(theirs).insert(0, 'theirs');
+		const all = toBase64(Y.encodeStateVector(theirs));
+		for (const isRead of [false, true]) {
+			const { notes } = docs(undefined, { noteState: async () => ({ update: toBase64(Y.encodeStateAsUpdate(theirs)), sv: all }) });
+			textOf(await notes.doc('n1')).insert(0, 'mine');
+			show(await notes.open('n1')).close();
+			const open = isRead ? show(await notes.open('n1')) : null;
+			await notes.reset('n1');
+			expect(await notes.seen('n1', had('mine'))).toEqual({ n1: isRead ? all : NONE });
+			expect(await notes.seen('n1', had('theirs'))).toEqual({ n1: all });
+			open?.close();
+		}
+	});
+
+	test('cut into other parts while a view has it, all of it stays seen', async () => {
+		const { notes, comes } = await note();
+		const open = show(await notes.open('n1'));
+		comes();
+		await notes.setLayout('n1', { layout: 1, keys: ['n1~1', 'n1~2'] });
+		for (const [key, text] of [['n1~1', 'theirs '], ['n1~2', 'mine']]) {
+			const part = new Y.Doc();
+			textOf(part).insert(0, text);
+			Y.applyUpdate(await notes.doc(key), Y.encodeStateAsUpdate(part), REMOTE);
+		}
+		(notes as unknown as { layoutSwapped(fileId: string): void }).layoutSwapped('n1');
+		open.close();
+		const all = await Promise.all(['n1~1', 'n1~2'].map(async (key) => [key, toBase64(Y.encodeStateVector(await notes.doc(key)))]));
+		expect(await notes.seen('n1', had('mine'))).toEqual(Object.fromEntries(all));
+	});
+
+	test('with an end of Oxidian in between nothing counts as seen, unless the file has it', async () => {
+		const { store, notes, both, comes } = await note();
+		comes();
+		await notes.saved();
+		const next = docs(store).notes;
+		expect(await next.seen('n1', had('mine'))).toEqual({});
+		expect(await next.seen('n1', had('theirs mine'))).toEqual(both);
+	});
+
+	test('cut into other parts before that was written, none of them counts as seen', async () => {
+		const { notes, comes } = await note();
+		comes();
+		await notes.setLayout('n1', { layout: 1, keys: ['n1~1', 'n1~2'] });
+		textOf(await notes.doc('n1~1')).insert(0, 'theirs ');
+		textOf(await notes.doc('n1~2')).insert(0, 'mine');
+		(notes as unknown as { layoutSwapped(fileId: string): void }).layoutSwapped('n1');
+		expect(await notes.seen('n1', had('mine'))).toEqual({ 'n1~1': NONE, 'n1~2': NONE });
+	});
+
+	test('a note that was forgotten starts anew', async () => {
+		const { notes, comes } = await note();
+		comes();
+		await notes.drop('n1');
+		textOf(await notes.doc('n1')).insert(0, 'again');
+		expect(await notes.seen('n1', had('mine'))).toEqual({});
 	});
 });
 

@@ -5,6 +5,7 @@ import {
 	SyncError,
 	type AgentAudience,
 	type CommitOp,
+	type NoteHas,
 	type CommitResult,
 	type FileMeta,
 	type LogEntry
@@ -52,6 +53,8 @@ interface LogRow {
 export interface NoteSink {
 	/** Stores a new note's first state (one update, or one per segment) and returns its facts, and whether it's empty. */
 	create(fileId: string, updates: Uint8Array[], path: string): { private: boolean; facts: string; empty?: boolean };
+	/** Whether a note that is to be deleted has words that whoever deletes it hasn't seen: `has` as their device says it (`CommitOp`), or undefined. */
+	unseen(fileId: string, has: NoteHas | undefined): boolean;
 	/**
 	 * Of a new note, whether it's a PDF's annotations note, and what becomes of it by that (pdf-note-joins.ts). Null for any other.
 	 * `isUnsure`: it may be a closed file of its person's, as far as its device says.
@@ -653,7 +656,7 @@ export class Files {
 			case 'note':
 				return this.createNote(reader, op, notes);
 			case 'delete':
-				return this.remove(reader, op);
+				return this.remove(reader, op, notes);
 			case 'rename':
 				return this.rename(reader, op);
 			case 'folder':
@@ -975,8 +978,14 @@ export class Files {
 		return { ok: true, fileId, version: 1 };
 	}
 
-	private remove(reader: Reader, op: Extract<CommitOp, { op: 'delete' }>): CommitResult {
+	/**
+	 * @param notes - where somebody asks for it: words in a note that they haven't seen win over the delete. Absent where the server takes away what it
+	 *   made or read in this same step
+	 */
+	private remove(reader: Reader, op: Extract<CommitOp, { op: 'delete' }>, notes?: NoteSink): CommitResult {
 		const row = this.editable(reader, op.fileId, op.base);
+		// → KEY: first, as an agent that may delete no more has its person told so (`Agents.mayDelete`): not for a delete that wouldn't go anyway.
+		if (row.kind === 'note' && notes?.unseen(row.file_id, op.has)) throw new SyncError('conflict', undefined, this.meta(reader, row, 'edit'));
 		this.beforeWrite(reader, this.device, row.path, 'delete', row.file_id);
 		const witnesses = this.clashWitnesses(row, row.path_key);
 		const first = this.sawFirst?.get(row.file_id);

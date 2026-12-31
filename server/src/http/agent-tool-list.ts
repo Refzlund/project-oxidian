@@ -123,8 +123,8 @@ export const TOOL_LIST: readonly ToolDescription[] = [
 	tool(
 		'delete',
 		'Delete a file',
-		'Deletes one file. The person whose vault this is can bring it back for 30 days. Deleting many files in a short time is stopped until they allow it.',
-		{ path: path('The file') },
+		'Deletes one file. The person whose vault this is can bring it back for 30 days. Deleting many files in a short time is stopped until they allow it. When you read the file before, give its `version` as `expect`, so that nobody\'s newer text goes with it. Without it, a note is refused once if somebody else has written in it just now, or since your machine last heard from the vault, and you haven\'t read it since. Any other file goes at once, and so does what another chat with your key wrote.',
+		{ path: path('The file'), expect: { type: 'string', description: 'The `version` you read: refused if the file has changed since.', maxLength: 64 } },
 		['path'],
 		{ readOnlyHint: false, destructiveHint: true }
 	)

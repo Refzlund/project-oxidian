@@ -2,7 +2,7 @@ import { joinTexts, layoutText, segmentKey, textOf, writeNoteText, Y } from '@ox
 import { pdfOfNote } from '@oxidian/notes/pdf-notes';
 import { LIMITS, SyncError, toBase64, utf8, type CommitOp, type CommitResult, type FileMeta } from '@oxidian/protocol';
 import { syncBlob } from './blob-sync';
-import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, putAside, reportRefused, sendDelete, textHash, whileEmpty, type Ctx } from './context';
+import { conflictPath, deleteRefused, freePath, isAsSeen, lookAgain, mayDelete, putAside, reportRefused, seenHere, sendDelete, textHash, whileEmpty, type Ctx } from './context';
 import { mayComeBack, noteDeletedThere } from './deleted-there';
 import type { Older } from './just-written';
 import { sameStat } from './landing';
@@ -40,6 +40,7 @@ async function agree(ctx: Ctx, path: string, fileId: string, version: number, te
 	ctx.savedOpen.delete(fileId);
 	const isNew = !ctx.tree.get(path);
 	await ctx.tree.set({ path, fileId, kind: 'note', version, hash: await textHash(text), size: stat?.size ?? 0, mtime: stat?.mtime ?? (onDisk ? 0 : -1) });
+	await ctx.notes.written(fileId, text);
 	if (isNew) await isHere(ctx, path);
 	if (ctx.gone) await ctx.gone.came(path);
 }
@@ -474,7 +475,9 @@ export const notesAhead = (ctx: Ctx): string[] => [...new Set([...ctx.held, ...c
 async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void> {
 	if (!mayDelete(ctx, path)) return;
 	await ctx.mayBe.more([notesAhead(ctx).includes(rec.fileId) ? { ...rec, hash: await textHash(await ctx.notes.text(rec.fileId)) } : rec]);
-	const result = await sendDelete(ctx, { fileId: rec.fileId, base: rec.version }, path);
+	const send = async () => sendDelete(ctx, { fileId: rec.fileId, base: rec.version, has: await seenHere(ctx, rec) }, path);
+	let result = await send();
+	if (result && !result.ok && result.code === 'conflict' && result.current && !result.current.deleted && (await isAsSeen(ctx, rec, result.current))) result = await send();
 	if (!result) return ctx.again(path);
 	if (result.ok || result.code === 'not-found') {
 		await ctx.tree.delete(path);
@@ -483,8 +486,8 @@ async function deleteNote(ctx: Ctx, path: string, rec: TreeRecord): Promise<void
 		return;
 	}
 	if (result.code === 'conflict' && result.current && !result.current.deleted) {
-		// Renamed or handed over elsewhere while we deleted it: the other change wins, and the note comes back.
-		ctx.cameBack(rec);
+		// Renamed, handed over or written into elsewhere while we deleted it: the other change wins, and the note comes back.
+		ctx.cameBack(rec, result.current.version === rec.version);
 		await ctx.tree.delete(path);
 		await syncNoteRemote(ctx, result.current);
 		return;
@@ -603,6 +606,8 @@ export async function syncNoteRemote(ctx: Ctx, file: FileMeta, own = false): Pro
 		if (missing && news) ctx.newWords.add(file.fileId);
 		throw e;
 	}
+	// (Told of before its delete was sent: no refusal says so then. One that was moved here is where its record says. It may be written later: said then.)
+	if (missing && (await ctx.fs.stat(missing.path))) ctx.cameBack(missing, true);
 }
 
 /** How `writeNote` treats what the disk holds. */

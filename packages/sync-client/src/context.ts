@@ -6,7 +6,7 @@ import { codeCopyDir, UNSAVED, type OwnUpdates } from './plugin-code';
 import type { PluginStaging } from './plugin-staging';
 import { sha256 } from '@oxidian/content';
 import { classifyPath, conflictName, parseConflictName, syncs, type PathClass } from '@oxidian/paths';
-import { LIMITS, utf8, type Claim, type CommitResult, type FileId, type FileMeta } from '@oxidian/protocol';
+import { SyncError, LIMITS, utf8, type Claim, type CommitResult, type FileId, type FileMeta, type NoteHas } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Emitter, EngineEvents } from './events';
 import type { JustWritten, Older } from './just-written';
@@ -140,10 +140,10 @@ export interface Ctx {
 	 */
 	waitsForMove(path: string, key: string, then: () => Promise<unknown>): boolean;
 	/**
-	 * A file that is missing here comes back all the same: others had renamed it, or it's somebody else's now, before the vault heard of
-	 * the delete. Whoever deleted it on an agent's machine is told (`SyncEngine.flush`).
+	 * A file that is missing here comes back all the same: others had renamed it or written in it (`hasWords`), or it's somebody else's now, before the
+	 * vault heard of the delete. Whoever deleted it on an agent's machine is told (`SyncEngine.flush`).
 	 */
-	cameBack(rec: TreeRecord): void;
+	cameBack(rec: Pick<TreeRecord, 'fileId' | 'path'>, hasWords?: boolean): void;
 	/**
 	 * A device that joined an existing vault (the switch from YAOS, a copied vault), until its first complete pass:
 	 * the vault's settings win. Its own differing ones, and its own plugins and themes the vault doesn't have, are
@@ -373,17 +373,42 @@ export function mayDelete(ctx: Ctx, path: string): boolean {
  * @description Tells the server that a file which is missing here was deleted. Every such delete goes through this, on every device.
  * → KEY: the disk is asked once more, right before. Another program that saves by replacing the file has it back in a moment, and whatever found
  *   it missing looked before that: deleted then, it came back as a new file, without its history and its own setting.
+ * @param has - of a note, what was seen of it here (`seenHere`)
  * @param at - where it was
  * @param isBack - whether it's there again, or can't be looked at: then nothing is known to be gone
  * @returns null: it's there again. Nothing was sent, and the caller sees to it that it's looked at anew
  */
 export async function sendDelete(
 	ctx: Pick<Ctx, 'api' | 'fs'>,
-	{ fileId, base }: { fileId: string; base: number },
+	{ fileId, base, has }: { fileId: string; base: number; has?: NoteHas },
 	at: string,
 	isBack = () => ctx.fs.stat(at).then((there) => !!there, () => true)
 ): Promise<CommitResult | null> {
-	return (await isBack()) ? null : (await ctx.api.commit([{ op: 'delete', fileId, base }]))[0];
+	return (await isBack()) ? null : (await ctx.api.commit([{ op: 'delete', fileId, base, has }]))[0];
+}
+
+/**
+ * @description What of a file was seen on this device, for its delete (`NoteDocs.seen`): only a note's version says nothing of what is in it.
+ */
+export async function seenHere(ctx: Pick<Ctx, 'notes'>, rec: TreeRecord): Promise<NoteHas | undefined> {
+	if (rec.kind !== 'note' || rec.placeholder) return undefined;
+	return ctx.notes.seen(rec.fileId, async (text) => (await textHash(text)) === rec.hash);
+}
+
+/**
+ * @description The server refused the delete of a note, as it has words that this device named none of. Whether they are only the same ones in other
+ *   parts, or put back: with those fetched, the note is as its file had it, and is deleted once more. So is one that somebody else has deleted since:
+ *   the answer to that says so.
+ */
+export async function isAsSeen(ctx: Pick<Ctx, 'notes'>, rec: TreeRecord, now: FileMeta): Promise<boolean> {
+	if (rec.kind !== 'note' || rec.placeholder || now.version !== rec.version || now.path !== rec.path) return false;
+	try {
+		await ctx.notes.sync(rec.fileId);
+	} catch (e) {
+		if (e instanceof SyncError && e.code === 'not-found') return true;
+		throw e;
+	}
+	return (await textHash(await ctx.notes.text(rec.fileId))) === rec.hash;
 }
 
 /**

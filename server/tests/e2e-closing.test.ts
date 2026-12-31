@@ -22,7 +22,10 @@ const texts = (d: TestDevice) => [NOTE, ...copies(d)].map((p) => d.fs.text(p));
 /** Basia has the note open in an editor, as Arthur has it too. */
 async function opened(): Promise<LiveNote> {
 	({ world, arthur, basia, net } = await share(NOTE, note('100')));
-	return (await basia.engine.openNote(NOTE))!;
+	const live = (await basia.engine.openNote(NOTE))!;
+	// (As every view does once it shows the note.)
+	live.onClosed(() => {});
+	return live;
 }
 /** What the plugin says of an editor nothing was saved from since it was bound: the text it had loaded. */
 const loaded = () => note('100');

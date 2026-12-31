@@ -413,6 +413,8 @@ describe('by its name, whatever is in it and whatever its device says', () => {
 		await share('In/a.old.md');
 		const fileId = await idOf('In/a.old.md');
 		const live = (await phone.engine.openNote('In/a.old.md'))!;
+		// (As every view does once it shows the note.)
+		live.onClosed(() => {});
 		live.text.insert(0, 'typed: ');
 		phone.fs.put('In/a.old.md', 'typed: an older one, as it was\n');
 		phone.engine.fileChanged('In/a.old.md');

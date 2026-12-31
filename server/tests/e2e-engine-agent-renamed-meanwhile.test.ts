@@ -56,7 +56,7 @@ const says = async ({ agent }: Place) => {
 	expect([done, waiting, stopped]).toEqual([!refused.length, [], null]);
 	return refused;
 };
-const renamed = (from: string, to: string) => ({ path: from, why: `It was renamed to "${to}" in the vault before it was deleted here, so it's here again. If you still mean to delete it, delete it there.` });
+const renamed = (from: string, to: string) => ({ path: from, why: `It was renamed, moved, or given to somebody else in the vault before it was deleted here, so it's here again, at "${to}" now. If you still mean to delete it, delete it there.` });
 const twice = async ({ agent }: Place) => {
 	for (let i = 0; i < 2; i++) expect(await agent.engine.flush()).toMatchObject({ done: true, stopped: null });
 };
@@ -116,6 +116,8 @@ for (const wrote of [false, true])
 			fs.files.delete(to);
 			engine.fileDeleted(to);
 		};
+		// (Deleted by the name it has, so what came back is what was written in it.)
+		if (wrote) expect(await says(at)).toEqual([{ path: 'Work/b.md', why: expect.stringContaining('Someone else wrote in it') }]);
 		await twice(at);
 		expect(landed).toBe(1);
 		expect([Object.keys(await vault(at)), here(at, 'Work/b.md')]).toEqual(wrote ? [['Work/b.md'], `${TEXT.md}and more\n`] : [[], undefined]);

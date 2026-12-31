@@ -17,7 +17,7 @@ import {
 	type ErrorCode,
 	type Principal
 } from '@oxidian/protocol';
-import { CHANGED, editText, NOT_TEXT, READ_CHUNKS, readAnswer, type AgentToolReply, type SearchedFile, type StoredFile } from '../core/agent-files';
+import { CHANGED, CHANGED_BEFORE_DELETE, editText, NOT_TEXT, READ_CHUNKS, readAnswer, type AgentToolReply, type SearchedFile, type StoredFile, type StoreReply } from '../core/agent-files';
 import { decodeText, matchingLines, TEXT_FILE_MAX, textVersion, writeCursor, type Cursor } from '../core/agent-text-tools';
 import type { RequestPrincipal } from '../core/agent-chats';
 import { baseFactsText, BASE_READ_MAX, isBasePath, TOO_LARGE } from '../core/base-facts';
@@ -196,7 +196,7 @@ async function run<T extends AgentTool>(r: VaultRequest, p: Principal, tool: T, 
 		if ('refused' in reply) throw new ToolRefusal(reply.refused.code, reply.refused.why, reply.refused.current);
 		if ('read' in reply) return readAnswer(reply.read.path, reply.read.fileId, await storedText(r, reply.read), args as AgentToolArgs<'read'>) as AgentToolAnswers[T];
 		if ('search' in reply) return (await searchAnswer(r, reply.search, reply.next, (args as AgentToolArgs<'search'>).query)) as AgentToolAnswers[T];
-		const saved = await saveText(r, p, tool as 'write' | 'edit', args as AgentToolArgs<'write' | 'edit'>, reply.store);
+		const saved = tool === 'delete' ? await deleteText(r, p, args as AgentToolArgs<'delete'>, reply.store) : await saveText(r, p, tool as 'write' | 'edit', args as AgentToolArgs<'write' | 'edit'>, reply.store);
 		if (saved.ok) return saved.answer as AgentToolAnswers[T];
 		// Someone was quicker: the vault is asked again, which reads the file as it is now (`expect` included).
 		if (tries >= TRIES || !AGAIN.has(saved.code)) throw new SyncError(saved.code, undefined, saved.current);
@@ -256,13 +256,21 @@ async function storedText(r: VaultRequest, file: StoredFile): Promise<string> {
 	return text;
 }
 
-type Saved = { ok: true; answer: AgentToolAnswers['write' | 'edit'] } | Extract<CommitResult, { ok: false }>;
+type Saved = { ok: true; answer: AgentToolAnswers['write' | 'edit' | 'delete'] } | Extract<CommitResult, { ok: false }>;
+
+/** @description `delete` with `expect`, of a file kept whole: only as the caller read it, on the version the vault named. */
+async function deleteText(r: VaultRequest, p: Principal, { expect }: AgentToolArgs<'delete'>, { path, base, had }: StoreReply): Promise<Saved> {
+	const now = textVersion(await storedText(r, had!));
+	if (now !== expect) throw new ToolRefusal('changed', CHANGED_BEFORE_DELETE, { version: now });
+	const [result] = (await r.call('commit', p, [{ op: 'delete', fileId: had!.fileId, base: base! }])) as CommitResult[];
+	return result.ok ? { ok: true, answer: { path, fileId: result.fileId } } : result;
+}
 
 /**
  * @description `write` or `edit` of a file kept whole: works out its new text, stores the chunks the server lacks, and
  *   commits it on the version the vault named, so a change made meanwhile is never written over.
  */
-async function saveText(r: VaultRequest, p: Principal, tool: 'write' | 'edit', args: AgentToolArgs<'write' | 'edit'>, store: { path: string; base: number | null; had?: StoredFile }): Promise<Saved> {
+async function saveText(r: VaultRequest, p: Principal, tool: 'write' | 'edit', args: AgentToolArgs<'write' | 'edit'>, store: StoreReply): Promise<Saved> {
 	const { path, base, had } = store;
 	let text: string;
 	let replaced = 0;

@@ -1,7 +1,7 @@
 import { fromBase64, SyncError, type FileMeta } from '@oxidian/protocol';
 import type { Put } from './as-put';
 import { syncBlob } from './blob-sync';
-import { freePath, textHash, type Ctx } from './context';
+import { freePath, seenHere, textHash, type Ctx } from './context';
 import { syncNoteRemote } from './note-sync';
 import type { TreeRecord } from './tree';
 
@@ -33,7 +33,7 @@ export async function putOver(ctx: Ctx, rec: TreeRecord, now: Put, had?: string)
 }
 
 /** `putOver`, of what was put there. */
-async function settled(ctx: Ctx, rec: TreeRecord, is: Put, asked: { had?: string } | undefined, had?: string): Promise<boolean> {
+async function settled(ctx: Ctx, rec: TreeRecord, is: Put, asked: { had?: string } | undefined, had?: string, isLast = false): Promise<boolean> {
 	const { path, fileId } = rec;
 	const those = await ctx.mayBe.elsewhere(rec, is, true);
 	// (From here on, as it may be moved while the server is asked. And also where nothing was written in it yet: a view that shows it may save it before it
@@ -48,7 +48,12 @@ async function settled(ctx: Ctx, rec: TreeRecord, is: Put, asked: { had?: string
 	const stays = !theirs.deleted && (over === 'beside' || (await isNewer(ctx, rec, theirs, asked?.had ?? had)));
 
 	if (!stays && !theirs.deleted) {
-		const [gone] = await ctx.api.commit([{ op: 'delete', fileId, base: theirs.version }]);
+		const [gone] = await ctx.api.commit([{ op: 'delete', fileId, base: theirs.version, has: await seenHere(ctx, rec) }]);
+		// (Somebody has just written in it. Looked at anew, it's one that was written to elsewhere.)
+		if (!gone.ok && gone.code === 'conflict' && rec.kind === 'note' && !isLast) {
+			await ctx.notes.sync(fileId);
+			return settled(ctx, rec, is, asked, had, true);
+		}
 		if (!gone.ok && gone.code !== 'not-found') throw new SyncError(gone.code);
 		ctx.events.emit('replaced', { path });
 	}

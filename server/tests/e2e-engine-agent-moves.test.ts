@@ -801,6 +801,7 @@ test('nothing is kept aside for a file that was only changed elsewhere: it comes
 	laptop.fs.put('Work/x/n.md', 'the text of n, by the person\n');
 	await laptop.engine.syncNow();
 	const agent = await restarted(first, made);
+	expect((await agent.engine.flush()).refused).toEqual([{ path: 'Work/x/n.md', why: expect.stringContaining('Someone else wrote in it') }]);
 	expect(await agent.engine.flush()).toEqual(DONE);
 	expect(aside(agent)).toEqual({});
 	const after = await ids(laptop);

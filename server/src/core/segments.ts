@@ -1,6 +1,6 @@
 import { createFactsReader, frontmatterBlock, isPrivate, joinShows, SHOWS_ANY, stamp, START, storedFacts, viewFacts, type ParserState, type StoredFacts } from '@oxidian/metadata';
 import { docFrom, fileOfKey, layoutText, segmentKey, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
-import { LIMITS, SyncError, type FileFacts } from '@oxidian/protocol';
+import { fromBase64, LIMITS, SyncError, type FileFacts, type NoteHas } from '@oxidian/protocol';
 import { factsOf, type NoteFacts, type NoteHost } from './notes';
 import type { Sql } from './sql';
 
@@ -132,6 +132,11 @@ export class NoteSegments {
 	has(key: string, update: Uint8Array): boolean {
 		if (!this.layout(fileOfKey(key)).keys.includes(key)) throw new SyncError('old-epoch');
 		return this.notes.has(key, update);
+	}
+
+	/** Whether the note has text that a device with this of it hasn't got (`NoteHost.textBeyond`). Of a segment the device doesn't name, all of it. */
+	textBeyond(fileId: string, has: NoteHas): boolean {
+		return this.layout(fileId).keys.some((key) => (has[key] === undefined ? this.notes.text(key) !== '' : this.notes.textBeyond(key, fromBase64(has[key]))));
 	}
 
 	/**

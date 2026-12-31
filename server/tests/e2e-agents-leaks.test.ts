@@ -221,10 +221,10 @@ test('a note’s text from before the agent could read it stays unread after it 
 	const open = await fileAt(laptop, 'Site/open.md');
 
 	// Both notes are stored anew: the parts they had are kept apart a while, for devices with edits to them.
-	const core = world.server.core(world.vault) as unknown as { rewriteNote(reader: object, fileId: string, text: string): void };
+	const core = world.server.core(world.vault) as unknown as { rewriteNote(reader: object, fileId: string, text: string, device: string): void };
 	const arthur = { person: laptop.info.personId, admin: true };
-	core.rewriteNote(arthur, talk.fileId, 'said to all\n');
-	core.rewriteNote(arthur, open.fileId, 'said to all\n');
+	core.rewriteNote(arthur, talk.fileId, 'said to all\n', laptop.info.deviceId);
+	core.rewriteNote(arthur, open.fileId, 'said to all\n', laptop.info.deviceId);
 	// (Its person may still be moving the `Private` line.)
 	await expect(agent.engine.api.file(talk.fileId)).rejects.toMatchObject({ code: 'not-found' });
 	world.server.advance(LIMITS.loosenQuietMs);

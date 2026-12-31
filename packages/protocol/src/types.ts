@@ -90,6 +90,9 @@ export interface AgentAudience {
 	newWaits?: true;
 }
 
+/** What a device has of a note: the state vector (base64) of each of its segments, by segment key. */
+export type NoteHas = Record<string, string>;
+
 export type CommitOp =
 	| {
 			op: 'put';
@@ -144,7 +147,13 @@ export type CommitOp =
 			copyOf?: FileId[];
 			was?: FileId;
 	  }
-	| { op: 'delete'; fileId: FileId; base: number }
+	/**
+	 * `has`: what the device has of a note, a state vector (base64) for each of its segments. A note's `base` says nothing of what is in
+	 * it: with text in it that the device hasn't got, nothing is deleted, and the answer is `conflict` with the file as it is. Without
+	 * it (a device from before it, or one that never had the text) the server goes by what it told the device (`VaultCore.unheard`).
+	 * A server from before it takes no notice.
+	 */
+	| { op: 'delete'; fileId: FileId; base: number; has?: NoteHas }
 	/**
 	 * `unseen`: the device found it moved, with nothing that told of it. What that would open to whoever
 	 * couldn't see it waits for its owner to share it. `read`: how far

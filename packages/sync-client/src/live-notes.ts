@@ -1,4 +1,4 @@
-import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, randomId, SyncError, toBase64, type ErrorCode, type FileMeta, type Frame, type NoteStates, type ServerMessage } from '@oxidian/protocol';
+import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, randomId, SyncError, toBase64, type ErrorCode, type FileMeta, type Frame, type NoteHas, type NoteStates, type ServerMessage } from '@oxidian/protocol';
 import { fileOfKey, joinTexts, layoutText, recordLinesOf, recordOf, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { rebaseLines } from '@oxidian/content';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
@@ -19,6 +19,8 @@ export const REMOTE = Symbol('remote');
 export const EDITED_NOTES = 'edited-notes';
 /** Store key: the highest edit count this device can have told the server (`NoteDocs.told`). */
 export const TOLD_MARK = 'edit-mark-told';
+/** The state vector of an empty document. */
+const NOTHING_SEEN = Y.encodeStateVector(new Y.Doc());
 /** Why an open note is let go of that is neither deleted nor hidden: another program may have put another file over it (`SyncEngine.mayTakeIn`). */
 export const PUT_OVER = 'put-over';
 /** The notes of `NoteDocs.turned`, in the store. */
@@ -65,6 +67,8 @@ export interface LiveNote {
 	 * Called when the server closes the note for this device (it became hidden, or was deleted and may stay here: `DELETED_THERE`), and when
 	 * another file may have been put over its own (`PUT_OVER`): then the note is still there, and is opened again once it's known what became
 	 * of it.
+	 * → KEY: a view that has the note on the screen always listens for this, from the moment it's bound: by that alone it's known here that what is in
+	 *   the note is read (`NoteDocs.seen`). One that is still opening, or was let go of before any view was bound, isn't.
 	 */
 	onClosed(fn: (reason: string) => void): void;
 	/**
@@ -127,6 +131,8 @@ interface Live {
 	layoutChanged: (() => void)[];
 	levelChanged: (() => void)[];
 	refs: number;
+	/** How many views have it on the screen (`LiveNote.onClosed`): some of `refs` may still be opening. */
+	views: number;
 	/** Resolves once the server said "opened" (with this person's level), or after a short wait offline. */
 	ready: Promise<void>;
 	settle: () => void;
@@ -162,6 +168,13 @@ interface Owed {
 export class NoteDocs {
 	private readonly docs = new Map<string, Y.Doc>();
 	private readonly live = new Map<string, Live>();
+	/** Notes (ids) that were on the screen since this start: their documents may have more than their files, and that was read, but for `notYetWritten`. */
+	private readonly wasShown = new Set<string>();
+	/**
+	 * Segments that others' words came into while no view had their note on the screen, and aren't known to be in its file yet: the state vector from
+	 * before that. Those of a note that is on the screen now are read by whoever has it there.
+	 */
+	private readonly notYetWritten = new Map<string, Uint8Array>();
 	private readonly dirty = new Set<string>();
 	private cancelFlush: (() => void) | null = null;
 	/** The writes to the store, one after the other (`keep`). Never rejects: what the store refused is in `owed`. */
@@ -547,6 +560,42 @@ export class NoteDocs {
 		return false;
 	}
 
+	/** A note's file has this text now: what came from others is there too, unless more did meanwhile. */
+	async written(fileId: string, text: string): Promise<void> {
+		const { keys } = await this.layoutOf(fileId);
+		if (keys.some((key) => this.notYetWritten.has(key)) && (await this.text(fileId)) === text) this.forgetNotYetWritten(fileId);
+	}
+
+	/** Whether a note is on the screen. */
+	private isShown(fileId: string): boolean {
+		return !!this.live.get(fileId)?.views;
+	}
+
+	private forgetNotYetWritten(fileId: string): void {
+		for (const key of this.notYetWritten.keys()) if (fileOfKey(key) === fileId) this.notYetWritten.delete(key);
+	}
+
+	/**
+	 * @description What of a note was seen on this device: for its delete, which the server refuses while there is text in it beyond that
+	 *   (`CommitOp`'s `has`). Undefined: its text was never here, a stand-in's or that of a note known from a list.
+	 * → KEY: not simply what its document has. Words of others may come into that after the file went and before its delete is sent: no file ever
+	 *   had them, nor was any view there to show them. So it's the document as it was before those (`notYetWritten`), unless its text is what the
+	 *   file had last.
+	 * → NOTE: where that isn't known (Oxidian ended in between), nothing counts as seen, and the note comes back, once.
+	 * @param had - whether a text is the one that the file had last
+	 */
+	async seen(fileId: string, had: (text: string) => boolean | Promise<boolean>): Promise<NoteHas | undefined> {
+		if (!(await this.hasState(fileId))) return undefined;
+		const { keys } = await this.layoutOf(fileId);
+		const docs = await Promise.all(keys.map((key) => this.doc(key)));
+		// (All of it as it is in one moment: more may come while the text is looked at.)
+		const [text, all] = [joinTexts(docs.map((doc) => textOf(doc))), docs.map((doc) => Y.encodeStateVector(doc))];
+		const before = keys.map((key) => this.notYetWritten.get(key));
+		const isKnown = this.wasShown.has(fileId) || before.some((sv) => sv);
+		if (await had(text)) return Object.fromEntries(keys.map((key, i) => [key, toBase64(all[i])]));
+		return isKnown ? Object.fromEntries(keys.map((key, i) => [key, toBase64(before[i] ?? all[i])])) : {};
+	}
+
 	/** A note's segments, in order. */
 	async texts(fileId: string): Promise<Y.Text[]> {
 		const layout = await this.layoutOf(fileId);
@@ -557,8 +606,9 @@ export class NoteDocs {
 	adopt(key: string, doc: Y.Doc): void {
 		const fileId = fileOfKey(key);
 		this.docs.set(key, doc);
-		doc.on('update', (update: Uint8Array, origin: unknown) => {
+		doc.on('update', (update: Uint8Array, origin: unknown, _: Y.Doc, { beforeState }: Y.Transaction) => {
 			if (origin === REMOTE) {
+				if (!this.isShown(fileId) && !this.notYetWritten.has(key)) this.notYetWritten.set(key, Y.encodeStateVector(beforeState));
 				this.save(key, doc);
 				this.onRemoteChange(fileId);
 				return;
@@ -974,6 +1024,9 @@ export class NoteDocs {
 	 * the editor over that typing.
 	 */
 	private layoutSwapped(fileId: string): void {
+		// (Which of the new ones has what isn't in the file yet isn't known: all of it counts as that.)
+		if ([...this.notYetWritten.keys()].some((key) => fileOfKey(key) === fileId))
+			for (const key of this.layouts.get(fileId)?.keys ?? []) if (!this.notYetWritten.has(key)) this.notYetWritten.set(key, NOTHING_SEEN);
 		for (const fn of [...(this.live.get(fileId)?.layoutChanged ?? [])]) fn();
 	}
 
@@ -1206,9 +1259,18 @@ export class NoteDocs {
 				if (at >= 0) list.splice(at, 1);
 			});
 		};
+		let isShown = false;
+		const show = () => {
+			if (isShown || closed) return;
+			isShown = true;
+			entry.views++;
+			this.wasShown.add(fileId);
+			this.forgetNotYetWritten(fileId);
+		};
 		const end = () => {
 			if (closed) return;
 			closed = true;
+			if (isShown) entry.views--;
 			for (const off of offs) off();
 			// Its last edits go before the server is told it closed, and before anything of the awareness, which the opening
 			// that let go may change next while another opening of the note keeps it (`ViewBindings.unbind` in the plugin).
@@ -1242,7 +1304,7 @@ export class NoteDocs {
 			get answered() {
 				return entry.opened;
 			},
-			onClosed: (fn) => listen(entry.closed, fn),
+			onClosed: (fn) => (show(), listen(entry.closed, fn)),
 			onLevel: (fn) => listen(entry.levelChanged, fn),
 			// Both end the live session alike; what happens to the file is the engine's (`SyncEngine.openNote`). Neither
 			// says the person left the note (a tab switched to another note hasn't): that's `left`.
@@ -1310,7 +1372,7 @@ export class NoteDocs {
 		});
 		let settle = () => {};
 		const ready = new Promise<void>((resolve) => (settle = resolve));
-		const live: Live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], levelChanged: [], refs: 0, ready, settle, ...(presenceOnly ? { presenceOnly: true as const, answered: [] } : {}) };
+		const live: Live = { awareness, presence, level: 'edit', opened: false, closed: [], layoutChanged: [], levelChanged: [], refs: 0, views: 0, ready, settle, ...(presenceOnly ? { presenceOnly: true as const, answered: [] } : {}) };
 		this.live.set(fileId, live);
 		this.sendOpen(fileId);
 		const cancel = this.clock.after(3000, settle);
@@ -1665,6 +1727,8 @@ export class NoteDocs {
 			this.adopt(key, docs[i]);
 		});
 		this.asGiven.add(fileId);
+		// (The server's words, of which no file here has any yet.)
+		if (!this.isShown(fileId)) for (const key of layout.keys) this.notYetWritten.set(key, NOTHING_SEEN);
 		if (sameLayout(old, layout)) return;
 
 		this.layouts.set(fileId, layout);
@@ -1807,6 +1871,8 @@ export class NoteDocs {
 		this.setTurned(fileId, false);
 		this.setOnlyHere(fileId, false);
 		this.asGiven.delete(fileId);
+		this.wasShown.delete(fileId);
+		this.forgetNotYetWritten(fileId);
 		if (this.edited.delete(fileId)) this.saveEdited();
 		await this.saving;
 		for (const key of layout.keys) await this.store.delete(`doc:${key}`);

@@ -149,6 +149,29 @@ export class NoteHost {
 		}
 	}
 
+	/**
+	 * Whether there is text in the document now that whoever has `stateVector` of it hasn't got. What was typed since and is out
+	 * again, or was only taken out, is no text.
+	 */
+	textBeyond(key: string, stateVector: Uint8Array): boolean {
+		const { store } = this.load(key).doc;
+		let theirs: Map<number, number>;
+		try {
+			theirs = Y.decodeStateVector(stateVector);
+		} catch {
+			throw new SyncError('bad-request');
+		}
+		for (const [client, structs] of store.clients) {
+			const known = theirs.get(client) ?? 0;
+			for (let i = structs.length - 1; i >= 0; i--) {
+				const struct = structs[i];
+				if (struct.id.clock + struct.length <= known) break;
+				if (struct instanceof Y.Item && !struct.deleted && struct.countable) return true;
+			}
+		}
+		return false;
+	}
+
 	forget(fileId: string): void {
 		this.loaded.get(fileId)?.doc.destroy();
 		this.loaded.delete(fileId);

@@ -36,6 +36,66 @@ test('a deletion-only update is stored, and survives a reload', () => {
 	expect(notes.apply('n2', Y.encodeStateAsUpdate(doc, sv), 'D.md', false)).toBeNull();
 });
 
+test('text that whoever has a state of a note hasn’t got: only what is still there', () => {
+	const { notes } = host();
+	const first = freshDocument('Hello world\n');
+	notes.create('n3', first, 'D.md');
+	const doc = docFrom(first);
+	const seen = Y.encodeStateVector(doc);
+	const send = (edit: () => void) => {
+		const before = Y.encodeStateVector(doc);
+		edit();
+		notes.apply('n3', Y.encodeStateAsUpdate(doc, before), 'D.md', false);
+	};
+	expect(notes.textBeyond('n3', seen)).toBe(false);
+	send(() => textOf(doc).delete(0, 6));
+	expect(notes.textBeyond('n3', seen)).toBe(false);
+	send(() => textOf(doc).insert(0, 'new'));
+	expect(notes.textBeyond('n3', seen)).toBe(true);
+	expect(notes.textBeyond('n3', Y.encodeStateVector(doc))).toBe(false);
+	// Typed on in one go, it's one piece with what was seen.
+	const part = Y.encodeStateVector(doc);
+	send(() => textOf(doc).insert(3, 'er'));
+	expect(notes.textBeyond('n3', part)).toBe(true);
+	send(() => textOf(doc).delete(0, 5));
+	expect(notes.textBeyond('n3', seen)).toBe(false);
+	expect(notes.textBeyond('n3', Y.encodeStateVector(new Y.Doc()))).toBe(true);
+	// (A mark on words that were seen is no text.)
+	const all = Y.encodeStateVector(doc);
+	send(() => textOf(doc).format(0, 2, { bold: true }));
+	expect(Y.encodeStateVector(doc)).not.toEqual(all);
+	expect(notes.textBeyond('n3', all)).toBe(false);
+	expect(() => notes.textBeyond('n3', new Uint8Array([255]))).toThrow('malformed');
+});
+
+test('text that whoever has a state of a note hasn’t got: also below what was typed and is out again, and by whichever of its writers', () => {
+	const { notes } = host();
+	const first = freshDocument('Hello world\n');
+	notes.create('n4', first, 'D.md');
+	const seen = Y.encodeStateVector(docFrom(first));
+	const writer = (id: number) => {
+		const doc = docFrom(first);
+		doc.clientID = id;
+		return {
+			sends: (edit: (text: Y.Text) => void) => {
+				const before = Y.encodeStateVector(doc);
+				edit(textOf(doc));
+				notes.apply('n4', Y.encodeStateAsUpdate(doc, before), 'D.md', false);
+			},
+			has: () => Y.encodeStateVector(doc)
+		};
+	};
+	const [one, two] = [writer(1), writer(2)];
+	one.sends((text) => text.insert(0, 'kept'));
+	one.sends((text) => text.insert(text.length, 'out again'));
+	one.sends((text) => text.delete(text.length - 9, 9));
+	expect(notes.text('n4')).toBe('keptHello world\n');
+	expect(notes.textBeyond('n4', seen)).toBe(true);
+	two.sends((text) => text.insert(0, 'more'));
+	expect([notes.textBeyond('n4', one.has()), notes.textBeyond('n4', two.has())]).toEqual([true, true]);
+	expect(notes.textBeyond('n4', notes.state('n4', seen).sv)).toBe(false);
+});
+
 test('a malformed update is refused and leaves the stored note unchanged', () => {
 	const { notes } = host();
 	notes.create('n3', freshDocument('safe\n'), 'S.md');

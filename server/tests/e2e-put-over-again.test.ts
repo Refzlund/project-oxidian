@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { fromBase64 } from '@oxidian/protocol';
-import { ben, cut, fromHere, held, hide, move, pc, phone, put, start, stop, texts, toldBen } from './renaming';
+import { fromBase64, type CommitOp } from '@oxidian/protocol';
+import { ben, cut, fromHere, held, hide, move, pc, phone, put, start, stop, texts, toldBen, world } from './renaming';
 
 /*
 	Another program puts a file over one that is there, and it goes again before it went up: deleted, moved away, or put over once more. What is made at its
@@ -135,4 +135,45 @@ for (const kind of ['note', 'sheet', 'table'] as const)
 					expect(toldBen()).not.toContain('plum');
 				});
 			});
+	});
+
+for (const [what, edits, stays] of [
+	['writes in a note', ['bens\n'], true],
+	['takes a line out of a note and puts it back', [null, ''], false]
+] as const)
+	test(`somebody ${what} just as the delete of it is sent, as another was put over it: ${stays ? 'theirs stays, and hers goes beside it' : 'it goes, as it has nothing new'}`, async () => {
+		const { of } = KINDS.note;
+		const [PATH, HERS] = ['Open/plan.md', 'Diary/a.md'];
+		await start({ [PATH]: of('open'), [HERS]: of('plum'), 'Open/other.md': of('else') });
+		await hide('Diary');
+		await Bun.sleep(20);
+		const { api } = pc.engine;
+		const commit = api.commit.bind(api);
+		let written = 0;
+		const deletes: CommitOp[] = [];
+		api.commit = async (ops, marker) => {
+			if (!written && ops.some((op) => op.op === 'delete')) {
+				written++;
+				for (const more of edits) {
+					put({ [PATH]: more === null ? of('open').split('\n').slice(1).join('\n') : `${of('open')}${more}` }, ben);
+					ben.engine.fileChanged(PATH);
+					await ben.engine.syncNow();
+				}
+			}
+			deletes.push(...ops.filter((op) => op.op === 'delete'));
+			return commit(ops, marker);
+		};
+		const errors: unknown[] = [];
+		pc.engine.on('error', (e) => errors.push(e));
+		move(HERS, PATH);
+		pc.engine.fileChanged(PATH);
+		pc.engine.fileDeleted(HERS);
+		await idle();
+		expect([written, errors]).toEqual([1, []]);
+		// (Looked at anew at once, not in a later pass. It's said what of it was seen here.)
+		expect(deletes[0]).toEqual({ op: 'delete', fileId: expect.any(String), base: 1, has: expect.any(Object) });
+		expect(Object.values(texts(pc))).toContain(of('plum'));
+		await world.settle(3);
+		if (stays) for (const d of [pc, phone, ben]) expect(texts(d)[PATH]).toBe(`${of('open')}bens\n`);
+		for (const d of [pc, phone]) expect(Object.entries(texts(d)).filter(([path, text]) => (path !== PATH) === stays && text === of('plum'))).toHaveLength(1);
 	});

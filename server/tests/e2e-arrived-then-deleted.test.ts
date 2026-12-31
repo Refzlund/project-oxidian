@@ -199,6 +199,8 @@ describe('he moves a note she has open and writes in it, and her connection has 
 		arthur.fs.put(FROM, 'A line.\n');
 		await world.settle();
 		const live = (await basia.engine.openNote(FROM))!;
+		// (As every view does once it shows the note.)
+		live.onClosed(() => {});
 		await until(() => basia.engine.connected);
 		line.hold();
 		await moves(arthur, FROM, TO);

@@ -9,7 +9,7 @@ import { Api } from './api';
 import { diskState, sameAsSynced, standsForText, syncBlob, uploadTogether } from './blob-sync';
 import { Bringer, type Fetching } from './bringer';
 import { Connection, type ConnectionHandlers } from './connection';
-import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, deleteRefused, freePath, mayDelete, moveToUnsaved, putAside, REFUSED_DELETE, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP, sendDelete } from './context';
+import { BASE_TEXT_MAX, classify, ConflictCapError, willSync, conflictPath, deleteRefused, freePath, mayDelete, moveToUnsaved, isAsSeen, putAside, REFUSED_DELETE, seenHere, textHash, unsavedCopy, type Ctx, type PathScope, CONFIG_BACKUP, sendDelete } from './context';
 import { Emitter, type EngineEvents } from './events';
 import { isContent, renamedAndGone } from './deleted-there';
 import { MadeHere } from './made-here';
@@ -385,6 +385,11 @@ interface StandInMove extends Pick<OwedRename, 'from' | 'unseen' | 'read'> {
 	fileId: string;
 }
 
+/** What `PLACEHOLDER_DELETES` holds: a file whose place a stand-in took, and what it was (one written down by an older version doesn't say). */
+interface StandInDelete extends Omit<Extract<CommitOp, { op: 'delete' }>, 'op'> {
+	was?: { path: string; hash: string };
+}
+
 /** How often a server that fails over a move (5xx) holds back the rest of sync. After that sync goes on without it, and it's tried at each read. */
 const MOVE_TRIES = 3;
 /** Once it failed over so many in one go, it isn't asked about the others then: they wait as well. */
@@ -621,8 +626,8 @@ export class SyncEngine {
 	private readonly refusals = new Map<string, string>();
 	/** Changes the server never took, moved to `.oxidian/unsaved/` since the last `flush` told of them: path → copy. */
 	private readonly movedAside = new Map<string, string>();
-	/** Files that are here again though they were deleted here (`Ctx.cameBack`), since the last `flush` told of them: id → where they were. */
-	private readonly cameBack = new Map<string, string>();
+	/** Files that are here again though they were deleted here (`Ctx.cameBack`), since the last `flush` told of them: id → where they were, and whether they came back for words in them. */
+	private readonly cameBack = new Map<string, { was: string; hasWords: boolean }>();
 	/** This agent's machine can't sign in any more (`signed-out`): nothing is tried until the next `start`. */
 	private signedOut: 'unauthorized' | 'agent-ended' | null = null;
 	/** The vault's exact folders and claims, as last heard. */
@@ -1001,8 +1006,8 @@ export class SyncEngine {
 			waitsForMove: (path, key, then) => this.waitsForMove(path, key, then),
 			whileStarted: (answer) => this.whileStarted(answer),
 			ownFolder: () => this.ownFolder(),
-			cameBack: (rec) => {
-				if (this.api.forAgent && !this.isWanted(rec)) this.cameBack.set(rec.fileId, rec.path);
+			cameBack: (rec, hasWords = false) => {
+				if (this.api.forAgent && !this.isWanted(rec)) this.cameBack.set(rec.fileId, { was: rec.path, hasWords });
 			}
 		};
 		this.api.onMarked = () => this.ctx.mayBe.marksChanged();
@@ -1790,13 +1795,16 @@ export class SyncEngine {
 		const moves = this.owed.asked();
 		for (const [path, copy] of this.movedAside) refused.push({ path, why: `The server didn't take this change. Your version is kept in ${copy}.` });
 		this.movedAside.clear();
-		for (const [fileId, was] of this.cameBack) {
+		for (const [fileId, { was, hasWords }] of this.cameBack) {
 			const path = this.tree.byFile(fileId)?.path;
-			// (Not here yet: it's said once it is.)
-			if (path === undefined) continue;
+			// (Not here yet: it's said once it is. Or moved here, and the server hasn't taken that yet.)
+			if (path === undefined || this.owed.has(fileId) || this.standInsFrom.has(fileId)) continue;
 			this.cameBack.delete(fileId);
-			const [how, where] = path === was ? ['moved, or given to somebody else,', 'once more'] : [`renamed to "${path}"`, 'there'];
-			refused.push({ path: was, why: `It was ${how} in the vault before it was deleted here, so it's here again. If you still mean to delete it, delete it ${where}.` });
+			const since = hasWords ? 'Someone else wrote in it' : 'It was renamed, moved, or given to somebody else in the vault';
+			// → KEY: that it's somewhere else now says nothing of who moved it, or when. It may have gone along with its folder, by this agent's own hand, without
+			//   having been on the disk just then. So it's told of wherever it is, and nothing is said of how it came there.
+			const [at, where] = path === was ? ['', 'once more'] : [`, at "${path}" now`, 'there'];
+			refused.push({ path: was, why: `${since} before it was deleted here, so it's here again${at}. If you still mean to delete it, delete it ${where}.` });
 		}
 		// (With something refused as the news was unread, a pass is still to come.)
 		return {
@@ -4483,8 +4491,8 @@ export class SyncEngine {
 
 	/**
 	 * @description Tells the server that a file was deleted here (`TreeRecord.deletedHere`), by its id.
-	 * @param written - where what others did to it isn't known yet, the notes they wrote into: the server refuses the delete of a file that was moved
-	 *   or saved elsewhere since, but not of a note that was written into
+	 * @param written - where what others did to it isn't known yet, the notes they wrote into: a server refuses the delete of a file that was moved
+	 *   or saved elsewhere since, but one from before `CommitOp`'s `has` not that of a note that was written into
 	 * @param isTaken - whether something else is known to have its place. Nothing was there a moment ago: what is there now is that file, saved
 	 * @returns 'gone': the server hasn't got it any more, nor has this device its record. 'waits': it's still to be counted, or the person is asked
 	 *   about it, or it's there again. Else the file as the vault keeps it, as it changed elsewhere or (`refused`) isn't theirs to delete.
@@ -4507,7 +4515,7 @@ export class SyncEngine {
 			// (What was typed in it last may be in its document alone.)
 			const typed = rec.kind === 'note' && !rec.placeholder && (await this.notes.hasState(rec.fileId));
 			await this.ctx.mayBe.more([typed ? { ...rec, hash: await textHash(await this.notes.text(rec.fileId)) } : rec]);
-			const result = await sendDelete(this.ctx, { fileId: rec.fileId, base }, place, isBack);
+			const result = await sendDelete(this.ctx, { fileId: rec.fileId, base, has: await seenHere(this.ctx, rec) }, place, isBack);
 			if (!result) {
 				this.ctx.again(place);
 				return 'waits';
@@ -4521,6 +4529,10 @@ export class SyncEngine {
 			// (Moved by this device, and the answer to that was lost.)
 			if (result.code === 'conflict' && now && !tries && this.onlyMovedHere(rec, now)) {
 				base = now.version;
+				continue;
+			}
+			if (result.code === 'conflict' && now && tries < 2 && (await isAsSeen(this.ctx, rec, now))) {
+				this.wordsCame.delete(rec.fileId);
 				continue;
 			}
 			const refused = result.code !== 'conflict';
@@ -5137,7 +5149,7 @@ export class SyncEngine {
 			await this.notes.sync(rec.fileId);
 			if ((await textHash(await this.notes.text(rec.fileId))) !== rec.hash) return false;
 		}
-		const [answer] = await this.renamed([{ op: 'delete', fileId: rec.fileId, base: rec.version }]);
+		const [answer] = await this.renamed([{ op: 'delete', fileId: rec.fileId, base: rec.version, has: await seenHere(this.ctx, rec) }]);
 		if (answer.ok) await this.forget(rec);
 		return answer.ok;
 	}
@@ -5979,7 +5991,7 @@ export class SyncEngine {
 				this.leave(there);
 				await this.tree.keepLeft(there.fileId);
 			} else if (there && there.fileId !== rec.fileId) {
-				deletes.push({ fileId: there.fileId, base: there.placeholder?.version ?? there.version });
+				deletes.push({ fileId: there.fileId, base: there.placeholder?.version ?? there.version, has: await seenHere(this.ctx, there), was: { path: there.path, hash: (there.placeholder ?? there).hash } });
 				await this.tree.delete(there.path);
 			}
 			// (One that goes along goes by its own moves, never by what was known at this one.)
@@ -5994,8 +6006,8 @@ export class SyncEngine {
 		await this.keepPlaceholderMoves(moves);
 	}
 
-	private async placeholderDeletes(): Promise<{ fileId: string; base: number }[]> {
-		return (await this.ports.store.get<{ fileId: string; base: number }[]>(PLACEHOLDER_DELETES)) ?? [];
+	private async placeholderDeletes(): Promise<StandInDelete[]> {
+		return (await this.ports.store.get<StandInDelete[]>(PLACEHOLDER_DELETES)) ?? [];
 	}
 
 	/**
@@ -6009,10 +6021,22 @@ export class SyncEngine {
 		// (Not of one that came down again meanwhile, as others had changed it.)
 		const listed = await this.placeholderDeletes();
 		const deletes = listed.filter((d) => !this.tree.byFile(d.fileId));
-		if (deletes.length < listed.length) await this.ports.store.set(PLACEHOLDER_DELETES, deletes);
+		const isBack = ({ base, was }: StandInDelete, file: Pick<FileMeta, 'fileId' | 'path' | 'kind' | 'version' | 'hash'>) =>
+			this.ctx.cameBack({ fileId: file.fileId, path: was?.path ?? file.path }, file.version === base || (file.kind === 'blob' && file.hash !== was?.hash));
+		if (deletes.length < listed.length) {
+			for (const d of listed) {
+				const rec = this.tree.byFile(d.fileId);
+				if (rec) isBack(d, { ...rec, ...rec.placeholder });
+			}
+			await this.ports.store.set(PLACEHOLDER_DELETES, deletes);
+		}
 		if (deletes.length) {
 			try {
-				await this.api.commit(deletes.map((d) => ({ op: 'delete' as const, fileId: d.fileId, base: d.base })));
+				const results = await this.api.commit(deletes.map((d) => ({ op: 'delete' as const, fileId: d.fileId, base: d.base, has: d.has })));
+				// (Words that nobody here has seen: the log may have told of them before.)
+				const kept = results.flatMap((r) => (!r.ok && r.code === 'conflict' && r.current && !r.current.deleted ? [r.current] : []));
+				for (const file of kept) isBack(deletes.find((d) => d.fileId === file.fileId)!, file);
+				await this.listToFetch(kept.filter((file) => file.kind === 'note'));
 			} catch (e) {
 				if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
 				return;
@@ -6569,7 +6593,7 @@ export class SyncEngine {
 		return () => void this.wanted.delete(asked);
 	}
 
-	private isWanted(rec: TreeRecord): boolean {
+	private isWanted(rec: Pick<TreeRecord, 'fileId' | 'path'>): boolean {
 		if (this.takingBack.has(rec.fileId)) return true;
 		for (const asked of this.wanted) if (asked.some((at) => within(rec.path, at))) return true;
 		return false;

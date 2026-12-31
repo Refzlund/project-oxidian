@@ -68,8 +68,17 @@ export type AgentToolReply<T extends AgentTool = AgentTool> =
 	| { read: StoredFile }
 	/** `search`: the files looked in; `next` when more are left. */
 	| { search: SearchedFile[]; next?: string }
-	/** `write` or `edit` of a file kept whole: the Worker stores the new content and commits it on `base` (null: a new file). */
-	| { store: { path: string; base: number | null; had?: StoredFile } };
+	/**
+	 * `write` or `edit` of a file kept whole: the Worker stores the new content and commits it on `base` (null: a new file). `delete` of one with
+	 * `expect`: the Worker compares it, and deletes it on `base`.
+	 */
+	| { store: StoreReply };
+
+export interface StoreReply {
+	path: string;
+	base: number | null;
+	had?: StoredFile;
+}
 
 /** Rows one step of a listing reads from the database. */
 const ROWS = 250;
@@ -137,7 +146,7 @@ export class AgentFiles {
 		const reader = this.host.people.authorize(p);
 		const tools: { [K in AgentTool]: (args: AgentToolArgs<K>) => AgentToolReply<K> } = {
 			list: (a) => this.list(reader, a),
-			read: (a) => this.read(reader, a),
+			read: (a) => this.read(p, reader, a),
 			search: (a) => this.search(reader, a),
 			write: (a) => this.write(p, reader, a),
 			edit: (a) => this.edit(p, reader, a),
@@ -183,9 +192,14 @@ export class AgentFiles {
 		return { done: { entries } };
 	}
 
-	private read(reader: Reader, args: AgentToolArgs<'read'>): AgentToolReply<'read'> {
+	private read(p: Principal, reader: Reader, args: AgentToolArgs<'read'>): AgentToolReply<'read'> {
 		const { row, path } = this.find(reader, args.path);
-		if (row.kind === 'note') return { done: readAnswer(path, row.file_id, this.host.segments.text(row.file_id), args) };
+		if (row.kind === 'note') {
+			const done = readAnswer(path, row.file_id, this.host.segments.text(row.file_id), args);
+			// (A part of it doesn't show what is new in the rest.)
+			if (done.line === 1 && !done.more) this.host.shown(p, row.file_id);
+			return { done };
+		}
 		checkText(path);
 		return { read: this.stored(row, path) };
 	}
@@ -303,6 +317,14 @@ export class AgentFiles {
 	private remove(p: Principal, reader: Reader, args: AgentToolArgs<'delete'>): AgentToolReply<'delete'> {
 		const { row, path, level } = this.find(reader, args.path);
 		if (level !== 'edit') throw new SyncError('forbidden');
+		if (row.kind === 'note') {
+			// Words the caller can't have read win over its delete, as over a device's.
+			if (args.expect !== undefined) checkVersion(args.expect, this.versionOf(row.file_id), CHANGED_BEFORE_DELETE);
+			else if (this.host.unheard(p, row.file_id)) throw new Refused('changed', WRITTEN_BEFORE_DELETE, { version: this.versionOf(row.file_id) });
+		} else if (args.expect !== undefined) {
+			checkText(path);
+			return { store: { path, base: row.version, had: this.stored(row, path) } };
+		}
 		this.commit(p, { op: 'delete', fileId: row.file_id, base: row.version });
 		return { done: { path, fileId: row.file_id } };
 	}
@@ -441,11 +463,13 @@ function checkText(path: string): void {
 export const NOT_TEXT = "That file isn't text, and these tools only handle text: the `oxidian` program fetches and sends other files.";
 
 /** @throws changed, with the version it has now, unless that is the one the caller read */
-function checkVersion(expect: string, now: string): void {
-	if (expect !== now) throw new Refused('changed', CHANGED, { version: now });
+function checkVersion(expect: string, now: string, why = CHANGED): void {
+	if (expect !== now) throw new Refused('changed', why, { version: now });
 }
 
 export const CHANGED = 'The file changed since you read it: read it again, then write with the version you get.';
+export const CHANGED_BEFORE_DELETE = 'The file changed since you read it, so it was not deleted: read it again, and delete it only if what is new in it may go too.';
+const WRITTEN_BEFORE_DELETE = 'Someone has written in that note, and you may not have seen it, so it was not deleted: read it again, and delete it only if what is new in it may go too.';
 
 /** What `read` answers of a whole text. */
 export function readAnswer(path: string, fileId: string, text: string, args: AgentToolArgs<'read'>): AgentToolAnswers['read'] {

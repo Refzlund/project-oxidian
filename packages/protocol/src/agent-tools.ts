@@ -55,8 +55,13 @@ export const AGENT_TOOLS = {
 	/** Replaces one exact piece of text; `all` every one. Refused with `conflict` when it's absent, or there twice. */
 	edit: v.object({ path: VaultPathSchema, find: v.pipe(text, v.minLength(1)), replace: text, all: v.optional(v.boolean(), false) }),
 	move: v.object({ from: VaultPathSchema, to: VaultPathSchema }),
-	/** Kept 30 days under Recently deleted, as any delete; counted by the delete brake. */
-	delete: v.object({ path: VaultPathSchema })
+	/**
+	 * Kept 30 days under Recently deleted, as any delete; counted by the delete brake. `expect`: the `version` the caller read: refused with
+	 * `changed` when it's another by now. Without it, a note that someone else has written in just now, or since the caller's machine last asked for the
+	 * log, is refused so, once, unless the caller read all of it since. Not asked about: a file kept whole, and what was written with the same key (one
+	 * device, whoever works with it).
+	 */
+	delete: v.object({ path: VaultPathSchema, expect: v.optional(v.pipe(v.string(), v.maxLength(64))) })
 } as const;
 
 export type AgentTool = keyof typeof AGENT_TOOLS;

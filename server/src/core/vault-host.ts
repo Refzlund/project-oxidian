@@ -34,6 +34,13 @@ export interface VaultHost {
 	 * @throws not-found or forbidden, as any edit of the caller's
 	 */
 	setNoteText(p: Principal, fileId: string, text: string): void;
+	/**
+	 * Whether somebody else has just written in a note, with the caller not told of it yet: a delete of theirs would take along words they
+	 * can't have seen. True once: the caller is told of it by what is made of that, so asked again it's false, until somebody writes in it again.
+	 */
+	unheard(p: Principal, fileId: string): boolean;
+	/** The caller has been shown the whole of a note: `unheard` is false until somebody else writes in it. */
+	shown(p: Principal, fileId: string): void;
 	/** Runs `make`, which copies a live note into a lane, in an exact folder too (`FolderState.copied`). */
 	copied<T>(make: () => T): T;
 	/** A person, or an agent of theirs, is about to make a file: see `FolderState.markChosen`. */

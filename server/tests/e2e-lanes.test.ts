@@ -412,6 +412,25 @@ test('where a lane may not be', async () => {
 	expect((await accept(laptop, lane.laneId, { keep: { [`${inside}/x.md`]: 'lane' } })).conflicts).toHaveLength(1);
 });
 
+test('a person’s last words in a lane’s note, and in a note of the base that the lane takes away, keep nothing of it from being merged', async () => {
+	const laptop = await start();
+	const agent = await claude(laptop, EDITS);
+	const { laneId } = await open(agent);
+	await agent.calls.laneTake(laneId, ['pages/home.md']);
+	await agent.engine.syncNow();
+	await write(agent, { [`${LANE}/pages/home.md`]: HOME.replace('Five', '5') });
+	await laptop.engine.syncNow();
+	await offline(agent);
+	// (The agent's machine hasn't heard of either: what it merges is what is there as it does.)
+	await write(laptop, { [`${LANE}/pages/home.md`]: HOME.replace('Five', '5').replace('One', '1'), 'Site/pages/old.md': 'older\n' });
+	agent.online = true;
+	expect(states(await agent.calls.laneTake(laneId, ['pages/old.md'], true))).toEqual(['pages/home.md: changed ready', 'pages/old.md: deleted ready']);
+	expect(await agent.calls.laneMerge(laneId)).toMatchObject({ merged: ['pages/home.md', 'pages/old.md'], refused: [], lane: { state: 'merged', files: 0 } });
+	expect(stored(LANE)).toEqual({});
+	expect(contents('Site')['Site/pages/home.md']).toBe(HOME.replace('Five', '5').replace('One', '1'));
+	expect(contents('Site')['Site/pages/old.md']).toBeUndefined();
+});
+
 test('what an agent’s machine wrote while its lane was being merged isn’t lost', async () => {
 	const laptop = await start();
 	const agent = await claude(laptop, READS);

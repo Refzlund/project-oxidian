@@ -427,6 +427,10 @@ test('an agent’s own clean-up takes no place in Recently deleted from what a p
 	// Made by the agent, but the words in it when it went were a person's.
 	const [joint] = await make(1, () => ({ op: 'note', path: 'Site/joint.md', update: noteOf('from the agent '), mtime: 1 }));
 	expect((await rawAs(world, laptop, 'POST', `notes/${joint.fileId}`, { update: noteOf('from its person ') })).status).toBe(200);
+	// (Its machine has heard of them.)
+	world.server.advance(60_000);
+	await rawAs(world, agent, 'GET', 'changes?since=0');
+	world.server.advance(60_000);
 	await remove(agent, joint);
 	world.server.advance(60_000);
 	await remove(agent, ...(await make(200, (i) => ({ op: 'note', path: `Site/fill ${i}.md`, update: noteOf('fill'), mtime: 1 }))));

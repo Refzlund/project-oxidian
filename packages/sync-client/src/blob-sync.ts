@@ -182,7 +182,10 @@ async function execute(
 			await ctx.store.delete(`base:${rec.fileId}`);
 			return;
 		case 'download':
-			return download(ctx, path, remote!, disk);
+			await download(ctx, path, remote!, disk);
+			// (Told of before its delete was sent: no refusal says so then. It may come later: said then.)
+			if (rec && !disk.exists && (await ctx.fs.stat(path))) ctx.cameBack(rec, remote!.hash !== (rec.placeholder ?? rec).hash);
+			return;
 		case 'record':
 			return record(ctx, path, remote!, disk);
 		case 'forget':
@@ -224,6 +227,7 @@ async function execute(
 			// an attachment they may only read has never said anything.)
 			else if (!ctx.api.forAgent || result.code === 'conflict' || result.code === 'not-found') {
 				if (result.code === 'forbidden') ctx.notTheirs(path);
+				if (result.code === 'conflict' && result.current && !result.current.deleted) ctx.cameBack(rec!, result.current.hash !== rec!.hash);
 				if (depth < 2) await syncBlob(ctx, path, result.current ?? (await remoteOf(ctx, rec)), depth + 1);
 			} else deleteRefused(ctx, path, result);
 			return;
