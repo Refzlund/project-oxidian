@@ -5,6 +5,7 @@ import { syncBlob } from './blob-sync';
 import { conflictPath, deleteRefused, freePath, lookAgain, mayDelete, putAside, reportRefused, sendDelete, textHash, whileEmpty, type Ctx } from './context';
 import { mayComeBack, noteDeletedThere } from './deleted-there';
 import type { Older } from './just-written';
+import { sameStat } from './landing';
 import type { Stat } from './ports';
 import { putOver } from './put-over';
 import { isHere, sending, sentText, unanswered } from './sent-before';
@@ -131,6 +132,21 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
 	// Moved in the vault, with the move still queued behind this: a delete now would make the move a new note,
 	// without the note's id and history, nor any edit from elsewhere since. The move decides.
 	if (rec && !ctx.movingFrom(path)) await deleteNote(ctx, path, rec);
+}
+
+/**
+ * `sameAsSynced`, for a note: its file is as last agreed on, by its time, its size and its text, nothing keeps it from being written, and no edit of it still has
+ * to go up. Then it's recorded again.
+ */
+export async function noteAsSynced(ctx: Ctx, path: string): Promise<boolean> {
+	const rec = ctx.tree.get(path);
+	if (rec?.kind !== 'note' || rec.placeholder || ctx.letGo.has(rec.fileId) || ctx.held.has(rec.fileId) || ctx.notes.unsent(rec.fileId)) return false;
+	const stat = await ctx.fs.stat(path);
+	if (!stat || !sameStat(stat, rec) || (await textHash(await ctx.fs.readText(path))) !== rec.hash) return false;
+	// (Something may have come for it while it was read.)
+	if (ctx.tree.get(path) !== rec || ctx.notes.unsent(rec.fileId)) return false;
+	await ctx.tree.set({ ...rec, size: stat.size, mtime: stat.mtime });
+	return true;
 }
 
 /**

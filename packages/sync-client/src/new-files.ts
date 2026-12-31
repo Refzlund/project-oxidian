@@ -27,6 +27,13 @@ const SMALL = LIMITS.chunkMax;
 /** Most note text one commit carries, in UTF-16 code units, so a commit's body stays far under the Worker's limit. */
 const COMMIT_TEXT = 4 * 1024 * 1024;
 
+/**
+ * After how many uploads of a batch the log is read again, if a push asked for it; one of several MB counts as so many. Not after each: where others write all
+ * the time one is always asked for. Nor only at the end: a delete by somebody would wait for all of them.
+ */
+const READ_EVERY = 20;
+const MIB = 1024 * 1024;
+
 /** One file of a batch, with what it was when read. */
 interface Item {
 	path: string;
@@ -72,7 +79,7 @@ export async function uploadNewFiles(ctx: Ctx, files: Item[], pool: KeyedPool, b
 			if (isNote) text += files[i].size;
 			batch.push(files[i]);
 		}
-		if (between.wanted()) await between.run();
+		if (between.wanted(true)) await between.run(true);
 		try {
 			const back = new Set(await sendBatch(ctx, batch, pool, between));
 			left.push(...back);
@@ -93,9 +100,12 @@ const live = (ctx: Ctx, path: string): boolean => classify(ctx, path) === 'note'
 
 /** What the pass sending the files gives `uploadNewFiles`. */
 export interface Between {
-	/** Whether a read of the log a push asked for is waiting: then `run` runs it, with nothing of the batch running. */
-	wanted(): boolean;
-	run(): Promise<void>;
+	/**
+	 * Whether something is waiting that goes between two files: then `run` runs it, with nothing of the batch running.
+	 * @param reads - whether a read of the log that a push asked for is due as well
+	 */
+	wanted(reads: boolean): boolean;
+	run(reads: boolean): Promise<void>;
 	/** Whether to go on: false once the engine stops (the batch under way finishes, no further one starts). */
 	going(): boolean;
 	/** Hears each batch's files sent, as it's done, for the pass's progress. */
@@ -112,6 +122,7 @@ interface Ready {
 /** One batch: hashed, asked about, uploaded, committed. Returns the paths it hands back. */
 async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Between): Promise<string[]> {
 	const left: string[] = [];
+	const texts: Item[] = [];
 	const notes: { item: Item; made: NewNote }[] = [];
 	const blobs: { item: Item; hashes: string[] }[] = [];
 	const plain = new Set<string>();
@@ -134,49 +145,68 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 			continue;
 		}
 		if (!(await ctx.leaving.mayGo(item.path, stat))) continue;
-		if (note) {
-			const made = await newNote(ctx, item.path, await ctx.fs.readText(item.path));
-			if (made && made.read.size === stat.size && made.read.mtime === stat.mtime) notes.push({ item, made });
-			else left.push(item.path);
-		} else blobs.push({ item: { ...item, ...stat }, hashes: (await ctx.transfers.hashFile(item.path)).chunks.map((c) => c.hash) });
+		if (note) texts.push({ ...item, ...stat });
+		else blobs.push({ item: { ...item, ...stat }, hashes: (await ctx.transfers.hashFile(item.path)).chunks.map((c) => c.hash) });
 	}
 
 	const hashes = new Set(blobs.flatMap((b) => b.hashes));
 	const known = { hashes, missing: await ctx.transfers.missing([...hashes]) };
-	const ready: Ready[] = notes.map(({ item, made }) => ({ path: item.path, op: made.op, done: (r) => noteDone(ctx, item.path, made, r) }));
-	// → NOTE: a read of the log may run between two uploads: a file it brings to one of these paths makes that file's
-	//   commit refused (the path is taken), and the one-by-one path then sorts it out.
+	const uploaded: { item: Item; up: Uploaded }[] = [];
+	let sinceRead = 0;
 	let limited: SyncError | null = null;
 	for (const { item } of blobs) {
 		await pool.vacancy();
 		if (limited) break;
-		if (between.wanted()) {
+		const isDue = sinceRead >= READ_EVERY;
+		if (between.wanted(isDue)) {
 			await pool.idle();
-			await between.run();
+			await between.run(isDue);
+			if (isDue) sinceRead = 0;
 		}
+		sinceRead += Math.max(1, item.size / MIB);
 		void pool.run([item.path], item.size, async () => {
-			let up: Uploaded;
-			let after: Awaited<ReturnType<typeof ctx.fs.stat>>;
-			let mayBe: Awaited<ReturnType<typeof ctx.mayBe.of>>;
 			// → GOTCHA: everything that can throw stays in here: this task's promise isn't awaited by anyone (the pool
 			//   runs it), so a failure outside would be an unhandled rejection, and the file neither sent nor handed back.
 			try {
-				up = await ctx.transfers.upload(item.path, known);
-				after = await ctx.fs.stat(item.path);
-				mayBe = await ctx.asPut.wordOf(ctx, item.path, up);
+				uploaded.push({ item, up: await ctx.transfers.upload(item.path, known) });
 			} catch (e) {
 				// Looked at again on its own, which reports what went wrong; past the server's limit, after the next pass.
 				if (e instanceof SyncError && e.code === 'rate-limited') limited ??= e;
 				left.push(item.path);
-				return;
 			}
-			if (!after || after.mtime !== item.mtime || after.size !== up.size) return void left.push(item.path);
-			const op: CommitOp = { op: 'put', path: item.path, base: null, hash: up.hash, size: up.size, mtime: after.mtime, chunks: up.chunks, ...mayBe };
-			ready.push({ path: item.path, op, done: (r) => blobDone(ctx, item.path, up, after.mtime, r) });
 		});
 	}
 	await pool.idle();
 	if (limited) throw limited;
+
+	// → KEY: the server's news comes before any of them is there for others, and each is asked about after it.
+	// → NOTE: a file that it brings to one of these paths makes that file's commit refused (the path is taken), and the one-by-one path then sorts it out.
+	if (between.wanted(true)) await between.run(true);
+	const ready: Ready[] = [];
+	for (const item of texts) {
+		if (!(await ctx.leaving.mayGo(item.path, item))) continue;
+		const made = await newNote(ctx, item.path, await ctx.fs.readText(item.path));
+		if (made && made.read.size === item.size && made.read.mtime === item.mtime) {
+			notes.push({ item, made });
+			ready.push({ path: item.path, op: made.op, done: (r) => noteDone(ctx, item.path, made, r) });
+		} else left.push(item.path);
+	}
+	for (const { item, up } of uploaded) {
+		try {
+			if (!(await ctx.leaving.mayGo(item.path, item))) continue;
+			const mayBe = await ctx.asPut.wordOf(ctx, item.path, up);
+			const after = await ctx.fs.stat(item.path);
+			if (!after || after.mtime !== item.mtime || after.size !== up.size) {
+				left.push(item.path);
+				continue;
+			}
+			const op: CommitOp = { op: 'put', path: item.path, base: null, hash: up.hash, size: up.size, mtime: after.mtime, chunks: up.chunks, ...mayBe };
+			ready.push({ path: item.path, op, done: (r) => blobDone(ctx, item.path, up, after.mtime, r) });
+		} catch {
+			// RECOVER: looked at again on its own, which reports what went wrong.
+			left.push(item.path);
+		}
+	}
 	// Stopped meanwhile (Obsidian closing): nothing more is sent. The chunks sent stay on the server, so the next pass
 	// doesn't send them again.
 	if (!between.going()) {
