@@ -244,7 +244,8 @@ async function behindAPass(agent: AgentDevice, log: Log, fails: (read: number) =
 	engine.queuePass();
 	await until(() => order.includes('what was queued'), 10_000);
 	log.during = null;
-	return order;
+	// (Looked at now and then only: another read may have begun after it by then.)
+	return order.slice(0, order.indexOf('what was queued') + 1);
 }
 
 test('what was told of during a pass is read before what is queued behind it', async () => {

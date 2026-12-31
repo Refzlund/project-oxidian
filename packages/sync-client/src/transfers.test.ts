@@ -270,6 +270,28 @@ describe('small files fetched before their turn', () => {
 		expect([await all(), asked.alone, asked.bundles, held(transfers)]).toEqual([texts, 2, [2, 1, 3, 3], 0]);
 	});
 
+	test('nor is the rest of a file taken from what waited too long as its first part was being written', async () => {
+		let time = 0;
+		const { transfers, files, asked } = await bundles(['one', 'two'], null, () => time);
+		const chunks = files.flatMap((file) => file.chunks!);
+		const whole = { ...files[0], path: 'whole.txt', chunks, size: 6, hash: await contentHash(chunks) };
+		await transfers.bringAhead([whole]);
+		expect([transfers.isHere(whole), asked.bundles]).toEqual([true, [2]]);
+		const { fs } = transfers as unknown as { fs: MemoryFs };
+		const write = fs.write.bind(fs);
+		fs.write = (path, pieces, where) => {
+			async function* slowly(): AsyncGenerator<Uint8Array> {
+				for await (const piece of pieces) {
+					yield piece;
+					time = AHEAD_MS + 1;
+				}
+			}
+			return write(path, slowly(), where);
+		};
+		await transfers.download(whole, whole.path);
+		expect([fs.text(whole.path), asked.alone, held(transfers)]).toEqual(['onetwo', 1, 0]);
+	});
+
 	test('a file is here with all of its chunks only, and not where nobody knows which it has', async () => {
 		const { transfers, files } = await bundles(['one', 'two', 'three', '']);
 		await transfers.bringAhead(files.slice(0, 2));
