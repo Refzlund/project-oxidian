@@ -1790,6 +1790,7 @@ export class SyncEngine {
 			const [how, where] = path === was ? ['moved, or given to somebody else,', 'once more'] : [`renamed to "${path}"`, 'there'];
 			refused.push({ path: was, why: `It was ${how} in the vault before it was deleted here, so it's here again. If you still mean to delete it, delete it ${where}.` });
 		}
+		// (With something refused as the news was unread, a pass is still to come.)
 		return {
 			done: stopped === null && !waiting.length && !refused.length && !moves.length && !this.refusedUnread && this.onlyReadsLeft() && !this.waitsForWave() && !this.notes.pending(),
 			waiting,
@@ -10488,12 +10489,20 @@ export class SyncEngine {
 		try {
 			if ((await this.inRepository(path)) || (await this.hasOther(path))) return false;
 			const stat = await this.ports.fs.stat(path);
-			if (stat && !sameStat(stat, rec) && (await this.leaving.hasToWait(path, stat))) return true;
+			if (stat && !sameStat(stat, rec)) return (await this.leaving.stillWaits(path, stat)) || ((await this.isOther(rec, stat)) && (await this.leaving.hasToWait(path, stat)));
 			return skipUnchanged && (await (rec.kind === 'note' ? noteAsSynced : sameAsSynced)(this.ctx, path));
 		} catch {
 			// RECOVER: its look fails the same way, and says so.
 			return false;
 		}
+	}
+
+	/**
+	 * Whether a known file surely holds something else than was last synced: `Ports.outgoing` isn't asked about one that was only touched. One kept whole isn't
+	 * read for this, which may take long: with the size it had, that is left open (false).
+	 */
+	private async isOther(rec: TreeRecord, stat: Stat): Promise<boolean> {
+		return rec.kind === 'note' ? (await textHash(await this.ports.fs.readText(rec.path))) !== rec.hash : stat.size !== rec.size;
 	}
 
 	/** Whether a file is to come again, or somebody is asked about its delete. */

@@ -220,17 +220,20 @@ for (const page of [2, 7])
 			await meanwhile.shift()?.();
 		};
 		await online(basia);
-		await basia.engine.syncNow();
+		// (How often one pass reads the log is up to it. Each of them does once at least.)
+		for (let passes = 0; meanwhile.length && passes < 12; passes++) await basia.engine.syncNow();
 		net.onAnswer = null;
 		await world.settle(3);
 		expect(meanwhile).toHaveLength(0);
+		// Nothing of the log is left unread.
+		expect(await basia.engine.api.changes((basia.engine as unknown as { position: number }).position)).toMatchObject({ entries: [], more: false });
 		expect(pages).toBeGreaterThan(11);
 		for (const d of [ada, basia]) await agrees(d);
 		expect(conflicts(ada)).toEqual([]);
 		expect(net.otherwise(basia)).toEqual([]);
 		expect(basia.engine.progress.incomplete.failed).toBe(0);
 		expect(has(basia)).toEqual(has(ada));
-	});
+	}, 30_000);
 
 for (const [what, change] of [
 	['saved again', (work) => work.save('Site/busy.json')],

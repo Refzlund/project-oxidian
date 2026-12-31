@@ -172,8 +172,10 @@ describe('a note that is new to this device', () => {
 		await offline(basia);
 		arthur.fs.put(NOTE, 'his\n');
 		await world.settle();
-		const pull = basia.engine as unknown as { pullNow(): Promise<void> };
+		// (Nor is she told that there is something to read: with that known and unread, what she made isn't sent.)
+		const pull = basia.engine as unknown as { pullNow(): Promise<void>; pull(): void };
 		pull.pullNow = async () => {};
+		pull.pull = () => {};
 		let saved = false;
 		net.onCommit = async (body) => {
 			if (saved || !body.includes(NOTE)) return;
@@ -185,6 +187,7 @@ describe('a note that is new to this device', () => {
 		await online(basia);
 		await basia.engine.syncNow();
 		delete (pull as { pullNow?: unknown }).pullNow;
+		delete (pull as { pull?: unknown }).pull;
 		await world.settle();
 		expect(saved).toBe(true);
 	}

@@ -20,6 +20,7 @@ interface Inside {
 	ctx: { transfers: { upload(path: string, ...rest: unknown[]): Promise<unknown> }; leaving: { mayGo(path: string, ...rest: unknown[]): Promise<boolean> } };
 	pull(): void;
 	queuePass(): void;
+	sendsNothing(path: string, skipUnchanged: boolean): Promise<boolean>;
 	wholePass(): Promise<void>;
 	keepTold(): Promise<void>;
 	lookAtHeld(): Promise<void>;
@@ -333,6 +334,27 @@ for (const [when, fails] of [['first', 'once'], ['last', 'once'], ['first', 'eve
 		expect({ done, waiting, refused }).toEqual({ done: fails === 'once', waiting: [], refused: [] });
 		await ada.engine.syncNow();
 		expect(ada.fs.text(names[0]!)).toBe('second\n');
+	}, 30_000);
+
+for (const ext of ['csv', 'md'])
+	test(`a file that was only touched isn’t asked about, with something told of and not read yet either (${ext})`, async () => {
+		const asked: string[] = [];
+		const { agent, names } = await place(6, ext, { outgoing: async (path) => (asked.push(path), 'wait') });
+		const engine = inside(agent);
+		await Bun.sleep(5);
+		for (const path of names.slice(1)) agent.fs.put(path, 'first\n');
+		agent.fs.put(names[0]!, 'something else\n');
+		onceListed(agent);
+		const unread: boolean[] = [];
+		const { sendsNothing } = engine;
+		engine.sendsNothing = function (...args) {
+			unread.push(engine.pullWanted);
+			return sendsNothing.apply(engine, args);
+		};
+		engine.queuePass();
+		await engine.queue;
+		expect(unread).toContain(true);
+		expect(new Set(asked)).toEqual(new Set([names[0]!]));
 	}, 30_000);
 
 /** Every third one is changed: a pass that goes over the others puts off what it was told of. */
