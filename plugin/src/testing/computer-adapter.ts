@@ -1,4 +1,5 @@
 import type { App } from 'obsidian'
+import { createReadStream, promises, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /*
@@ -128,6 +129,30 @@ export function computerAdapter(base: string, node: Looks, before: (look: string
 			return listed
 		})
 
+	// What else sync does through the adapter, for a test with a whole device over this folder.
+	const { readFile, writeFile, appendFile, access, mkdir, unlink, rmdir, rename } = promises
+	const inTurn =
+		<A extends unknown[], T>(step: (path: string, ...rest: A) => Promise<T>) =>
+		(path: string, ...rest: A) =>
+			queue(() => step(getFullPath(path), ...rest))
+	const others = {
+		exists: inTurn((path) => access(path).then(() => true, () => false)),
+		read: inTurn((path) => readFile(path, 'utf8')),
+		readBinary: inTurn(async (path) => new Uint8Array(await readFile(path)).buffer),
+		write: inTurn((path, text: string) => writeFile(path, text)),
+		writeBinary: inTurn((path, bytes: ArrayBuffer) => writeFile(path, new Uint8Array(bytes))),
+		appendBinary: inTurn((path, bytes: ArrayBuffer) => appendFile(path, new Uint8Array(bytes))),
+		mkdir: inTurn((path) => mkdir(path, { recursive: true })),
+		remove: inTurn(unlink),
+		rmdir: inTurn((path) => rmdir(path)),
+		rename: inTurn((path, to: string) => rename(path, full(to)))
+	}
+	/** Electron's: it looks for the archive itself inside an archive, and finds nothing. */
+	const reads: typeof createReadStream = (path, how) => {
+		const [, file = '', within = ''] = archive(String(path)) ?? []
+		return createReadStream(file && !within && statSync(file).isFile() ? join(dirname(file), 'not found') : path, how)
+	}
+
 	const open = async (dir = ''): Promise<void> => {
 		// (RECOVER: what it can't read it only leaves out.)
 		for (const thing of await node.readdir(full(dir), { withFileTypes: true }).catch(() => [])) {
@@ -140,9 +165,12 @@ export function computerAdapter(base: string, node: Looks, before: (look: string
 
 	const shared = globalThis as { window?: unknown }
 	const window = shared.window
-	shared.window = { require: (name: string) => ({ fs: { promises: fs }, 'original-fs': { promises: disk } })[name] }
+	shared.window = { require: (name: string) => ({ fs: { promises: fs, createReadStream: reads }, 'original-fs': { promises: disk } })[name] }
 	return {
-		app: (inside) => ({ vault: { adapter: { getFullPath, stat, list, ...(inside ? { queue, reconcileInternalFile: async () => {}, fsPromises: disk } : {}) } } }) as unknown as App,
+		app: (inside) => {
+			const adapter = { ...others, getFullPath, stat, list, ...(inside ? { queue, reconcileInternalFile: async () => {}, fsPromises: disk } : {}) }
+			return { vault: { adapter, configDir: '.obsidian', getFileByPath: () => null, getAbstractFileByPath: () => null } } as unknown as App
+		},
 		looks,
 		byFs,
 		most: () => most,

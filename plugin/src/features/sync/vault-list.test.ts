@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { promises as node } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Entry } from '@oxidian/sync-client'
+import type { Entry, MemoryFs } from '@oxidian/sync-client'
+import { online, World } from '../../../../server/tests/harness'
 
 mock.module('obsidian', () => ({ setIcon: () => {}, Menu: class {} }))
 
@@ -211,22 +212,34 @@ test('while the vault is listed, what else wants the disk waits for no more than
 	expect(waited).toBeLessThan(32)
 })
 
-test("no file is met that Obsidian itself is half way through writing", async () => {
-	await put('a.md', 'whole')
-	const adapter = computerAdapter(base, node)
-	const app = adapter.app(true)
-	try {
-		const writes = adapterIn(app).queue(async () => {
-			await node.writeFile(at('a.md'), '')
-			await Bun.sleep(30)
-			await node.writeFile(at('a.md'), 'whole again')
+for (const begun of ['before the folder is listed', 'between the list and the look at its files'])
+	test(`nothing is looked at while Obsidian is half way through a write that began ${begun}`, async () => {
+		await put('a.md', 'whole')
+		const isAfterList = begun.startsWith('between')
+		let write: Promise<void> | null = null
+		let meanwhile: string[] = []
+		const adapter = computerAdapter(base, node, (look) => {
+			if (isAfterList && look === 'readdir ') begin()
 		})
-		expect((await new ObsidianVaultFs(app, true).list()).map(({ size }) => size)).toEqual([11])
-		await writes
-	} finally {
-		adapter.done()
-	}
-})
+		const app = adapter.app(true)
+		const begin = () => {
+			const before = adapter.looks.length
+			write ??= adapterIn(app).queue(async () => {
+				await node.rm(at('a.md'))
+				await Bun.sleep(30)
+				meanwhile = adapter.looks.slice(before)
+				await node.writeFile(at('a.md'), 'whole again')
+			})
+		}
+		try {
+			if (!isAfterList) begin()
+			expect((await new ObsidianVaultFs(app, true).list()).map(({ size }) => size)).toEqual([11])
+			await write
+			expect(meanwhile).toEqual([])
+		} finally {
+			adapter.done()
+		}
+	})
 
 test('what goes or comes while the vault is listed takes nothing else along: at any moment, each file that stays is listed, or named as not seen', async () => {
 	const outside = `${base}-drive`
@@ -240,15 +253,15 @@ test('what goes or comes while the vault is listed takes nothing else along: at 
 		await node.symlink(join(outside, 'nowhere'), join(outside, 'Gone'), 'junction')
 		for (const file of [...stay, 'Notes/goes.md', 'Notes/Goes/e.md']) await put(file)
 		await link(outside, 'Drive')
-		let [n, met] = [0, false]
-		const adapter = computerAdapter(base, node, async () => {
-			if (n++ !== moment) return
-			met = true
+		let n = 0
+		let met: Promise<void> | null = null
+		const change = async () => {
 			await node.rm(at('Notes/goes.md'))
 			await node.rm(at('Notes/Goes'), { recursive: true })
 			await put('Notes/comes.md')
 			await node.rename(outside, `${outside}-out`)
-		})
+		}
+		const adapter = computerAdapter(base, node, () => (n++ === moment ? (met = change()) : undefined))
 		try {
 			const fs = new ObsidianVaultFs(adapter.app(true), true)
 			const listed = (await fs.list()).map(({ path }) => path)
@@ -258,6 +271,8 @@ test('what goes or comes while the vault is listed takes nothing else along: at 
 			expect([moment, listed.includes('Drive/o.md') || unseen.includes('Drive') || unseen.includes('Drive/o.md')]).toEqual([moment, true])
 		} finally {
 			adapter.done()
+			// (The look it began before may have ended without it, as another one beside it failed.)
+			await met
 			for (const folder of [outside, `${outside}-out`]) await node.rm(folder, { recursive: true, force: true })
 		}
 		if (!met) break
@@ -348,3 +363,25 @@ test('on a phone the adapter alone is asked', async () => {
 		adapter.done()
 	}
 })
+
+test('what another program writes goes up though an `.asar` file lies beside it', async () => {
+	await putFirst()
+	const adapter = computerAdapter(base, node)
+	const world = new World()
+	try {
+		const ada = await world.setup('Ada', { fs: new ObsidianVaultFs(adapter.app(true), true) as unknown as MemoryFs })
+		await online(ada)
+		await world.settle(1)
+		await put('Code/app.asar', 'packed')
+		await put('Code/x.ts')
+		await put('later.md')
+		// (Nobody tells of them: the look at the whole vault finds them.)
+		await world.settle(2)
+		const there = (await ada.engine.api.snapshot()).files.map(({ path }) => path)
+		expect(there).toContain('Code/x.ts')
+		expect(there).toContain('later.md')
+	} finally {
+		await world.stop()
+		adapter.done()
+	}
+}, 30_000)
