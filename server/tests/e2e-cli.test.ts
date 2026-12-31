@@ -293,6 +293,13 @@ test(
 		await until(async () => (await box.text('Site/Claude/notes.md')) === 'start\nafter\nand after\nArthur\n', 120_000);
 		// It begins anew as that one with its next look at the folder, once no command is at work.
 		await until(async () => (await box.run(['log'])).out.includes('by a new id'), 60_000);
+		// What it keeps for its next start says so too, and holds nothing of the machine it was any more.
+		const [now] = (await calls.list())[0].machines;
+		await until(async () => {
+			const at = (await box.files(box.state)).find((p) => p.endsWith('/state.json'))!;
+			const state = JSON.parse(await readFile(join(box.state, at), 'utf8')) as { adopt?: string; device: { deviceId: string } };
+			return state.adopt === undefined && state.device.deviceId === now.deviceId;
+		}, 10_000);
 		expect((await box.ask('status')).json).toMatchObject({ watching: true, waiting: [], conflicts: [] });
 	},
 	LONG

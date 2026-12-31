@@ -92,9 +92,11 @@ export interface JoinRequest {
  * @description Joins a workspace in a folder: signs in, and saves what the folder needs to sign in again.
  * @param before - told of the state of a folder that was joined before, once it's sure to be joined again: its background
  *   process must be stopped before the state changes
- * @returns the state, and whether it carries on an earlier one
+ * @param runsAs - whether the background process of a folder joined before works already just as one over this state would. It is
+ *   then left alone, and the state as it is: it may be at work for a command, and to stop it is to wait until that is done
+ * @returns the state, whether it carries on an earlier one, and whether its background process was left alone
  */
-export async function join(req: JoinRequest, before: (state: State) => Promise<void>): Promise<{ state: State; again: boolean }> {
+export async function join(req: JoinRequest, before: (state: State) => Promise<void>, runsAs: (state: State) => Promise<boolean>): Promise<{ state: State; again: boolean; runs?: true }> {
 	const { target, version } = req;
 	const folder = await folderToJoin(req.folder);
 	const all = await joinedFolders();
@@ -120,34 +122,42 @@ export async function join(req: JoinRequest, before: (state: State) => Promise<v
 		throw joinFailure(e, target, net);
 	}
 	const { session, device } = joined;
-	if (known) await before(known);
-	// As that process left it, whose machine may have got another id meanwhile.
-	const last = known && ((await currentState(known.id)) ?? known);
-	const moved = last && last.device.deviceId !== device.deviceId;
-	const state: State = {
-		v: 1,
-		id: last?.id ?? newStateId(),
-		folder,
-		server: target.server,
-		vault: target.vault,
-		agentId: target.key.agentId,
-		secret: target.key.secret,
-		machine,
-		device: { personId: device.personId, deviceId: device.deviceId },
-		adopt: moved ? (last.adopt ?? last.device.deviceId) : last?.adopt,
-		// (Joined again as the same machine, it stays what it was.)
-		joinedEmpty: !req.useExisting && (!known || (last?.joinedEmpty && !moved)) ? true : undefined,
-		self: session.agent,
-		fileMax: req.fileMax ?? last?.fileMax,
-		watch: last?.watch ?? false
+	const stateNow = async (): Promise<State> => {
+		// As the background process left it, whose machine may have got another id meanwhile.
+		const last = known && ((await currentState(known.id)) ?? known);
+		const moved = last && last.device.deviceId !== device.deviceId;
+		return {
+			v: 1,
+			id: last?.id ?? newStateId(),
+			folder,
+			server: target.server,
+			vault: target.vault,
+			agentId: target.key.agentId,
+			secret: target.key.secret,
+			machine,
+			device: { personId: device.personId, deviceId: device.deviceId },
+			adopt: moved ? (last.adopt ?? last.device.deviceId) : last?.adopt,
+			// (Joined again as the same machine, it stays what it was.)
+			joinedEmpty: !req.useExisting && (!known || (last?.joinedEmpty && !moved)) ? true : undefined,
+			self: session.agent,
+			fileMax: req.fileMax ?? last?.fileMax,
+			watch: last?.watch ?? false
+		};
 	};
+	if (known) {
+		const asItIs = await stateNow();
+		// (Without the folder's mark that process is about to end.)
+		if ((await stateOf(folder))?.id === known.id && (await runsAs(asItIs))) return { state: asItIs, again: true, runs: true };
+		await before(known);
+	}
+	const state = await stateNow();
 	await saveState(state);
 	const first = await markFolder(state);
 	if (!first) return { state, again: !!known };
 	// Another `join` was first in this folder, a moment ago: this one goes on with what that one made, and forgets its own.
 	await removeState(state);
 	const alike = first.server === state.server && first.vault === state.vault && first.agentId === state.agentId && first.secret === state.secret;
-	return alike ? { state: first, again: true } : join(req, before);
+	return alike ? { state: first, again: true } : join(req, before, runsAs);
 }
 
 function joinFailure(e: unknown, target: WorkspaceTarget, net: Net): Failure {

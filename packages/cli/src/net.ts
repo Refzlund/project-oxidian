@@ -17,6 +17,13 @@ export const RESTARTED = 'OXIDIAN_RESTARTED';
 
 const proxyIn = (env: Env, https: boolean): string | undefined => (https ? env.https_proxy || env.HTTPS_PROXY : env.http_proxy || env.HTTP_PROXY) || undefined;
 
+/**
+ * What an environment says of proxies, all of it: which of these counts is for the runtime's own `fetch` to say, and Bun and Node differ
+ * (tried with Bun 1.5.0 and Node 22.24: `ALL_PROXY`, one that is empty, and ranges of addresses in `NO_PROXY`).
+ * → KEY: an address in it may hold a login. It's for comparing alone: never in a message, a log or an argument.
+ */
+export const proxiesIn = (env: Env = process.env): (string | null)[] => ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'].flatMap((name) => [env[name] ?? null, env[name.toUpperCase()] ?? null]);
+
 /** Whether `NO_PROXY` says a host is reached directly: `*`, a name (and all below it), or a name with a port. */
 export function withoutProxy(host: string, port: string, env: Env): boolean {
 	const list = (env.no_proxy || env.NO_PROXY || '').split(/[\s,]+/).filter(Boolean);

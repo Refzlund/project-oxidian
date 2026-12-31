@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { call, holderOf, Lock, pastRemoval, type Holder } from './control';
 import { Failure } from './failure';
 import { join as joinWorkspace } from './join';
-import { clearLeftovers, currentState, findJoined, hasOwnFolder, markFolder, newStateId, removeState, saveState, stateDir, stateOf, stateRoot, type State } from './state';
+import { clearLeftovers, currentState, findJoined, hasOwnFolder, markFolder, newStateId, removeState, saveState, stateDir, stateOf, stateRoot, worksFrom, type State } from './state';
 
 let base: string;
 /** What says where the state folder is. */
@@ -50,6 +50,35 @@ const code = (run: Promise<unknown>) =>
 	);
 
 describe('joined folders', () => {
+	test('two processes work from the same only when nothing at all of their states differs, nor the program', async () => {
+		const state = await joined('vault');
+		const same = worksFrom(state, '/oxidian.mjs');
+		// However it was put together, and with what isn't there said or not.
+		expect(worksFrom({ ...Object.fromEntries(Object.entries(state).reverse()), adopt: undefined } as unknown as State, '/oxidian.mjs')).toBe(same);
+		const others: Partial<State>[] = [
+			{ folder: '/other' },
+			{ secret: 't'.repeat(43) },
+			{ machine: 'other' },
+			{ device: { ...state.device, deviceId: 'e' } },
+			{ adopt: 'd' },
+			{ joinedEmpty: true },
+			{ fileMax: 1 },
+			{ watch: true },
+			{ self: { ...state.self, folders: [{ path: 'Site', level: 'read' }] } }
+		];
+		for (const other of others) expect([other, worksFrom({ ...state, ...other }, '/oxidian.mjs')]).not.toEqual([other, same]);
+		expect(worksFrom(state, '/other.mjs')).not.toBe(same);
+		expect(same).not.toContain(SECRET);
+		for (const name of ['HTTP_PROXY', 'https_proxy', 'ALL_PROXY', 'no_proxy']) {
+			const was = process.env[name];
+			process.env[name] = 'http://somebody:login@another:1';
+			expect([name, worksFrom(state, '/oxidian.mjs')]).not.toEqual([name, same]);
+			if (was === undefined) delete process.env[name];
+			else process.env[name] = was;
+		}
+		expect(worksFrom(state, '/oxidian.mjs')).toBe(same);
+	});
+
 	test('the state is where each system keeps such things, and the key only there', async () => {
 		expect(stateRoot({ XDG_STATE_HOME: join(base, 'x') }, 'linux', '/home/a')).toBe(join(base, 'x', 'oxidian'));
 		expect(stateRoot({ XDG_STATE_HOME: 'relative' }, 'linux', '/home/a')).toBe(join('/home/a', '.local', 'state', 'oxidian'));
@@ -146,7 +175,7 @@ describe('joining a folder', () => {
 
 	test('an `.oxidian` this machine didn\'t make is refused, and one that leads elsewhere always', async () => {
 		const target = { server: 'https://s.example', vault: 'family', key: { agentId: 'aB3dE5gH7jK9', secret: SECRET } };
-		const tried = (folder: string, useExisting = false) => joinWorkspace({ target, folder, version: '1', useExisting, chat: null }, async () => {}).then(() => 'joined', (e: Failure) => `${e.code}: ${e.message}`);
+		const tried = (folder: string, useExisting = false) => joinWorkspace({ target, folder, version: '1', useExisting, chat: null }, async () => {}, async () => false).then(() => 'joined', (e: Failure) => `${e.code}: ${e.message}`);
 		const planted = join(base, 'planted');
 		await mkdir(join(planted, '.oxidian', 'trash'), { recursive: true });
 		await writeFile(join(planted, '.oxidian', 'workspace.json'), JSON.stringify({ id: 'e'.repeat(20) }));

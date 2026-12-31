@@ -9,7 +9,7 @@ import { realpath } from 'node:fs/promises';
 import { text } from 'node:stream/consumers';
 import { fetchCommand, LIMITS, parse, VaultPathSchema, workspaceAddress } from '@oxidian/protocol';
 import { numberOf, vaultPath, type Asked } from './args';
-import { lastLines, startBackground } from './background';
+import { lastLines, runsAs, startBackground } from './background';
 import { scriptAs } from './called';
 import { cameBy, chatOf } from './chats';
 import { call, holderOf, Lock, type Holder } from './control';
@@ -263,7 +263,8 @@ async function joinCommand(args: string[], options: Asked['options'], ctx: Conte
 	const { link, folder } = argsOf(args, typed, process.env);
 	const target = targetOf(link, typed, process.env);
 	const megabytes = numberOf(options, 'max-file', 1, 10_000);
-	const { state, again } = await join(
+	let watching = !options['no-watch'];
+	const { state, again, runs } = await join(
 		{
 			target,
 			folder: folder ?? (typeof options.folder === 'string' ? options.folder : 'vault'),
@@ -273,12 +274,13 @@ async function joinCommand(args: string[], options: Asked['options'], ctx: Conte
 			useExisting: !!options['use-existing'],
 			chat
 		},
-		stopBackground
+		stopBackground,
+		// (Where the state says that nothing is to run, one that does is gone soon, or no command would start it again once it's gone.)
+		async (now) => watching && now.watch && runsAs(now, ctx.script, ctx.version)
 	);
 	await cameBy(state.id, chat);
-	let watching = !options['no-watch'];
-	await wantBackground(state, watching);
-	if (watching)
+	if (!runs) await wantBackground(state, watching);
+	if (watching && !runs)
 		try {
 			await startBackground(state, ctx.script);
 		} catch {

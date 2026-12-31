@@ -10,6 +10,7 @@
 	  folder. A folder that came with a `.oxidian/workspace.json` from somewhere else therefore can't make the program sign
 	  in anywhere.
 */
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -18,6 +19,7 @@ import { pastRemoval } from './control';
 import { OWN_FOLDER, placeNew, replaceFile } from './disk';
 import { Failure, usage } from './failure';
 import { EXIT } from './index';
+import { proxiesIn } from './net';
 
 /** The file in a synced folder that says it's joined, inside the vault's own path rules. */
 export const MARKER = `${OWN_FOLDER}/workspace.json`;
@@ -122,6 +124,18 @@ export const currentState = async (id: string): Promise<State | null> => {
 	const state = await readJson<State>(join(stateDir(id), STATE));
 	return state?.v === 1 && state.id === id ? state : null;
 };
+
+/**
+ * @description What a background process started from here works from, in short: the same for two only when they have the same state, all of
+ *   it, are run by the same runtime from a file at the same place, and are told of the same proxies. It knows of nothing else: neither what
+ *   is in that file (`Holder.version` says it), nor the runtime's own options, nor the rest of the environment.
+ * @param script - the program's own file
+ * @returns a hash: the key is in it, and maybe a proxy's login, and neither can be read from it
+ */
+export function worksFrom(state: State, script: string): string {
+	const said = Object.entries(state).filter(([, value]) => value !== undefined);
+	return createHash('sha256').update(JSON.stringify([process.execPath, script, proxiesIn(), said.sort(([a], [b]) => (a < b ? -1 : 1))])).digest('hex');
+}
 
 /** Saves a state. */
 export async function saveState(state: State): Promise<void> {

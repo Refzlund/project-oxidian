@@ -83,6 +83,8 @@ export class Machine {
 	/** Told when what this machine remembers couldn't be written: nothing syncs from then on, until it's opened anew. */
 	onBroken: (f: Failure) => void = () => {};
 	private broken: Failure | null = null;
+	/** It ended, and may write nothing any more. */
+	private over = false;
 
 	private constructor(
 		public state: State,
@@ -187,6 +189,15 @@ export class Machine {
 		if (JSON.stringify(self) !== JSON.stringify(this.state.self)) await this.save({ self });
 	}
 
+	/**
+	 * @description Whether the server, asked now, says of the workspace what is known of it here. That is only compared: whoever asks isn't
+	 *   waited for when this ends.
+	 * @throws when the server is out of reach
+	 */
+	async knowsSelf(): Promise<boolean> {
+		return JSON.stringify(await this.calls.me()) === JSON.stringify(this.state.self);
+	}
+
 	/** The text of a file as last synced; null when the engine doesn't keep it. */
 	private async lastSynced(path: string): Promise<string | null> {
 		const fileId = (await this.store.get<{ fileId: string }>(RECORD + path))?.fileId;
@@ -215,7 +226,16 @@ export class Machine {
 		if (this.state.adopt) await this.save({ adopt: undefined });
 	}
 
+	/** Ends for good: from then on the state on the disk is somebody else's, or was removed with the key in it (`save`). */
 	async end(): Promise<void> {
+		try {
+			await this.close();
+		} finally {
+			this.over = true;
+		}
+	}
+
+	private async close(): Promise<void> {
 		try {
 			await this.engine.stop();
 		} catch (e) {
@@ -228,14 +248,15 @@ export class Machine {
 
 	/** Stops, and starts as the machine the server knows this one by now, over the same folder and store. */
 	async startAnew(): Promise<void> {
-		await this.end();
+		await this.close();
 		await this.make();
 		await this.begin();
 	}
 
 	private async save(changes: Partial<State>): Promise<void> {
 		this.state = { ...this.state, ...changes };
-		await saveState(this.state);
+		// (An answer that comes this late, to a sign-in for one: the process may still be there for a moment.)
+		if (!this.over) await saveState(this.state);
 	}
 
 	private async signIn(): Promise<AgentSession> {

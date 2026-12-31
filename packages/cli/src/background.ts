@@ -20,7 +20,7 @@ import { launch } from './launch';
 import { nextLookIn } from './looks';
 import { Machine } from './machine';
 import { proxyPlan, RESTARTED, runtime } from './net';
-import { stateDir, type State } from './state';
+import { stateDir, worksFrom, type State } from './state';
 import { Strays } from './stray';
 
 /** The word the program is started with to be the background process. */
@@ -91,6 +91,23 @@ export async function startBackground(state: State, script: string): Promise<Hol
 	throw new Failure(EXIT.failed, 'no-background', `The background process didn't start: ${ended ?? 'it took too long'}.${last.length ? ` It last said: ${last.join(' / ')}` : ''}`, 'Every command works without it too: `oxidian flush` sends what changed. `oxidian watch` tries again.');
 }
 
+/**
+ * @description Whether a folder's background process runs, and works from what one started now over `state` would (`worksFrom`): then it
+ *   may as well go on.
+ * @returns false where it says no, or doesn't say yes soon
+ * @throws Failure `unreachable` when one lives where this process can't reach it
+ */
+export async function runsAs(state: State, script: string, version: string): Promise<boolean> {
+	const holder = await holderOf(stateDir(state.id));
+	if (holder?.kind !== 'background' || holder.version !== version) return false;
+	try {
+		return await call<boolean>(holder, 'runs-as', worksFrom(state, script), 10_000);
+	} catch {
+		// RECOVER: starting, stopping, or out of reach of the server: the caller starts another in its place.
+		return false;
+	}
+}
+
 async function isReady(holder: Holder): Promise<boolean> {
 	try {
 		await call(holder, 'ready', null, 10_000);
@@ -141,6 +158,7 @@ export async function runBackground(state: State, version: string): Promise<void
 		lock.serve(async (name, args) => {
 			if (name === 'ready') return null;
 			if (name === 'stop') return at.close(() => end('asked to'));
+			if (name === 'runs-as') return at.runsAs(args as string);
 			return at.run(name, args);
 		});
 		at.start();
@@ -183,6 +201,17 @@ class Work {
 		} finally {
 			this.busy--;
 		}
+	}
+
+	/**
+	 * @description Whether this goes on, works from what `wanted` stands for (`worksFrom`), and has heard of all its rights. It changes nothing.
+	 * @throws when the server is out of its reach: the caller has just reached it
+	 */
+	async runsAs(wanted: string): Promise<boolean> {
+		if (worksFrom(this.machine.state, process.argv[1]) !== wanted) return false;
+		const knows = await this.machine.knowsSelf();
+		// (Asked now: `stop` may have come meanwhile.)
+		return knows && !this.closed;
 	}
 
 	/** Runs `task`, and again after the time it answers, for as long as this works. */
