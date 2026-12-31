@@ -89,9 +89,11 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  *   fetched, and is told to the agent.
  */
 export function cannotHold(path: string, platform: NodeJS.Platform = process.platform): string | null {
+	// Nearly every path: too short to hold a name that long (a UTF-16 unit takes three bytes at most).
+	if (platform !== 'win32' && path.length <= 85) return null;
 	const parts = path.split('/');
 	if (platform === 'win32' && parts.some((p) => nameProblem(p) !== null)) return 'Windows can\'t hold a file with this name. It stays in the vault; ask for it to be renamed there.';
-	if (parts.some((p) => utf8.encode(p).length > 255)) return 'This computer can\'t hold a file name this long. It stays in the vault; ask for it to be renamed there.';
+	if (parts.some((p) => p.length > 85 && utf8.encode(p).length > 255)) return 'This computer can\'t hold a file name this long. It stays in the vault; ask for it to be renamed there.';
 	return null;
 }
 

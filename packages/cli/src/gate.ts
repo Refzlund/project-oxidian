@@ -9,7 +9,7 @@
 */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { agentNameProblem, agentPathProblem, BUILT_IN_IGNORES, chosenHidden, foldPath, IGNORE_FILE, ignoredBy, parseIgnore, secretsIn, type IgnoreRule } from '@oxidian/paths';
+import { agentNameProblem, agentPathProblem, BUILT_IN_IGNORES, chosenHidden, foldPath, IGNORE_FILE, ignoredBy, parseIgnore, remembered, secretsIn, type IgnoreRule } from '@oxidian/paths';
 import { LIMITS } from '@oxidian/protocol';
 import type { Outgoing, Stat } from '@oxidian/sync-client';
 import { cannotHold } from './disk';
@@ -22,6 +22,12 @@ const NAMED_AFTER_PROJECT = (name: string): boolean => PROJECT_FILES.has(name) |
 
 /** Text looked at for logins: this much of a file at a time, each piece starting inside the last. */
 const PIECE_OVERLAP = 4096;
+
+/** Folders whose output folder is remembered, at most (`Gate.outputOf`). */
+const OUTPUTS_MAX = 20_000;
+
+/** What one set of rules says of a path (`remembered`). */
+type Ignores = ReturnType<typeof remembered>;
 
 const NONE: readonly string[] = [];
 const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
@@ -53,18 +59,22 @@ export interface LeftOut {
 }
 
 export class Gate {
-	/** What `.oxidianignore` says, and all rules: the built-in ones before it. */
+	/** What `.oxidianignore` says. */
 	private ownRules: IgnoreRule[] = [];
-	private rules: IgnoreRule[] = [...BUILT_IN_IGNORES];
 	private ignoreText = '';
-	/** The rules inside each hidden folder this workspace was given (`rulesFor`). */
-	private readonly inHidden = new Map<string, readonly IgnoreRule[]>();
+	/** What all rules say, the built-in ones before those; and what the `!` ones among them name. */
+	private byRules = remembered(BUILT_IN_IGNORES);
+	private byBack = remembered([]);
+	/** What the rules inside each hidden folder this workspace was given say (`rulesFor`). */
+	private readonly inHidden = new Map<string, Ignores>();
 	/**
 	 * Folders with a project's file in them, on the disk or synced, now or earlier in this run.
 	 * → KEY: an output folder is known by its name and by this alone, never by being on the disk. A build cleaned away
 	 *   (`rm -rf dist`) would otherwise look like files deleted from the vault, or come down again.
 	 */
 	private readonly projects = new Set<string>();
+	/** The output folder each folder is in or is (`outputAround`), for the rules and projects there are now. */
+	private readonly outputOf = new Map<string, string | null>();
 	/** Output folders the last look at the disk met. */
 	private outputs = new Set<string>();
 	/** Vault files this computer can't hold, as they were met, and why. Tried again after a restart. */
@@ -107,8 +117,11 @@ export class Gate {
 		if (text === this.ignoreText) return false;
 		this.ignoreText = text;
 		this.ownRules = parseIgnore(text);
-		this.rules = [...BUILT_IN_IGNORES, ...this.ownRules];
+		const rules = [...BUILT_IN_IGNORES, ...this.ownRules];
+		this.byRules = remembered(rules);
+		this.byBack = remembered(rules.filter((r) => r.negated).map((r) => ({ ...r, negated: false })));
 		this.inHidden.clear();
+		this.outputOf.clear();
 		return true;
 	}
 
@@ -121,13 +134,13 @@ export class Gate {
 	 * ones that name that very folder, in whatever letter case it was given. (Those for what lies inside it stay: `node_modules` there is
 	 * left out as anywhere.)
 	 */
-	private rulesFor(path: string): readonly IgnoreRule[] {
+	private rulesFor(path: string): Ignores {
 		const given = chosenHidden(path, this.hidden());
-		if (given === null) return this.rules;
+		if (given === null) return this.byRules;
 		let rules = this.inHidden.get(given);
 		if (!rules) {
 			const names = foldPath(given).split('/').filter((part) => part.startsWith('.'));
-			rules = [...BUILT_IN_IGNORES.filter((rule) => !names.some((name) => ignoredBy([rule], name, true))), ...this.ownRules];
+			rules = remembered([...BUILT_IN_IGNORES.filter((rule) => !names.some((name) => ignoredBy([rule], name, true))), ...this.ownRules]);
 			this.inHidden.set(given, rules);
 		}
 		return rules;
@@ -137,7 +150,7 @@ export class Gate {
 	 * For a folder above a hidden one that was given by its place (`Site/.vscode` for `Site/.vscode/.x`), the rules of that one, or it
 	 * would never be come to, and a new file in it never sent. What else is in there stays left out, each by its own path.
 	 */
-	private rulesAbove(folder: string): readonly IgnoreRule[] | null {
+	private rulesAbove(folder: string): Ignores | null {
 		const inside = foldPath(folder) + '/';
 		const given = this.hidden().find((place) => foldPath(place).startsWith(inside));
 		return given === undefined ? null : this.rulesFor(given);
@@ -145,7 +158,9 @@ export class Gate {
 
 	/** Takes note of projects among files: on the disk, synced earlier, or about to be downloaded. */
 	learnProjects(paths: Iterable<string>): void {
+		const before = this.projects.size;
 		for (const path of paths) if (NAMED_AFTER_PROJECT(nameOf(path))) this.projects.add(parentOf(path));
+		if (this.projects.size !== before) this.outputOf.clear();
 	}
 
 	/** Takes note of what a look at the disk found: its files, the folders it walked, and those it left alone (`ignored`). */
@@ -163,19 +178,26 @@ export class Gate {
 	/** The output folder a path is in, or null. */
 	private outputAround(path: string, folder: boolean): string | null {
 		if (!this.projects.size) return null;
-		for (let at = folder ? path.length : path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) if (this.isOutput(path.slice(0, at))) return path.slice(0, at);
-		return null;
+		const at = folder ? path : parentOf(path);
+		if (at === '') return null;
+		let found = this.outputOf.get(at);
+		if (found === undefined) {
+			found = this.isOutput(at) ? at : this.outputAround(at, false);
+			if (this.outputOf.size >= OUTPUTS_MAX) this.outputOf.clear();
+			this.outputOf.set(at, found);
+		}
+		return found;
 	}
 
 	/** Whether `.oxidianignore` names a folder with `!`, which an output folder heeds as any other built-in rule does. */
 	private takenBackIn(folder: string): boolean {
-		const back = this.rules.filter((r) => r.negated).map((r) => ({ ...r, negated: false }));
-		return ignoredBy(back, folder, true) !== null;
+		return this.byBack(folder, true) !== null;
 	}
 
 	/** `Ports.ignored`, and what the disk doesn't walk into (`folder`). */
 	ignored = (path: string, folder = false): boolean => {
-		if (ignoredBy((folder && this.rulesAbove(path)) || this.rulesFor(path), path, folder)) return true;
+		const rules = (folder && this.rulesAbove(path)) || this.rulesFor(path);
+		if (rules(path, folder)) return true;
 		if (this.outputAround(path, folder) !== null) return true;
 		if (this.unholdable.has(path)) return true;
 		const problem = cannotHold(path, this.options.platform);

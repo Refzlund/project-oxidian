@@ -155,7 +155,11 @@ function nameFits(name: string, pattern: string): boolean {
 function partsFit(names: readonly string[], parts: readonly string[]): boolean {
 	// Nearly every rule ends here, asked about each file and each folder it is in, again and again: its last part has to fit the last name.
 	const last = parts[parts.length - 1];
-	if (last !== '**' && !nameFits(names[names.length - 1], last)) return false;
+	if (last !== '**') {
+		if (!nameFits(names[names.length - 1], last)) return false;
+		// A name alone, wherever it is (`*.log`, `node_modules/`).
+		if (parts.length === 2 && parts[0] === '**') return true;
+	}
 	// `reach[n]`: the parts so far fit exactly the first n names.
 	let reach = new Array<boolean>(names.length + 1).fill(false);
 	reach[0] = true;
@@ -195,6 +199,36 @@ export function ignoredBy(rules: readonly IgnoreRule[], path: string, folder = f
 		if (rule && !rule.negated) return rule;
 	}
 	return null;
+}
+
+/** Folders `remembered` keeps an answer for, at most; it begins again after that. */
+const REMEMBERED_MAX = 20_000;
+
+/**
+ * @description `ignoredBy` for one set of rules that is asked about many paths, as a look through a folder does: what the rules say
+ *   of a folder is found once, and not again for each file below it.
+ * @param rules - never changed afterwards: other rules need another one of these
+ * @returns the same answer as `ignoredBy(rules, path, folder)`, always
+ */
+export function remembered(rules: readonly IgnoreRule[]): (path: string, folder?: boolean) => IgnoreRule | null {
+	const folders = new Map<string, IgnoreRule | null>();
+	const above = (path: string): IgnoreRule | null => {
+		const end = path.lastIndexOf('/');
+		return end < 0 ? null : ofFolder(path.slice(0, end));
+	};
+	const itself = (path: string, folder: boolean): IgnoreRule | null => {
+		const rule = decides(rules, path.split('/'), folder);
+		return rule && !rule.negated ? rule : null;
+	};
+	const ofFolder = (path: string): IgnoreRule | null => {
+		const known = folders.get(path);
+		if (known !== undefined) return known;
+		const rule = above(path) ?? itself(path, true);
+		if (folders.size >= REMEMBERED_MAX) folders.clear();
+		folders.set(path, rule);
+		return rule;
+	};
+	return (path, folder = false) => (!rules.length ? null : folder ? ofFolder(path) : (above(path) ?? itself(path, false)));
 }
 
 /** The ignore file's name, at the top of the synced folder. It stays on its machine itself, as every hidden file does. */

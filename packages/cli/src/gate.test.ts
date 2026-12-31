@@ -227,3 +227,34 @@ test('what stays on this machine: built-in, the ignore file, build output beside
 	g.learn([{ path: 'Site/package.json' }], ['Site/build']);
 	expect(g.ignored('Site/build/index.html')).toBe(false);
 });
+
+test('what is remembered of a folder is dropped once the ignore file or the projects known say otherwise', async () => {
+	const g = gate({ hidden: () => ['.scratch'] });
+	const says = async (text: string) => {
+		await writeFile(join(root, '.oxidianignore'), text);
+		await g.refresh();
+	};
+	const paths = ['Site/dist/deep/a.js', 'Site/Drafts/deep/a.md', 'Site/.scratch/deep/a.md'];
+	const left = () => paths.filter((path) => g.ignored(path));
+	expect(left()).toEqual([]);
+	// A project's file is met only now: what was in no output folder is in one.
+	g.learnProjects(['Site/package.json']);
+	expect(left()).toEqual(['Site/dist/deep/a.js']);
+	await says('Drafts/\ndeep/\n!/Site/dist/\n');
+	expect(left()).toEqual(paths);
+	await says('Drafts/\n!/Site/dist/\n');
+	expect(left()).toEqual(['Site/Drafts/deep/a.md']);
+	await says('');
+	expect(left()).toEqual(['Site/dist/deep/a.js']);
+	// A second project, met when there was one already.
+	expect(g.ignored('App/target/deep/x')).toBe(false);
+	g.learnProjects(['App/Cargo.toml']);
+	expect(g.ignored('App/target/deep/x')).toBe(true);
+	// Only a line with `!` takes one back in: named without, it is build output as ever.
+	await says('/Site/dist/\n');
+	expect(g.whyIgnored('Site/dist/a.js')).toContain('Build output');
+	await says('');
+	// The innermost one is named, also after one around it was asked about.
+	g.learnProjects(['Site/dist/go.mod']);
+	expect([g.whyIgnored('Site/dist/a.js'), g.whyIgnored('Site/dist/bin/x'), g.whyIgnored('Site/dist/deep/a.js')]).toEqual(['Site/dist', 'Site/dist/bin', 'Site/dist'].map((folder) => expect.stringContaining(`\`!/${folder}/\``)));
+});

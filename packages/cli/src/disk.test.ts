@@ -101,6 +101,9 @@ describe('paths from an untrusted list of names', () => {
 		expect(cannotHold('a:b.md', 'linux')).toBeNull();
 		expect(cannotHold(`${'x'.repeat(256)}.md`, 'linux')).toContain('long');
 		expect(cannotHold('.oxidian/unsaved/a.md', 'win32')).toBeNull();
+		// 255 bytes are the most, in letters of three bytes as in others, and of one name alone.
+		for (const name of ['漢'.repeat(85), 'x'.repeat(255), `${'x'.repeat(200)}/${'x'.repeat(200)}`]) expect(cannotHold(name, 'linux')).toBeNull();
+		for (const name of ['漢'.repeat(86), 'x'.repeat(256), `a/${'漢'.repeat(86)}/b.md`]) expect(cannotHold(name, 'linux')).toContain('long');
 	});
 });
 

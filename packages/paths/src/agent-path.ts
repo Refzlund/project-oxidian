@@ -128,10 +128,12 @@ const inHidden = (path: string, chosen: readonly string[]): boolean => path.spli
  * agent ever sees.
  */
 export function chosenHidden(path: string, chosen: readonly string[]): string | null {
+	// Nearly every path: nothing below its first name starts with a dot.
+	if (!chosen.length || !path.includes('/.')) return null;
 	const parts = path.split('/');
 	const first = parts.findIndex((part) => part.startsWith('.'));
 	// (At the very top it's one person's own.)
-	if (first < 1 || !chosen.length || parts.some(isNever)) return null;
+	if (first < 1 || parts.some(isNever)) return null;
 	const at = foldPath(path);
 	const name = foldPath(parts[first]);
 	const depths = chosen.map(foldPath).flatMap((folder) => {

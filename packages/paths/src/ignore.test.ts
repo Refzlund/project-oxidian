@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BUILT_IN_IGNORES, ignoredBy, parseIgnore } from './ignore';
+import { BUILT_IN_IGNORES, ignoredBy, parseIgnore, remembered } from './ignore';
 
 /** Whether a `.oxidianignore` holding `text` leaves `path` out. A path ending in `/` is asked as a folder. */
 const out = (text: string, path: string): boolean => ignoredBy(parseIgnore(text), path.replace(/\/$/, ''), path.endsWith('/')) !== null;
@@ -31,6 +31,8 @@ describe('patterns, as Git reads them', () => {
 		// Across folders.
 		['**/foo', 'foo', true],
 		['**/foo', 'a/b/foo', true],
+		['**/a/foo', 'x/a/foo', true],
+		['**/a/foo', 'x/b/foo', false],
 		['foo/**', 'foo/a/b.md', true],
 		['foo/**', 'foo', false],
 		['a/**/b', 'a/b', true],
@@ -86,4 +88,38 @@ test('what is always left out, and what looks like it and is not', () => {
 	for (const path of ['.git/config', 'code/.git/HEAD', 'code/.git', 'node_modules/x/index.js', 'a/__pycache__/x.pyc', '.DS_Store', 'a/~$Plan.docx', '.oxidianignore', 'a/.x.oxidian-part']) expect([path, left(path)]).toEqual([path, true]);
 	for (const path of ['Projects/build/index.html', 'dist/a.md', 'target/a.md', 'Notes/env/a.md', 'git/a.md', 'log.md', '.env']) expect([path, left(path)]).toEqual([path, false]);
 	expect(ignoredBy([...BUILT_IN_IGNORES, ...parseIgnore('!.vscode/')], '.vscode/settings.json')).toBeNull();
+});
+
+test('what is remembered of folders never changes an answer, whatever was asked before', () => {
+	let seed = 7;
+	const upTo = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+	const of = <T>(all: readonly T[]): T => all[upTo(all.length)];
+	const some = (all: readonly string[], most: number) => Array.from({ length: 1 + upTo(most) }, () => of(all)).join('/');
+	const counts = { out: 0, in: 0, back: 0 };
+	for (let round = 0; round < 400; round++) {
+		const lines = Array.from({ length: upTo(6) }, () => of(['', '', '!']) + of(['', '', '/']) + some(['a', 'b', 'ab', 'x.log', '*', '**', '*.log', 'a*', '[ab]', '?'], 3) + of(['', '/']));
+		const rules = parseIgnore(lines.join('\n'));
+		const quick = remembered(rules);
+		for (let i = 0; i < 60; i++) {
+			const [path, folder] = [some(['a', 'b', 'ab', 'c', 'x.log', ''], 5), upTo(2) === 0];
+			const rule = ignoredBy(rules, path, folder);
+			// (The rule itself, not one like it.)
+			if (quick(path, folder) !== rule) throw new Error(`${JSON.stringify(lines)}: ${path}${folder ? '/' : ''} is left out by ${rule?.line}, not by ${quick(path, folder)?.line}`);
+			counts[rule ? 'out' : ignoredBy(rules.filter((r) => !r.negated), path, folder) ? 'back' : 'in']++;
+		}
+	}
+	// None of the three went untried.
+	for (const count of Object.values(counts)) expect(count).toBeGreaterThan(100);
+});
+
+test('a file and a folder of one name are two things to a rule for folders, in whatever order they are asked about', () => {
+	const quick = remembered(parseIgnore('tmp/'));
+	expect([quick('tmp'), quick('tmp', true)?.line, quick('tmp'), quick('tmp/a')?.line]).toEqual([null, 'tmp/', null, 'tmp/']);
+});
+
+test('more folders than are remembered are answered as well', () => {
+	const quick = remembered(parseIgnore('out/\n!a/out/'));
+	const left = Array.from({ length: 50_000 }, (_, i) => `${i % 7 ? 'b' : 'a'}/${i}/${i % 3 ? 'out' : 'in'}/x.md`).filter((path) => quick(path) !== null);
+	expect(left).toHaveLength(33_333);
+	expect(quick('b/1/out/x.md')?.line).toBe('out/');
 });
