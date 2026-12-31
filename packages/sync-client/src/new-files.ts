@@ -4,6 +4,7 @@ import { LIMITS, SyncError, type CommitOp, type CommitResult } from '@oxidian/pr
 import { keepBase } from './blob-sync';
 import { classify, type Ctx } from './context';
 import { inRepo } from './git-repos';
+import { sameStat } from './landing';
 import { newNote, noteCreated, type NewNote } from './note-sync';
 import type { KeyedPool } from './pool';
 import { sending } from './sent-before';
@@ -73,12 +74,20 @@ export async function uploadNewFiles(ctx: Ctx, files: Item[], pool: KeyedPool, b
 		if (!between.going()) return { left: [...left, ...files.slice(start).map((f) => f.path)], limited: null };
 		const batch: Item[] = [];
 		let text = 0;
+		const news = between.wanted(true);
 		for (; i < files.length && batch.length < LIMITS.commitBatch; i++) {
+			// (Something still writes to it: it isn't sent this time, so it needs no read before it either.)
+			if (news && (await isWrittenTo(ctx, files[i].path))) {
+				between.putOff();
+				between.done([files[i].path]);
+				continue;
+			}
 			const isNote = live(ctx, files[i].path);
 			if (isNote && batch.length && text + files[i].size > COMMIT_TEXT) break;
 			if (isNote) text += files[i].size;
 			batch.push(files[i]);
 		}
+		if (!batch.length) continue;
 		if (between.wanted(true)) await between.run(true);
 		try {
 			const back = new Set(await sendBatch(ctx, batch, pool, between));
@@ -95,6 +104,12 @@ export async function uploadNewFiles(ctx: Ctx, files: Item[], pool: KeyedPool, b
 	return { left, limited: null };
 }
 
+/** Whether a new file was told to wait and, asked again now, still has to (`OutgoingGate.stillWaits`). */
+async function isWrittenTo(ctx: Ctx, path: string): Promise<boolean> {
+	const stat = await ctx.fs.stat(path);
+	return !!stat && (await ctx.leaving.stillWaits(path, stat));
+}
+
 /** Whether a new file at `path` goes up as a live note (a `.md` in an exact folder is a whole file). */
 const live = (ctx: Ctx, path: string): boolean => classify(ctx, path) === 'note' && !ctx.isExact(path);
 
@@ -106,6 +121,8 @@ export interface Between {
 	 */
 	wanted(reads: boolean): boolean;
 	run(reads: boolean): Promise<void>;
+	/** A file was passed over with such a read still due: it's read before whatever is queued next. */
+	putOff(): void;
 	/** Whether to go on: false once the engine stops (the batch under way finishes, no further one starts). */
 	going(): boolean;
 	/** Hears each batch's files sent, as it's done, for the pass's progress. */
@@ -181,18 +198,32 @@ async function sendBatch(ctx: Ctx, batch: Item[], pool: KeyedPool, between: Betw
 
 	// → KEY: the server's news comes before any of them is there for others, and each is asked about after it.
 	// → NOTE: a file that it brings to one of these paths makes that file's commit refused (the path is taken), and the one-by-one path then sorts it out.
-	if (between.wanted(true)) await between.run(true);
+	if ((texts.length || uploaded.length) && between.wanted(true)) await between.run(true);
 	const ready: Ready[] = [];
 	for (const item of texts) {
-		if (!(await ctx.leaving.mayGo(item.path, item))) continue;
-		const made = await newNote(ctx, item.path, await ctx.fs.readText(item.path));
-		if (made && made.read.size === item.size && made.read.mtime === item.mtime) {
-			notes.push({ item, made });
-			ready.push({ path: item.path, op: made.op, done: (r) => noteDone(ctx, item.path, made, r) });
-		} else left.push(item.path);
+		try {
+			// (Gone, renamed or written into while the others went up: only that one is looked at on its own.)
+			if (!sameStat(await ctx.fs.stat(item.path), item)) {
+				left.push(item.path);
+				continue;
+			}
+			if (!(await ctx.leaving.mayGo(item.path, item))) continue;
+			const made = await newNote(ctx, item.path, await ctx.fs.readText(item.path));
+			if (made && made.read.size === item.size && made.read.mtime === item.mtime) {
+				notes.push({ item, made });
+				ready.push({ path: item.path, op: made.op, done: (r) => noteDone(ctx, item.path, made, r) });
+			} else left.push(item.path);
+		} catch {
+			// RECOVER: looked at again on its own, which reports what went wrong.
+			left.push(item.path);
+		}
 	}
 	for (const { item, up } of uploaded) {
 		try {
+			if (!sameStat(await ctx.fs.stat(item.path), item)) {
+				left.push(item.path);
+				continue;
+			}
 			if (!(await ctx.leaving.mayGo(item.path, item))) continue;
 			const mayBe = await ctx.asPut.wordOf(ctx, item.path, up);
 			const after = await ctx.fs.stat(item.path);

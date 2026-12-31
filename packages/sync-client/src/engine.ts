@@ -227,6 +227,8 @@ const FLUSH_WAIT_MS = 30_000;
 const FLUSH_LOOK_MS = 500;
 /** How often `flush` asks for a turn in which nothing but reads of the log is left, before it answers what is so by then. */
 const FLUSH_TURNS = 5;
+/** How long it waits at least, once its own pass is over, for what else is queued. Files that change all the time have more queued without end: then it says that it isn't done. */
+const FLUSH_SETTLE_MS = 5_000;
 /** How many reads of the log `idle` waits for once there is nothing else to do: the one under way, and one begun after that. */
 const READS_AWAITED = 2;
 /** How long the server's word holds that a new file has to wait here (`SyncEngine.showsBy`), unless `flush` asks: each of them costs a request. */
@@ -551,8 +553,18 @@ export class SyncEngine {
 	private readsQueued = 0;
 	/** Whether a pass went on to its next file though a read of the log was asked for (`lookAll`), and none got through since. */
 	private newsPutOff = false;
+	/** Whether such a read was due since and didn't get through, as it failed or this engine is stopped: nothing is sent then (`pullBetween`). */
+	private newsUnread = false;
+	/** Whether a look at the files told to wait is queued that hasn't begun. */
+	private heldQueued = false;
 	/** How many such reads have ended. */
 	private readsEnded = 0;
+	/** How many of those queued only say what a `flush` answers (`reportInTurn`). */
+	private reportsQueued = 0;
+	/** Those of them that may be answered before their turn: each says whether it was (`reportInTurn`). */
+	private readonly reportsDue = new Set<() => void>();
+	/** The files of a burst that is queued and hasn't begun, as long as those told of next can be looked at with them (`flushBurst`). */
+	private burstQueued: Set<string> | null = null;
 	private position = 0;
 	/** Whether that was read from the store since the start. */
 	private positionKnown = false;
@@ -584,7 +596,7 @@ export class SyncEngine {
 	/** Stops the next look at files told to wait (`lookAtHeldSoon`; null: none is armed). */
 	private heldTimer: (() => void) | null = null;
 	/** The latest pass over everything: its number, whether it got all the way through, and what stopped it if not. */
-	private lastPass: { n: number; whole: boolean; stopped: 'offline' | 'limited' | 'local' | null; error?: unknown } = { n: 0, whole: true, stopped: null };
+	private lastPass: { n: number; whole: boolean; /** Whole, but for a read of the log that failed: it is once that is made up for (`pullNow`). */ butForRead?: boolean; stopped: 'offline' | 'limited' | 'local' | null; error?: unknown } = { n: 0, whole: true, stopped: null };
 	/** A pass is running. */
 	private passing = false;
 	/** Waits for deletes to stop coming before a pass counts them (`leftToScan`; null: none came). */
@@ -774,7 +786,7 @@ export class SyncEngine {
 			(fileId) => {
 				// Known at once: the delete of that note may have its turn before the words do.
 				if (this.tree.leftFile(fileId)) this.wordsCame.add(fileId);
-				return this.enqueue(() => this.writeArrived(fileId));
+				return this.enqueue(() => this.writeArrived(fileId), false, true);
 			},
 			ports.presence ?? { name: ports.device.deviceId, color: '#7c3aed' }
 		);
@@ -978,14 +990,14 @@ export class SyncEngine {
 			}
 		};
 		this.api.onMarked = () => this.ctx.mayBe.marksChanged();
-		if (ports.folderChanged) {
-			const { commit } = this.api;
-			// → KEY: here, as every new, changed, moved and deleted file goes by this one call.
-			this.api.commit = async (ops, marker) => {
-				await this.ownFolder();
-				return commit(ops, marker);
-			};
-		}
+		const { commit } = this.api;
+		// → KEY: here, as every new, changed, moved and deleted file goes by this one call.
+		this.api.commit = async (ops, marker) => {
+			if (ports.folderChanged) await this.ownFolder();
+			// (As without a connection: what isn't sent is found again by the next look, or the next start.)
+			if (this.newsUnread) throw new SyncError('network');
+			return commit(ops, marker);
+		};
 		this.madeHere = new MadeHere(ports.store, () => this.clock(), (path) => !!this.tree.get(path));
 		this.ctx.staging = new PluginStaging(this.ctx);
 		this.ctx.ownUpdates = new OwnUpdates(this.ctx, ports.ownCodeByUpdaterOnly ?? false);
@@ -1654,11 +1666,13 @@ export class SyncEngine {
 	 *   go away. Unlike `syncNow` it never takes silence for success: it's done only when a whole pass, begun after the
 	 *   call, looked at every file, the server's log was read, and the server answered for every file and every note's edit.
 	 *   Files something still writes to are looked at again until they go or `waitMs` is up.
+	 *   By then, or a few seconds after its pass, it's answered whatever else is queued: not done, if that is more than reads of the log.
 	 * → NOTE: a file made or changed after the call is sent too when the vault told of it (`fileChanged`), but isn't promised.
 	 */
 	async flush(options: FlushOptions = {}): Promise<FlushReport> {
 		const until = this.clock().now() + (options.waitMs ?? FLUSH_WAIT_MS);
 		const before = this.lastPass.n;
+		let settled = until;
 		if (options.allowDeletes) this.allowDeletes();
 		const names = options.allowDelete?.length ? options.allowDelete : null;
 		const namesOver = names && this.deleteOnly(names);
@@ -1672,16 +1686,18 @@ export class SyncEngine {
 			// (It may have gone up a moment ago.)
 			for (const path of options.allowNew ?? []) await this.gone?.meant(path);
 			this.queuePass();
-			await this.idle({ reads: false });
+			await this.queue;
+			settled = Math.max(until, this.clock().now() + FLUSH_SETTLE_MS);
+			await this.idle({ reads: false, until: settled });
 			while (this.mayGoOn() && this.leaving.waiting().length && this.clock().now() < until) {
 				const wait = Math.min(FLUSH_LOOK_MS, until - this.clock().now());
 				await new Promise<void>((resolve) => void this.clock().after(wait, resolve));
-				this.enqueue(() => this.lookAtHeld());
-				await this.idle({ reads: false });
+				this.queueLookAtHeld();
+				await this.idle({ reads: false, until });
 			}
 			const notes = this.mayGoOn() ? await this.notes.confirm() : null;
 			if (notes?.error) this.stoppedBy(notes.error);
-			await this.idle({ reads: false });
+			await this.idle({ reads: false, until: settled });
 		} catch (e) {
 			// RECOVER: the answer says so (`local`): this machine's store fails outside a pass too.
 			this.cutBy(e);
@@ -1691,7 +1707,7 @@ export class SyncEngine {
 			if (options.allowMoves) this.movesAllowed = false;
 			if (options.allowNew) this.newAllowed = new Set();
 		}
-		const report = await this.reportInTurn(before);
+		const report = await this.reportInTurn(before, settled);
 		const notMissing = ((names && this.named.get(names)) ?? []).flatMap(({ readings, is }) => (is === null ? [readings[0]] : []));
 		namesOver?.();
 		return { ...report, ...(notMissing.length ? { notMissing } : {}) };
@@ -1717,12 +1733,25 @@ export class SyncEngine {
 	 * What `flush` answers, said in a turn of its own in the queue.
 	 * → KEY: then nothing is under way. A read of the log, which `flush` doesn't wait for when it only follows another, may be putting a file aside or have
 	 *   left one to be looked at again: in the middle of that nothing yet says so.
+	 * @param until - from then on it's answered between any two things in the queue, if there is more to do: so it isn't done, whatever comes of the rest
 	 */
-	private async reportInTurn(before: number): Promise<FlushReport> {
+	private async reportInTurn(before: number, until: number): Promise<FlushReport> {
 		for (let tries = FLUSH_TURNS; ; tries--) {
-			const report = await new Promise<FlushReport | null>((resolve) => this.enqueue(async () => resolve(this.onlyReadsLeft(1) || tries <= 0 ? this.flushReport(before) : null)));
+			this.reportsQueued++;
+			const report = await new Promise<FlushReport | null>((resolve) => {
+				const early = () => {
+					if (this.onlyReadsLeft() || this.clock().now() < until) return;
+					this.reportsDue.delete(early);
+					resolve(this.flushReport(before));
+				};
+				this.reportsDue.add(early);
+				this.enqueue(async () => {
+					if (this.reportsDue.delete(early)) resolve(this.onlyReadsLeft() || tries <= 0 ? this.flushReport(before) : null);
+					this.reportsQueued--;
+				});
+			});
 			if (report) return report;
-			await this.idle({ reads: false });
+			await this.idle({ reads: false, until });
 		}
 	}
 
@@ -1746,7 +1775,7 @@ export class SyncEngine {
 			refused.push({ path: was, why: `It was ${how} in the vault before it was deleted here, so it's here again. If you still mean to delete it, delete it ${where}.` });
 		}
 		return {
-			done: stopped === null && !waiting.length && !refused.length && !moves.length && this.onlyReadsLeft(1) && !this.waitsForWave() && !this.notes.pending(),
+			done: stopped === null && !waiting.length && !refused.length && !moves.length && this.onlyReadsLeft() && !this.waitsForWave() && !this.notes.pending(),
 			waiting,
 			refused,
 			moves,
@@ -2290,8 +2319,18 @@ export class SyncEngine {
 		if (this.heldTimer || !this.started) return;
 		this.heldTimer = this.clock().after(LIMITS.agentQuietMs, () => {
 			this.heldTimer = null;
-			if (this.started) this.enqueue(() => this.lookAtHeld());
+			if (this.started) this.queueLookAtHeld();
 		});
+	}
+
+	/** Queues a look at the files told to wait, unless one is queued already that hasn't begun: it asks what waits when it does. */
+	private queueLookAtHeld(): void {
+		if (this.heldQueued) return;
+		this.heldQueued = true;
+		this.enqueue(() => {
+			this.heldQueued = false;
+			return this.lookAtHeld();
+		}, true);
 	}
 
 	private async lookAtHeld(): Promise<void> {
@@ -2302,31 +2341,38 @@ export class SyncEngine {
 	/**
 	 * Waits until nothing is queued, pulled or waiting to be sent.
 	 * → KEY: where others write all the time, one read of the log follows the other without end. Once there is nothing else, only a few more are waited for.
-	 * @param how - `reads` false: none of them is. What was to be sent is sent then, and the server's news up to a moment ago is here
+	 * @param how - `reads` false: none of them is. What was to be sent is sent then, and the server's news up to a moment ago is here.
+	 *   `until`: no longer than that for what is queued, as files that change all the time have more queued without end
 	 */
-	async idle({ reads = true }: { reads?: boolean } = {}): Promise<void> {
+	async idle({ reads = true, until }: { reads?: boolean; until?: number } = {}): Promise<void> {
 		let enough: number | null = null;
 		for (let i = 0; i < 50; i++) {
 			this.flushBurst();
 			await this.hereQuiet();
-			await this.queue;
+			await this.queueUntil(until);
 			await this.notes.idle();
-			await this.queue;
+			await this.queueUntil(until);
 			if (this.onlyReadsLeft()) {
 				enough ??= this.readsEnded + (reads ? READS_AWAITED : 0);
 				if ((!this.queued && !this.pulling) || this.readsEnded >= enough) return;
 			}
+			if (until !== undefined && this.clock().now() >= until) return;
 			this.drainAgain();
 		}
 	}
 
-	/**
-	 * Whether nothing is to be done here but to read the log.
-	 * @param own - how many of those queued are the caller's own turn
-	 */
-	private onlyReadsLeft(own = 0): boolean {
+	/** Waits for what is queued now, but not past `until`. */
+	private async queueUntil(until?: number): Promise<void> {
+		if (until === undefined) return this.queue;
+		let cancel = () => {};
+		await Promise.race([this.queue, new Promise<void>((resolve) => void (cancel = this.clock().after(Math.max(0, until - this.clock().now()), resolve)))]);
+		cancel();
+	}
+
+	/** Whether nothing is to be done here but to read the log, and to say what flushes answer. */
+	private onlyReadsLeft(): boolean {
 		// (Notes that can't be sent just now aren't tried again and again: see `NoteDocs.stalled`.)
-		return this.queued - this.readsQueued <= own && !this.burst.size && !this.goneTimer && !this.byHere.waits && (!this.notes.pending() || this.notes.stalled) && !this.again.size;
+		return this.queued <= this.readsQueued + this.reportsQueued && !this.burst.size && !this.goneTimer && !this.byHere.waits && (!this.notes.pending() || this.notes.stalled) && !this.again.size;
 	}
 
 	// ── From the plugin ──
@@ -3551,13 +3597,27 @@ export class SyncEngine {
 		return true;
 	}
 
-	/** Queues what a burst gathered (nothing when it gathered nothing). */
+	/**
+	 * Queues what a burst gathered (nothing when it gathered nothing): with one that is queued already and hasn't begun, when nothing was queued behind it
+	 * that must be done before (`queueTask`). Files that are written to all the time have one look then, not one for each time that they were told of.
+	 */
 	private flushBurst(): void {
 		if (!this.burst.size) return;
 		const paths = [...this.burst];
 		this.burst.clear();
+		const same = this.burstQueued;
+		if (same && same.size + paths.length <= LIMITS.commitBatch) {
+			for (const path of paths) same.add(path);
+			return;
+		}
+		const gathered = new Set(paths);
 		// (Also when the disk won't say what is there: then a pass finds out, and by itself.)
-		this.queueTask(() => this.lookingAtGone(paths, () => this.lookBurst(paths)));
+		this.queueTask(() => {
+			if (this.burstQueued === gathered) this.burstQueued = null;
+			const all = [...gathered];
+			return this.lookingAtGone(all, () => this.lookBurst(all));
+		}, this.api.forAgent);
+		this.burstQueued = gathered;
 	}
 
 	/** The first file that Obsidian tells of after a while: it doesn't wait for a burst. */
@@ -3581,6 +3641,8 @@ export class SyncEngine {
 	 */
 	private async lookBurst(paths: string[], again = false): Promise<void> {
 		const files: { path: string; size: number; mtime: number }[] = [];
+		// (Files missing in lanes, and those left with a repository, go up without a read of their own before each: `lookAll` and `sendNewFiles` have one.)
+		if (this.newsPutOff && (this.toldGone.size || this.leftWithGit.size)) await this.pullBetween();
 		const took = await this.tookNames(paths);
 		await this.lanesFirst(paths);
 		for (const path of paths) {
@@ -8385,10 +8447,10 @@ export class SyncEngine {
 
 	// ── Inside ──
 
-	/** Queues `task`, after what a burst of vault events has gathered so far (see `vaultEvent`). `reads`: see `queueTask`. */
-	private enqueue(task: () => Promise<void>, reads = false): void {
+	/** Queues `task`, after what a burst of vault events has gathered so far (see `vaultEvent`). `reads`, `anyOrder`: see `queueTask`. */
+	private enqueue(task: () => Promise<void>, reads = false, anyOrder = reads): void {
 		this.flushBurst();
-		this.queueTask(task, reads);
+		this.queueTask(task, reads, anyOrder);
 	}
 
 	/** Queues a read of the log, counted as one (`readsQueued`). */
@@ -8402,12 +8464,19 @@ export class SyncEngine {
 		this.enqueue(counted, true);
 	}
 
-	/** @param reads - `task` begins by reading the log itself */
-	private queueTask(task: () => Promise<void>, reads = false): void {
+	/**
+	 * @param reads - `task` reads the log itself where that is due, before anything that it sends (`lookAll`, `sendNewFiles`), or does nothing else
+	 * @param anyOrder - a file told of from now on may be looked at before it, with a burst that is queued already (`flushBurst`): it moves and deletes nothing that was told of
+	 */
+	private queueTask(task: () => Promise<void>, reads = false, anyOrder = reads): void {
+		if (!anyOrder) this.burstQueued = null;
 		this.queued++;
 		this.queue = this.queue
-			// (What a pass put off and couldn't read at its end goes before each thing that is queued ahead of the next read.)
-			.then(() => (this.newsPutOff && !reads ? this.pullBetween().then(task) : task()))
+			.then(() => {
+				for (const answer of [...this.reportsDue]) answer();
+				// (What a pass put off and couldn't read at its end goes before each thing that is queued ahead of the next read.)
+				return this.newsPutOff && !reads ? this.pullBetween().then(task) : task();
+			})
 			.catch((e: unknown) => {
 				// Signed out for good: said once (`signed-out`), not again by everything that was still queued.
 				if (this.signedOut && e instanceof SyncError) return;
@@ -8541,7 +8610,9 @@ export class SyncEngine {
 			await this.wholePass();
 			this.progressOf.lookFailed = null;
 			const { notTried, pullFailed } = this.progressOf;
-			this.lastPass.whole = this.started && !this.signedOut && this.scanFinished && notTried === 0 && pullFailed === null;
+			const looked = this.started && !this.signedOut && this.scanFinished && notTried === 0;
+			this.lastPass.whole = looked && pullFailed === null;
+			this.lastPass.butForRead = looked && pullFailed !== null;
 			if (this.lastPass.whole) this.notes.caughtUp();
 		} catch (e) {
 			// PROPAGATE: reported by the queue as ever; only what stopped the pass is kept, for `flush` and the status.
@@ -8588,6 +8659,7 @@ export class SyncEngine {
 		await this.scan();
 		// What was told of while the pass went over files that it had nothing to send of (`lookAll`). Once, and before what is queued behind the pass: a move or
 		// a new file mustn't go up with that unread. (Should this read fail, or the pass end before it: `queueTask`.)
+		if (this.pullWanted) this.newsPutOff = true;
 		await this.pullBetween();
 		// A clash the scan found over a plugin's code goes in now, not at the next pass.
 		await this.placeStagedPlugins();
@@ -8648,14 +8720,15 @@ export class SyncEngine {
 	 *   (`syncPath` stats and reads it again), which it must already survive, as an edit can land at any moment.
 	 */
 	private async pullBetween(): Promise<void> {
-		if (!this.pullWanted || !this.started) return;
 		try {
-			await this.pullNow();
+			if (this.pullWanted && this.started) await this.pullNow();
 		} catch (e) {
 			// RECOVER: the read queued by `pull` tries again after the scan; this one only went first.
 			if (!transient(e)) this.events.emit('error', { message: e instanceof Error ? e.message : String(e) });
 			this.pullWanted = true;
 		}
+		// (Put off before, it was due by now at the latest.)
+		this.newsUnread = this.newsPutOff;
 	}
 
 	/**
@@ -8669,8 +8742,23 @@ export class SyncEngine {
 		const count = this.wholeCount ?? new PullCount();
 		// The limits as they are now, for this read's files and, in a pass, the scan after it.
 		await this.readMobileLimits();
-		await this.counting(count, () => this.readLog(count, noticed));
-		this.newsPutOff = false;
+		// → KEY: a read begins by sending the moves that wait (`resendFolderMoves`), and is none without them. So they go now, whatever wasn't read before.
+		this.newsUnread = false;
+		try {
+			await this.counting(count, () => this.readLog(count, noticed));
+			// (Stopped, it broke off.)
+			if (this.started) this.newsPutOff = false;
+		} finally {
+			// (Else whatever is queued next tries it once more before its own turn, see `queueTask`: `readLog` took it for read when it began.)
+			this.newsUnread = this.newsPutOff;
+			this.pullWanted ||= this.newsPutOff;
+		}
+		if (!this.started) return;
+		const pass = this.lastPass;
+		if (!pass.butForRead || this.signedOut || this.progressOf.pullFailed !== null) return;
+		pass.butForRead = false;
+		pass.whole = true;
+		this.notes.caughtUp();
 	}
 
 	/** Reads the person's mobile-data limits again (`Ports.mobileData`). Never throws. */
@@ -10288,6 +10376,7 @@ export class SyncEngine {
 				await this.takeCodeTurns();
 				if (reads) await this.pullBetween();
 			},
+			putOff: () => void (this.newsPutOff = true),
 			going: () => this.started,
 			// One handed back is counted when `look` gets to it.
 			done: progress
@@ -10341,7 +10430,7 @@ export class SyncEngine {
 	}
 
 	/**
-	 * Whether a look at `path` would send nothing: a known file, whole and where it belongs, that still has to wait as something writes to it, or that is on the
+	 * Whether a look at `path` would send nothing: a known file, whole and where it belongs, that has to wait as something writes to it, or that is on the
 	 * disk now as it was last synced (it's recorded again then, as by that look). In any doubt, no.
 	 * @param skipUnchanged - see `syncPath`: without it, one that is as last synced is looked at all the same
 	 */
@@ -10352,7 +10441,7 @@ export class SyncEngine {
 		try {
 			if ((await this.inRepository(path)) || (await this.hasOther(path))) return false;
 			const stat = await this.ports.fs.stat(path);
-			if (stat && (await this.leaving.stillWaits(path, stat))) return true;
+			if (stat && !sameStat(stat, rec) && (await this.leaving.hasToWait(path, stat))) return true;
 			return skipUnchanged && (await (rec.kind === 'note' ? noteAsSynced : sameAsSynced)(this.ctx, path));
 		} catch {
 			// RECOVER: its look fails the same way, and says so.

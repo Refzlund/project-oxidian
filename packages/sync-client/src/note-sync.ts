@@ -140,7 +140,7 @@ export async function syncNoteLocal(ctx: Ctx, path: string, byContent = false): 
  */
 export async function noteAsSynced(ctx: Ctx, path: string): Promise<boolean> {
 	const rec = ctx.tree.get(path);
-	if (rec?.kind !== 'note' || rec.placeholder || ctx.letGo.has(rec.fileId) || ctx.held.has(rec.fileId) || ctx.notes.unsent(rec.fileId)) return false;
+	if (rec?.kind !== 'note' || rec.placeholder || ctx.letGo.has(rec.fileId) || ctx.held.has(rec.fileId) || ctx.inQuestion.has(rec.fileId) || ctx.notes.unsent(rec.fileId)) return false;
 	const stat = await ctx.fs.stat(path);
 	if (!stat || !sameStat(stat, rec) || (await textHash(await ctx.fs.readText(path))) !== rec.hash) return false;
 	// (Something may have come for it while it was read.)

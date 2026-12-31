@@ -127,8 +127,12 @@ export class OutgoingGate {
 	 *   grows all the time would otherwise be hashed whole at every look).
 	 */
 	async stillWaits(path: string, stat: Stat): Promise<boolean> {
-		if (!this.ask || (this.held.get(path)?.kind !== 'wait' && !this.waitedBefore.has(path))) return false;
-		if (sameStat(this.passed.get(path) ?? null, stat)) return false;
+		return (this.held.get(path)?.kind === 'wait' || this.waitedBefore.has(path)) && this.hasToWait(path, stat);
+	}
+
+	/** Whether something writes to a file, by a question about it now, whether or not it was told to wait before. It is told to then. */
+	async hasToWait(path: string, stat: Stat): Promise<boolean> {
+		if (!this.ask || sameStat(this.passed.get(path) ?? null, stat)) return false;
 		const answer = await this.ask(path, stat);
 		if (answer === 'send') this.passed.set(path, stat);
 		if (answer !== 'wait') return false;

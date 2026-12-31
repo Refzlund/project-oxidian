@@ -53,6 +53,12 @@ async function place(reads: Reads, outgoing?: (path: string) => Promise<Outgoing
 	return { ada, agent };
 }
 
+/** Something here writes a file, and the vault tells of it. */
+const edit = (device: TestDevice, path: string, text: string): void => {
+	device.fs.put(path, text);
+	device.engine.fileChanged(path);
+};
+
 const within = async <T>(ms: number, what: Promise<T>): Promise<T | 'never'> => Promise.race([what, Bun.sleep(ms).then(() => 'never' as const)]);
 
 test('a flush is answered, and with done, though something new is told of during each read of the log', async () => {
@@ -106,13 +112,27 @@ test('what others wrote comes down all the same, by itself, and between the file
 	expect(cameAfter).toBeLessThan(FILES);
 }, 60_000);
 
-for (const ext of ['csv', 'md'])
-	test(`files (${ext}) that something here still writes to have no read before each look at them, and go up once it has ended`, async () => {
+for (const busy of [false, true])
+	test(`twenty-five at once are all answered with done${busy ? ', though others write all the time' : ''}`, async () => {
+		const reads = new Reads();
+		const { ada, agent } = await place(reads);
+		reads.from(agent);
+		reads.busy = busy;
+		agent.fs.put(names[0]!, 'two\n');
+		const answers = await within(20_000, Promise.all(Array.from({ length: 25 }, () => agent.engine.flush({ waitMs: 0 }))));
+		reads.busy = false;
+		expect(answers === 'never' ? answers : answers.map(({ done }) => done)).toEqual(Array.from({ length: 25 }, () => true));
+		await ada.engine.syncNow();
+		expect(ada.fs.text(names[0]!)).toBe('two\n');
+	}, 40_000);
+
+for (const [ext, known] of [['csv', true], ['md', true], ['csv', false], ['md', false]] as const)
+	test(`${known ? 'known' : 'new'} files (${ext}) that something here still writes to have no read before each look at them, and go up once it has ended`, async () => {
 		const writing = new Set<string>();
 		const reads = new Reads();
 		const { ada, agent } = await place(reads, async (path) => (writing.has(path) ? 'wait' : 'send'));
 		const mine = Array.from({ length: 12 }, (_, i) => `Work/log ${i}.${ext}`);
-		for (const path of mine) agent.fs.put(path, 'one\n');
+		if (known) for (const path of mine) agent.fs.put(path, 'one\n');
 		expect(await agent.engine.flush()).toMatchObject({ done: true });
 
 		const engine = agent.engine as unknown as { syncPath(path: string, ...rest: unknown[]): Promise<unknown> };
@@ -140,8 +160,8 @@ for (const ext of ['csv', 'md'])
 		// (Some four or five looks at the twelve of them.)
 		expect(begun).toBeLessThan(30);
 		expect(answer).toMatchObject({ done: true, waiting: [] });
-		// (Something new is told of during each read, so each of them has one of its own.)
-		expect(readBefore.length).toBeGreaterThanOrEqual(mine.length);
+		// (Something new is told of during each read, so each of them has one of its own. New ones go up together.)
+		expect(readBefore.length).toBeGreaterThanOrEqual(known ? mine.length : 0);
 		expect(new Set(readBefore).size).toBe(readBefore.length);
 		await ada.engine.syncNow();
 		expect(mine.map((path) => ada.fs.text(path))).toEqual(mine.map(() => 'two\n'));
@@ -206,4 +226,62 @@ test('a flush isn’t done while something is still to be done here', async () =
 	const report = await agent.engine.flush();
 	goesOn = false;
 	expect(report).toMatchObject({ done: false, stopped: null, waiting: [], refused: [] });
+}, 30_000);
+
+for (const waitMs of [0, 3_000])
+	test(`a flush that waits ${waitMs / 1000} s is answered though files here are written to all the time, and names them`, async () => {
+		const reads = new Reads();
+		const { agent } = await place(reads, async (path) => (/log/.test(path) && Math.random() < 0.5 ? 'wait' : 'send'));
+		reads.from(agent);
+		const mine = Array.from({ length: 5 }, (_, i) => `Work/log ${i}.csv`);
+		let writes = true;
+		const writer = (async () => {
+			for (let n = 0; writes; n++) {
+				for (const path of mine) edit(agent, path, `${n}\n`);
+				await Bun.sleep(150);
+			}
+		})();
+		await Bun.sleep(1_000);
+		const began = performance.now();
+		const answer = await within(25_000, agent.engine.flush({ waitMs }));
+		const took = performance.now() - began;
+		reads.busy = writes = false;
+		await writer;
+		expect(answer).toMatchObject({ done: false, stopped: null });
+		// (What it waits for at least, and a pass before that.)
+		expect(took).toBeLessThan(16_000);
+		expect(await within(20_000, agent.engine.flush())).toMatchObject({ done: true });
+	}, 60_000);
+
+test('a file told of while its burst waits its turn is looked at once, and in its place where something was renamed since', async () => {
+	const reads = new Reads();
+	const { ada, agent } = await place(reads);
+	const engine = agent.engine as unknown as { enqueue(task: () => Promise<void>, reads?: boolean): void; flushBurst(): void; look(path: string, ...rest: unknown[]): Promise<unknown>; queued: number };
+	const look = engine.look.bind(agent.engine);
+	const looked: string[] = [];
+	engine.look = async (path, ...rest) => {
+		looked.push(path);
+		return look(path, ...rest);
+	};
+	const [first, a, b] = names as [string, string, string];
+	let goOn = () => {};
+	engine.enqueue(() => new Promise<void>((resolve) => void (goOn = resolve)));
+	edit(agent, first, 'two\n');
+	const before = engine.queued;
+	for (const text of ['two\n', 'three\n', 'four\n']) {
+		edit(agent, a, text);
+		engine.flushBurst();
+	}
+	expect(engine.queued).toBe(before + 1);
+	// Its name is another file's from here on: that one mustn't be taken for an edit of it.
+	await agent.fs.rename(a, 'Work/renamed.csv');
+	agent.engine.fileRenamed(a, 'Work/renamed.csv');
+	edit(agent, a, 'another file\n');
+	edit(agent, b, 'five\n');
+	engine.flushBurst();
+	goOn();
+	await agent.engine.idle();
+	expect(looked.filter((path) => path === b)).toHaveLength(1);
+	await ada.engine.syncNow();
+	expect([a, b, 'Work/renamed.csv'].map((path) => ada.fs.text(path))).toEqual(['another file\n', 'five\n', 'four\n']);
 }, 30_000);

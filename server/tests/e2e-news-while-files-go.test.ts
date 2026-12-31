@@ -15,7 +15,7 @@ interface Inside {
 	pullWanted: boolean;
 	queue: Promise<void>;
 	notes: { unsent(fileId: string): boolean };
-	tree: { get(path: string): { fileId: string } | undefined };
+	tree: { get(path: string): { fileId: string; mtime: number } | undefined };
 	ctx: { transfers: { upload(path: string, ...rest: unknown[]): Promise<unknown> }; leaving: { mayGo(path: string, ...rest: unknown[]): Promise<boolean> } };
 	pull(): void;
 	queuePass(): void;
@@ -263,14 +263,85 @@ test('and once more, when that read fails', async () => {
 	expect(await behindAPass(agent, log, (read) => read === 0)).toEqual(['a read that fails', 'a read', 'what was queued']);
 }, 30_000);
 
-for (const queued of ['something', 'something that fails'])
-	test(`what was told of while files were only seen to be written to still is read before ${queued} that is queued behind that`, async () => {
-		const writing = async (path: string): Promise<Outgoing> => (path === 'Work/log.csv' && agent.fs.text(path) !== 'first\n' ? 'wait' : 'send');
-		const { ada, agent, log } = await place(1, 'csv', { outgoing: (path) => writing(path) });
-		agent.fs.put('Work/log.csv', 'first\n');
-		expect(await agent.engine.flush()).toMatchObject({ done: true });
-		agent.fs.put('Work/log.csv', 'second\n');
-		expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting: [{ path: 'Work/log.csv' }] });
+test('and before what is queued after a second one that fails', async () => {
+	const { agent, log } = await place(6);
+	const engine = inside(agent);
+	const order: string[] = [];
+	// (The read of it is the first thing behind the pass.)
+	onceListed(agent, () => {
+		engine.enqueue(async () => void order.push('what was queued'));
+		log.during = () => {
+			const failed = order.length < 2;
+			order.push(failed ? 'a read that fails' : 'a read');
+			return failed ? 'fails' : undefined;
+		};
+	});
+	engine.queuePass();
+	await until(() => order.includes('what was queued'), 10_000);
+	log.during = null;
+	expect(order).toEqual(['a read that fails', 'a read that fails', 'a read', 'what was queued']);
+}, 30_000);
+
+test('and what was told of during its last look', async () => {
+	const { agent, log } = await place(6);
+	const engine = inside(agent);
+	const order: string[] = [];
+	const keepTold = engine.keepTold.bind(engine);
+	engine.keepTold = async () => {
+		engine.keepTold = keepTold;
+		await keepTold();
+		engine.pullWanted = true;
+		log.during = () => {
+			order.push(order.length ? 'a read' : 'a read that fails');
+			return order.length > 1 ? undefined : 'fails';
+		};
+		engine.enqueue(async () => void order.push('what was queued'));
+	};
+	engine.queuePass();
+	await until(() => order.includes('what was queued'), 10_000);
+	log.during = null;
+	expect(order).toEqual(['a read that fails', 'a read', 'what was queued']);
+}, 30_000);
+
+for (const [when, fails] of [['first', 'once'], ['last', 'once'], ['first', 'every time'], ['last', 'every time']] as const)
+	test(`a flush is ${fails === 'once' ? '' : 'not '}done where something is told of during the ${when} look of its pass and the read of that fails ${fails}`, async () => {
+		const { ada, agent, names, log } = await place(6);
+		agent.fs.put(names[0]!, 'second\n');
+		const engine = inside(agent);
+		let failed = 0;
+		const news = async (): Promise<void> => {
+			log.during = () => (fails === 'every time' || !failed++ ? 'fails' : undefined);
+			engine.pull();
+		};
+		// (The one that has to go up is looked at first, and the others are as last synced.)
+		if (when === 'first') onceItLooks(agent, news);
+		else {
+			const keepTold = engine.keepTold.bind(engine);
+			engine.keepTold = async () => {
+				engine.keepTold = keepTold;
+				await keepTold();
+				await news();
+			};
+		}
+		const { done, waiting, refused } = await agent.engine.flush({ waitMs: 0 });
+		log.during = null;
+		expect(failed > 0 || fails === 'every time').toBe(true);
+		expect({ done, waiting, refused }).toEqual({ done: fails === 'once', waiting: [], refused: [] });
+		await ada.engine.syncNow();
+		expect(ada.fs.text(names[0]!)).toBe('second\n');
+	}, 30_000);
+
+for (const [known, queued] of [[true, 'something'], [true, 'something that fails'], [false, 'something']] as const)
+	test(`what was told of while ${known ? 'known' : 'new'} files were only seen to be written to still is read before ${queued} that is queued behind that`, async () => {
+		const mine = ['Work/log 1.csv', 'Work/log 2.csv'];
+		let writing = !known;
+		const { ada, agent, log } = await place(1, 'csv', { outgoing: async (path) => (writing && mine.includes(path) ? 'wait' : 'send') });
+		for (const path of mine) agent.fs.put(path, 'first\n');
+		if (known) expect(await agent.engine.flush()).toMatchObject({ done: true });
+		writing = true;
+		for (const path of mine) agent.fs.put(path, 'second\n');
+		const waiting = mine.map((path) => ({ path }));
+		expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting });
 
 		const engine = inside(agent);
 		const order: string[] = [];
@@ -285,28 +356,35 @@ for (const queued of ['something', 'something that fails'])
 			engine.enqueue(async () => void order.push('second'));
 			engine.enqueue(async () => engine.pull());
 		});
-		engine.enqueue(() => engine.lookAtHeld());
+		engine.enqueue(async () => {
+			await engine.lookAtHeld();
+			order.push('looked');
+		});
 		await until(() => order.includes('second'), 10_000);
-		expect(order.slice(0, 3)).toEqual(['a read', 'first', 'second']);
+		expect(order.slice(0, 4)).toEqual(['looked', 'a read', 'first', 'second']);
 		log.during = null;
-		expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting: [{ path: 'Work/log.csv' }] });
+		expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting });
 		await ada.engine.syncNow();
-		expect(ada.fs.text('Work/log.csv')).toBe('first\n');
+		expect(mine.map((path) => ada.fs.text(path))).toEqual(mine.map(() => (known ? 'first\n' : undefined)));
 	}, 30_000);
 
 for (const ext of ['csv', 'md'])
 	test(`a file (${ext}) that was written to until a moment ago isn’t looked at before what is new is read`, async () => {
 		const path = `Work/log.${ext}`;
-		let asked = -1;
-		const { ada, agent, log } = await place(1, 'csv', { outgoing: async (of) => (of === path && asked >= 0 && !asked++ ? 'wait' : 'send') });
+		let writing: 'until it is asked about' | boolean = false;
+		const outgoing = async (of: string): Promise<Outgoing> => {
+			if (of !== path || !writing) return 'send';
+			if (writing !== true) writing = false;
+			return 'wait';
+		};
+		const { ada, agent, log } = await place(1, 'csv', { outgoing });
 		agent.fs.put(path, 'first\n');
 		expect(await agent.engine.flush()).toMatchObject({ done: true });
-		asked = 0;
+		writing = true;
 		agent.fs.put(path, 'second\n');
 		expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting: [{ path }] });
 
-		// (It waits when it is asked about as it is its turn, and no more right after.)
-		asked = 0;
+		writing = 'until it is asked about';
 		const engine = inside(agent);
 		const unread = lookedUnread(agent);
 		engine.enqueue(async () => void (engine.pullWanted = true));
@@ -341,6 +419,37 @@ test('new files that go up together have no read after each of them, but one bef
 	await ada.engine.syncNow();
 	expect(files.map((path) => ada.fs.text(path))).toEqual(files.map((path) => `${path}\n`));
 }, 30_000);
+
+for (const what of ['deleted', 'renamed', 'written into'] as const)
+	test(`one new note that is ${what} while the others go up doesn’t have each of them go up on its own`, async () => {
+		const { ada, agent } = await place(1);
+		const { transfers } = inside(agent).ctx;
+		const upload = transfers.upload.bind(transfers);
+		let uploads = 0;
+		transfers.upload = async (path, ...rest) => {
+			if (++uploads === 5) {
+				if (what === 'deleted') await agent.fs.remove('Work/new 3.md', false);
+				if (what === 'renamed') await agent.fs.rename('Work/new 3.md', 'Work/other.md');
+				if (what === 'written into') agent.fs.put('Work/new 3.md', 'written since, and longer\n');
+			}
+			return upload(path, ...rest);
+		};
+		const { api } = agent.engine;
+		const commit = api.commit.bind(api);
+		const commits: number[] = [];
+		api.commit = async (ops, ...rest) => {
+			commits.push(ops.length);
+			return commit(ops, ...rest);
+		};
+		for (let i = 0; i < 10; i++) for (const ext of ['csv', 'md']) agent.fs.put(`Work/new ${i}.${ext}`, `${ext} ${i}\n`);
+		await agent.engine.flush({ waitMs: 0 });
+		expect(commits[0]).toBe(19);
+		expect(uploads).toBe(10);
+		expect(await agent.engine.flush()).toMatchObject({ done: true, waiting: [] });
+		await ada.engine.syncNow();
+		expect(ada.fs.text('Work/new 3.md')).toBe(what === 'written into' ? 'written since, and longer\n' : undefined);
+		expect(ada.fs.text('Work/other.md')).toBe(what === 'renamed' ? 'md 3\n' : undefined);
+	}, 30_000);
 
 test('what is new is read before new files are there for others, and each of them is asked about after that', async () => {
 	const { ada, agent, log } = await place(1);
@@ -383,3 +492,161 @@ test('what is new is read before new files are there for others, and each of the
 	const all = [...ada.fs.files.keys()].map((path) => ada.fs.text(path));
 	for (let i = 0; i < 4; i++) expect(all).toContain(`mine ${i}\n`);
 }, 30_000);
+
+/** A person's own device, which has the notes of Ada, and how many reads of its log are to fail from now on. */
+async function another(): Promise<{ ada: TestDevice; bo: TestDevice; names: string[]; log: Log }> {
+	const { ada, names } = await place(8, 'md');
+	const log = new Log();
+	const bo = await world.join(await ada.engine.api.invite('person'), 'Bo', 'bo', 'Bo', { fetch: log.fetch, transfers: 1 });
+	await online(bo);
+	await ada.engine.syncNow();
+	await world.settle(2);
+	await bo.engine.syncNow();
+	return { ada, bo, names, log };
+}
+
+for (const what of ['written into elsewhere', 'as it was'] as const)
+	for (const how of ['Obsidian is closed', 'Obsidian is closed during the read', 'the reads fail for a while'] as const)
+		test(`a note that is ${what} and deleted here while a pass goes on: its delete waits where ${how} before that is known, and isn’t forgotten`, async () => {
+			const { ada, bo, names, log } = await another();
+			const gone = names[6]!;
+			let left = 0;
+			let stopped: Promise<void> | null = null;
+			let told = false;
+			log.during = async () => {
+				if (told && how.endsWith('read')) stopped ??= bo.engine.stop();
+				await Bun.sleep(60);
+				return left-- > 0 ? 'fails' : undefined;
+			};
+			const stat = bo.fs.stat.bind(bo.fs);
+			bo.fs.stat = async (path) => {
+				if (told && how === 'Obsidian is closed' && path === names[4]) stopped ??= bo.engine.stop();
+				return stat(path);
+			};
+			onceItLooks(bo, async () => {
+				ada.fs.put(what === 'as it was' ? 'Work/keep.csv' : gone, 'first\n\nJust written.\n');
+				await ada.engine.syncNow();
+				await until(() => inside(bo).pullWanted, 5_000);
+				await bo.fs.remove(gone, false);
+				bo.engine.fileDeleted(gone);
+				left = how === 'the reads fail for a while' ? 3 : 0;
+				told = true;
+			});
+			inside(bo).queuePass();
+			await until(() => told && (how === 'the reads fail for a while' || !!stopped), 10_000);
+			await stopped;
+			if (stopped) {
+				await ada.engine.syncNow();
+				expect(ada.fs.text(gone)).toBe(what === 'as it was' ? 'first\n' : 'first\n\nJust written.\n');
+				await bo.engine.start();
+			}
+			// (Deletes wait a moment, to be counted together.)
+			const text = what === 'as it was' ? undefined : 'first\n\nJust written.\n';
+			for (let i = 0; i < 40; i++) {
+				for (const device of [bo, ada]) await device.engine.syncNow();
+				if (ada.fs.text(gone) === text && bo.fs.text(gone) === text) break;
+				await Bun.sleep(200);
+			}
+			log.during = null;
+			expect([ada.fs.text(gone), bo.fs.text(gone)]).toEqual([text, text]);
+		}, 60_000);
+
+test('a note whose last look failed is looked at again, though it’s as last synced by now', async () => {
+	const { agent, names, log } = await place(6, 'md');
+	const [path] = names as [string];
+	const { fs } = agent;
+	const readText = fs.readText.bind(fs);
+	fs.readText = async (of) => {
+		if (of === path) throw new Error('Another program holds it.');
+		return readText(of);
+	};
+	fs.put(path, 'second\n');
+	expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, waiting: [{ path }] });
+	fs.readText = readText;
+	fs.put(path, 'first\n');
+	fs.files.get(path)!.mtime = inside(agent).tree.get(path)!.mtime;
+	alwaysNews(agent, log);
+	expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: true, waiting: [] });
+	log.during = null;
+}, 30_000);
+
+test('files whose delete was held back are deleted no more once they’re here again, as they were', async () => {
+	const { ada, agent, names, log } = await place(40);
+	const { fs } = agent;
+	const files = names.map((path) => [path, fs.files.get(path)!] as const);
+	for (const path of names) await fs.remove(path, false);
+	expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: false, stopped: 'delete-brake' });
+	for (const [path, file] of files) fs.files.set(path, file);
+	alwaysNews(agent, log);
+	expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: true, stopped: null });
+	log.during = null;
+	// (Gone once more, they're counted anew.)
+	await fs.remove(names[0]!, false);
+	expect(await agent.engine.flush()).toMatchObject({ done: true });
+	await ada.engine.syncNow();
+	expect(names.filter((path) => ada.fs.text(path) === undefined)).toEqual([names[0]!]);
+}, 30_000);
+
+test('what is new is read before new files go up at all, and a pass counts every file that it went over', async () => {
+	const { agent, names, log } = await place(6);
+	const engine = inside(agent);
+	const { transfers } = engine.ctx;
+	const upload = transfers.upload.bind(transfers);
+	const unread: boolean[] = [];
+	transfers.upload = async (path, ...rest) => {
+		unread.push(engine.pullWanted);
+		return upload(path, ...rest);
+	};
+	const counted: number[] = [];
+	agent.engine.on('status', () => void counted.push(agent.engine.progress.incomplete.notTried));
+	for (const path of ['Work/new 1.csv', 'Work/new 2.csv']) agent.fs.put(path, 'new\n');
+	onceListed(agent);
+	engine.queuePass();
+	await agent.engine.idle();
+	expect(unread).toEqual([false, false]);
+	alwaysNews(agent, log);
+	engine.queuePass();
+	await engine.queue;
+	log.during = null;
+	expect(names).toHaveLength(6);
+	expect(agent.engine.progress.incomplete.notTried).toBe(0);
+	expect(Math.max(0, ...counted)).toBe(0);
+}, 30_000);
+
+for (const stops of [false, true])
+	test(`a folder that was renamed here goes to the vault, which its files’ news waits for, once ${stops ? 'Obsidian is open again' : 'the server answers again'}`, async () => {
+		const { ada, bo, names, log } = await another();
+		const engine = inside(bo);
+		let left = 0;
+		let told = false;
+		log.during = async () => {
+			if (left-- <= 0) return;
+			// (It's known by then that there is something that couldn't be read.)
+			if (left === 1) {
+				for (const path of [...bo.fs.files.keys()]) if (path.startsWith('Work/')) await bo.fs.rename(path, path.replace('Work', 'Other'));
+				bo.engine.folderRenamed('Work', 'Other');
+				told = true;
+			}
+			return 'fails';
+		};
+		onceItLooks(bo, async () => {
+			ada.fs.put(names[6]!, 'first\n\nJust written.\n');
+			await ada.engine.syncNow();
+			await until(() => engine.pullWanted, 5_000);
+			left = 3;
+		});
+		engine.queuePass();
+		await until(() => told, 10_000);
+		if (stops) {
+			await bo.engine.stop();
+			left = 0;
+			await bo.engine.start();
+		}
+		const moved = names.map((path) => path.replace('Work', 'Other'));
+		for (let i = 0; i < 30 && !moved.every((path) => ada.fs.text(path)); i++) {
+			for (const device of [bo, ada]) await device.engine.syncNow();
+			await Bun.sleep(100);
+		}
+		log.during = null;
+		for (const device of [bo, ada]) expect([...moved, ...names].map((path) => device.fs.text(path))).toEqual([...moved.map((_, i) => (i === 6 ? 'first\n\nJust written.\n' : 'first\n')), ...names.map(() => undefined)]);
+	}, 60_000);
