@@ -147,6 +147,29 @@ export const NoteTextsAnswerSchema = v.object({
 export type NoteTextsAnswer = v.InferOutput<typeof NoteTextsAnswerSchema>;
 
 /**
+ * `POST notes/states`: for each note what `GET notes/<id>/layout` and, for each of its segments, `GET notes/<key>` answer a
+ * device that has nothing of it, in the order asked. The lists beside them are as in `NoteTextsAnswer`.
+ */
+export interface NoteStatesAnswer {
+	notes: NoteStates[];
+	/** Ids that aren't a live note the caller may see. */
+	missing: string[];
+	/** Notes of more than `LIMITS.noteStatesNoteMax`, or than the whole answer may have: never sent, each is to be fetched by itself. */
+	large: string[];
+	/** Ids not answered, because the answer has all the bytes it may (`NoteStatesRequest`) or `LIMITS.noteStatesLarge` large ones: ask for them again. */
+	later: string[];
+}
+
+/** One note of a `NoteStatesAnswer`. */
+export interface NoteStates {
+	fileId: string;
+	/** The number of its layout, and its segments in order. */
+	layout: number;
+	/** `update`: the segment's whole state, and `sv` its state vector, both base64. */
+	segments: { key: string; update: string; sv: string }[];
+}
+
+/**
  * `GET reminder-status`: each of the person's phones' latest report, newest first; `ruleViews` only when the phone said. `at`: what the
  * phone knew is from then or later (the start of the fetch it planned from; from an app that doesn't say, five minutes before the report came).
  */

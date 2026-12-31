@@ -97,7 +97,8 @@ async function learnsNothing(d: AgentDevice, made: MadeAgent, lane: Lane, files 
 	const socket = await socketOf(d);
 	for (const { fileId, kind } of ids) {
 		if (kind !== 'note') continue;
-		expect(JSON.stringify(await d.engine.api.noteTexts([fileId]).catch((e: { code: string }) => e.code))).not.toContain('words');
+		const nothing = { notes: [], missing: [fileId], large: [], later: [] };
+		expect([await d.engine.api.noteTexts([fileId]), await d.engine.api.noteStates([fileId])]).toEqual([nothing, nothing]);
 		socket.send({ t: 'open', file: fileId });
 	}
 	await socket.heard('error', ids.filter((f) => f.kind === 'note').length);

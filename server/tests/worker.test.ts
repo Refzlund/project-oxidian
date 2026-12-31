@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { cf, createTestContext, env } from 'devflare/test';
 import { contentHash, sha256 } from '@oxidian/content';
 import { docFrom, freshDocument, layoutText, textFromUpdate, textOf, Y } from '@oxidian/notes';
-import { decodeFrame, encodeFrame, FRAME, fromBase64, LIMITS, sessionChallenge, toBase64, type NoteTextsAnswer } from '@oxidian/protocol';
+import { decodeFrame, encodeFrame, FRAME, fromBase64, LIMITS, sessionChallenge, toBase64, type NoteStatesAnswer, type NoteTextsAnswer } from '@oxidian/protocol';
 import { generateKeys, keysFrom } from '@oxidian/sync-client';
 
 /** The real Worker, Durable Object (SQLite) and R2, in workerd through devflare. */
@@ -195,6 +195,30 @@ describe('the Worker on workerd', () => {
 		const answer = (await res.json()) as NoteTextsAnswer;
 		expect([answer.notes.map((n) => n.fileId), answer.large, answer.missing, answer.later]).toEqual([[nearId], [overId], [], []]);
 		expect(Buffer.from(fromBase64(answer.notes[0].utf8)).equals(Buffer.from(near, 'utf8'))).toBe(true);
+	});
+
+	test("notes/states in the Durable Object: notes' whole states come back with one request, one in segments with its layout", async () => {
+		const texts = ['', 'one line\n', 'plain ascii, ø, € and \u{1F600} on every line\n'.repeat(14_000)];
+		const segmentsOf = (text: string) =>
+			(layoutText(text, { target: LIMITS.segmentTarget, splitAt: LIMITS.segmentSplitAt, hardCap: LIMITS.segmentHardCap }) ?? [text]).map((piece) => {
+				const doc = new Y.Doc();
+				textOf(doc).insert(0, piece);
+				return toBase64(Y.encodeStateAsUpdate(doc));
+			});
+		const ops = texts.map(segmentsOf).map((segments, i) => ({ op: 'note', path: `States/${i}.md`, mtime: 1, ...(segments.length > 1 ? { update: '', segments } : { update: segments[0] }) }));
+		const { results } = (await (await post('commit', { ops }, token)).json()) as { results: { ok: boolean; fileId: string }[] };
+		expect(results.map((r) => r.ok)).toEqual([true, true, true]);
+
+		const ids = results.map((r) => r.fileId);
+		const res = await post('notes/states', { ids: [...ids, 'nothing-here'] }, token);
+		expect(res.status).toBe(200);
+		const answer = (await res.json()) as NoteStatesAnswer;
+		expect([answer.notes.map((n) => n.fileId), answer.missing, answer.large, answer.later]).toEqual([ids, ['nothing-here'], [], []]);
+		expect(answer.notes.map((n) => n.segments.map((s) => textFromUpdate(fromBase64(s.update))).join(''))).toEqual(texts);
+		expect(answer.notes[2].segments.length).toBeGreaterThan(1);
+		// The state vectors a device gets that says it has nothing.
+		const [{ key, sv }] = answer.notes[1].segments;
+		expect(await (await get(`notes/${key}?sv=AA%3D%3D`, token)).json()).toMatchObject({ sv });
 	});
 });
 

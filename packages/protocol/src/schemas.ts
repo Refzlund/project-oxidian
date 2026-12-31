@@ -236,6 +236,16 @@ export const NoteHeadsRequest = v.object({ ids: v.pipe(v.array(id), v.minLength(
 export const NoteTextsRequest = v.object({ ids: v.pipe(v.array(id), v.minLength(1), v.maxLength(LIMITS.noteTextsBatch)) });
 export type NoteTextsRequest = v.InferOutput<typeof NoteTextsRequest>;
 
+/**
+ * Notes' whole Yjs states, for a device that has nothing of them yet (`NoteStatesAnswer`). `most`: the bytes of state it wants in one answer,
+ * where the line is slow; never more than `LIMITS.noteStatesBytes`. A server without the route answers 400 or 404.
+ */
+export const NoteStatesRequest = v.object({
+	ids: v.pipe(v.array(id), v.minLength(1), v.maxLength(LIMITS.noteStatesBatch)),
+	most: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1)))
+});
+export type NoteStatesRequest = v.InferOutput<typeof NoteStatesRequest>;
+
 /** What the server has at some paths, by hash (`FilesAtAnswer`). */
 export const FilesAtRequest = v.object({ paths: v.pipe(v.array(path), v.minLength(1), v.maxLength(LIMITS.filesAtBatch)) });
 export type FilesAtRequest = v.InferOutput<typeof FilesAtRequest>;

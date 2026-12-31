@@ -98,7 +98,7 @@ test('it sees its folders’ files and nothing else, over every route that reads
 		expect((await rawAs(world, agent, 'GET', `notes/${id}/layout`)).status).toBe(404);
 	}
 	expect((await rawAs(world, agent, 'POST', 'notes/heads', { ids: [diary, plan] })).body).toEqual({ heads: [] });
-	expect((await rawAs(world, agent, 'POST', 'notes/texts', { ids: [diary, plan] })).body.missing.sort()).toEqual([diary, plan].sort());
+	for (const route of ['notes/texts', 'notes/states']) expect((await rawAs(world, agent, 'POST', route, { ids: [diary, plan] })).body).toEqual({ notes: [], missing: [diary, plan], large: [], later: [] });
 	expect((await rawAs(world, agent, 'GET', `chunks/${pem.chunks![0].hash}`)).status).toBe(404);
 	expect((await rawAs(world, agent, 'GET', 'notes/find?q=')).body.notes.map((n: { path: string }) => n.path)).toEqual(['Site/Agents/Claude/notes.md', 'Site/readme.md']);
 

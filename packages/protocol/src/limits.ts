@@ -111,6 +111,17 @@ export const LIMITS = {
 	noteTextsBatch: 500,
 	noteTextsBytes: 4 * 1024 * 1024,
 	noteTextsNoteMax: 2 * 1024 * 1024,
+	/**
+	 * `POST notes/states` (a device that has many notes to fetch for the first time): most notes one request may name; the
+	 * bytes of Yjs state one answer carries before the rest go to `later`; and the most of one note, which is listed in
+	 * `large` past it and fetched by itself. Lower than for the texts: the vault reads each note into a document of its own,
+	 * and everybody else waits until the answer is made. That is also why the rest goes to `later` after so many large ones:
+	 * they add nothing to the answer, and one that was edited a great deal takes the longest to read.
+	 */
+	noteStatesBatch: 200,
+	noteStatesBytes: 2 * 1024 * 1024,
+	noteStatesNoteMax: 1024 * 1024,
+	noteStatesLarge: 4,
 	/** Most paths one `POST files/at` may name. The notes it hashes are held to `noteTextsBytes` and `noteTextsNoteMax`. */
 	filesAtBatch: 1000,
 	/** Memory budget for loaded note segments on the server, in bytes. */

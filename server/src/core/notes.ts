@@ -25,6 +25,12 @@ const PART_MAX = 1024 * 1024;
  * per batch either way, but then a compaction deletes a few rows rather than one per batch (deletes are billed).
  */
 const TAIL_MAX = 64 * 1024;
+/**
+ * The state vector of a device that has nothing of a document: no clients.
+ * → GOTCHA: written out, not asked of a new document. That one draws a random number for its id, which a Worker may not do before its first
+ *   request: it wouldn't start at all, and only on Cloudflare.
+ */
+const NOTHING = new Uint8Array([0]);
 
 /**
  * Keeps the Yjs documents of notes being edited, and reads their facts itself after each change, so access
@@ -64,6 +70,19 @@ export class NoteHost {
 			throw new SyncError('bad-request');
 		}
 		return { update: missing, sv: Y.encodeStateVector(doc) };
+	}
+
+	/**
+	 * All of a document's state, for somebody who has nothing of it.
+	 * → KEY: one that wasn't loaded isn't kept: a device that joins asks for thousands in a row, none of which anybody has open.
+	 */
+	whole(fileId: string): { update: Uint8Array; sv: Uint8Array } {
+		const isLoaded = this.loaded.has(fileId);
+		try {
+			return this.state(fileId, NOTHING);
+		} finally {
+			if (!isLoaded) this.forget(fileId);
+		}
 	}
 
 	/**

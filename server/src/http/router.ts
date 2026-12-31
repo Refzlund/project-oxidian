@@ -43,6 +43,7 @@ import {
 	ReplacedRequest,
 	PathSettingRequest,
 	NoteHeadsRequest,
+	NoteStatesRequest,
 	NoteTextsRequest,
 	ReminderStatusRequest,
 	SessionRequest,
@@ -382,6 +383,11 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 	if (method === 'POST' && rest === 'notes/texts') {
 		const req = await body<NoteTextsRequest>(NoteTextsRequest);
 		return json(await call('noteTexts', p, req.ids));
+	}
+	// Many notes at once for a device that has none of them: their layouts and whole Yjs states.
+	if (method === 'POST' && rest === 'notes/states') {
+		const req = await body<NoteStatesRequest>(NoteStatesRequest);
+		return json(await call('noteStates', p, req.ids, req.most));
 	}
 	if (method === 'GET' && rest === 'sharing/settings') return json({ settings: await call('pathSettings', p) });
 	if (method === 'GET' && rest === 'sharing/look-back') return json({ folders: await call('lookBack', p) });

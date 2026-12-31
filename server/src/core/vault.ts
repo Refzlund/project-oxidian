@@ -31,6 +31,7 @@ import {
 	type FindNotesAnswer,
 	type Level,
 	type NoteHead,
+	type NoteStatesAnswer,
 	type NoteTextsAnswer,
 	type OthersSeeAnswer,
 	type LeftMark,
@@ -911,29 +912,84 @@ export class VaultCore {
 
 	/** `noteTexts` for a reader already worked out (the caller's own, or a presync's). */
 	private noteTextsFor(reader: Reader, fileIds: string[]): NoteTextsAnswer {
-		const answer: NoteTextsAnswer = { notes: [], missing: [], large: [], later: [] };
-		const ids = [...new Set(fileIds)];
+		return this.manyNotes(reader, fileIds, LIMITS.noteTextsBytes, ({ file_id: fileId, version }) => {
+			// UTF-8 takes at least one byte per UTF-16 unit, so a text longer than the cap is over it in bytes too; one
+			// stored in segments is known as that before it is loaded whole (one stored as a single segment is read).
+			const text = this.segments.textUpTo(fileId, LIMITS.noteTextsNoteMax);
+			const utf8 = text === null ? null : UTF8.encode(text);
+			if (!utf8 || utf8.length > LIMITS.noteTextsNoteMax) return null;
+			return { bytes: utf8.length, note: () => ({ fileId, version, utf8: toBase64(utf8) }) };
+		});
+	}
+
+	/**
+	 * @description Many notes' layouts and whole Yjs states, for a device that has nothing of them yet: in one request what
+	 *   `noteLayout` and `noteState` say of each. The same access as for each by itself.
+	 * @param fileIds - up to `LIMITS.noteStatesBatch` ids, answered in this order (a repeated id once)
+	 * @param most - the bytes of state the caller wants in one answer. A note that alone has more is one of the `large` ones: those after it come
+	 * @returns as `noteTexts` (one that can't be read is `large` too), by `LIMITS.noteStatesNoteMax` and `LIMITS.noteStatesBytes` of state, or `most`; after `LIMITS.noteStatesLarge` large ones
+	 *   the rest is for `later` too
+	 */
+	noteStates(p: Principal, fileIds: string[], most: number = LIMITS.noteStatesBytes): NoteStatesAnswer {
+		const answerMost = Math.min(most, LIMITS.noteStatesBytes);
+		const noteMost = Math.min(answerMost, LIMITS.noteStatesNoteMax);
+		const wholeOf = (fileId: string) => {
+			try {
+				return this.segments.wholeUpTo(fileId, noteMost);
+			} catch {
+				// RECOVER: one that can't be read, say as its stored state is gone. The others come all the same, and whoever asks for it alone is told.
+				return null;
+			}
+		};
+		const read = ({ file_id: fileId }: FileRow) => {
+			const whole = wholeOf(fileId);
+			if (!whole) return null;
+			const { layout, segments, bytes } = whole;
+			return { bytes, note: () => ({ fileId, layout, segments: segments.map(({ key, update, sv }) => ({ key, update: toBase64(update), sv: toBase64(sv) })) }) };
+		};
+		return this.manyNotes(this.people.authorize(p), fileIds, answerMost, read, LIMITS.noteStatesLarge);
+	}
+
+	/**
+	 * @description An answer about many notes: each asked for and taken in turn, until the next would make it longer than `most`.
+	 * @param ids - answered in this order, a repeated one once
+	 * @param most - the bytes one answer carries
+	 * @param read - what the answer has of a note, and how many bytes that is, never more than `most`: that note, and all after it, would be for
+	 *   later each time; null: more than one note may have
+	 * @param mostLarge - so many of those it reads for nothing before the rest is left for later
+	 * @returns `missing`: ids that aren't a live note the reader may see; `large`: those `read` gives none of; `later`: not answered
+	 */
+	private manyNotes<T>(
+		reader: Reader,
+		ids: string[],
+		most: number,
+		read: (row: FileRow) => { bytes: number; note: () => T } | null,
+		mostLarge = Infinity
+	): { notes: T[]; missing: string[]; large: string[]; later: string[] } {
+		const answer = { notes: [] as T[], missing: [] as string[], large: [] as string[], later: [] as string[] };
+		const asked = [...new Set(ids)];
 		let bytes = 0;
-		for (const [i, fileId] of ids.entries()) {
+		for (const [i, fileId] of asked.entries()) {
+			if (answer.large.length >= mostLarge) {
+				answer.later = asked.slice(i);
+				break;
+			}
 			const seen = this.visibleNote(reader, fileId);
 			if (!seen) {
 				answer.missing.push(fileId);
 				continue;
 			}
-			// UTF-8 takes at least one byte per UTF-16 unit, so a text longer than the cap is over it in bytes too; one
-			// stored in segments is known as that before it is loaded whole (one stored as a single segment is read).
-			const text = this.segments.textUpTo(fileId, LIMITS.noteTextsNoteMax);
-			const utf8 = text === null ? null : UTF8.encode(text);
-			if (!utf8 || utf8.length > LIMITS.noteTextsNoteMax) {
+			const got = read(seen.row);
+			if (!got) {
 				answer.large.push(fileId);
 				continue;
 			}
-			if (bytes + utf8.length > LIMITS.noteTextsBytes) {
-				answer.later = ids.slice(i);
+			if (bytes + got.bytes > most) {
+				answer.later = asked.slice(i);
 				break;
 			}
-			bytes += utf8.length;
-			answer.notes.push({ fileId, version: seen.row.version, utf8: toBase64(utf8) });
+			bytes += got.bytes;
+			answer.notes.push(got.note());
 		}
 		return answer;
 	}

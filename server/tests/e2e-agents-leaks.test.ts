@@ -159,6 +159,7 @@ test('a day beside an agent: nothing outside its folders ever reaches its machin
 	const everything = (await laptop.engine.api.snapshot()).files;
 	await rawAs(world, agent, 'POST', 'notes/texts', { ids: everything.map((f) => f.fileId) });
 	await rawAs(world, agent, 'POST', 'notes/heads', { ids: everything.map((f) => f.fileId) });
+	await rawAs(world, agent, 'POST', 'notes/states', { ids: everything.map((f) => f.fileId) });
 	for (const f of everything) {
 		await rawAs(world, agent, 'GET', `files/${f.fileId}`);
 		for (const chunk of f.chunks ?? []) await rawAs(world, agent, 'GET', `chunks/${chunk.hash}`);

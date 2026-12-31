@@ -89,6 +89,24 @@ export class NoteSegments {
 		return texts.join('');
 	}
 
+	/**
+	 * @description A note's layout with each segment's whole state (`NoteHost.whole`), when that is `max` bytes at most; else
+	 *   null, known after no more segments than it takes, as `textUpTo` has it.
+	 * @param fileId - a live note
+	 */
+	wholeUpTo(fileId: string, max: number): { layout: number; segments: { key: string; update: Uint8Array; sv: Uint8Array }[]; bytes: number } | null {
+		const { layout, keys } = this.layout(fileId);
+		const segments = [];
+		let bytes = 0;
+		for (const key of keys) {
+			const state = this.notes.whole(key);
+			bytes += state.update.length + state.sv.length;
+			if (bytes > max) return null;
+			segments.push({ key, ...state });
+		}
+		return { layout, segments, bytes };
+	}
+
 	/** The whole note's text as it would be with these updates in it, none of which is kept. One that can't be read is left out. */
 	textWith(fileId: string, parts: readonly (readonly [string, Uint8Array])[]): string {
 		return this.layout(fileId)

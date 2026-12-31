@@ -152,3 +152,7 @@ test("a mark and a commit name the start of sync they're from by a plain word, o
 	expect(parse(CommitRequest, { ops })).not.toHaveProperty('run');
 	for (const run of ['~start', '', 7, 'x'.repeat(200)]) expect([parse(MarkRequest, { n: 1, run }), parse(CommitRequest, { ops, run })]).toEqual([null, null]);
 });
+
+test('notes/states: a note small enough to send always fits an empty answer, or it would be put off for ever', () => {
+	expect(LIMITS.noteStatesNoteMax).toBeLessThanOrEqual(LIMITS.noteStatesBytes);
+});

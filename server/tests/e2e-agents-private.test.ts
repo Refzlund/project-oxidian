@@ -765,6 +765,7 @@ test(
 			log: () => api.changes(0),
 			'a note’s text': () => api.noteTexts([fileId]),
 			'its frontmatter': () => api.noteHeads([fileId]),
+			'many notes at once': () => api.noteStates([fileId]),
 			'a live note': () => api.noteState(fileId, 'AA=='),
 			'the same on a socket': async () => {
 				socket.send({ t: 'open', file: fileId, sv: 'AA==' });

@@ -28,6 +28,7 @@ import {
 	type OverRequest,
 	type ReplacedRequest,
 	type NoteHead,
+	type NoteStatesAnswer,
 	type NoteTextsAnswer,
 	type PathSetting,
 	type Person,
@@ -454,6 +455,12 @@ export class Api {
 	 * program's download, called here by its tests. The engine syncs Yjs state, and asks for one note only (put-over.ts).
 	 */
 	noteTexts = (ids: string[]) => this.authed<NoteTextsAnswer>('notes/texts', { method: 'POST', body: JSON.stringify({ ids }) });
+
+	/**
+	 * Many notes' layouts and whole Yjs states, at most `LIMITS.noteStatesBatch` ids a call. A server that doesn't know the
+	 * question takes it for an edit to a note called `states`, and answers `bad-request`.
+	 */
+	noteStates = (ids: string[]) => this.authed<NoteStatesAnswer>('notes/states', { method: 'POST', body: JSON.stringify({ ids }) });
 
 	/** The caller's Private marks from the Sharing view. */
 	pathSettings = () => this.authed<{ settings: PathSetting[] }>('sharing/settings').then((r) => r.settings);

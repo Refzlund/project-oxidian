@@ -161,7 +161,7 @@ test('a folder taken back is closed at once, on its machines and for its tools, 
 	expect((await as(laptop).edit(made.agent.agentId, { hidden: [] })).hidden).toEqual([]);
 	expect(await seenBy(agent)).toEqual(['Site/readme.md edit']);
 	expect(said(await commitAs(world, agent, rename, newNote('Site/.scratch/late.md')))).toEqual(['not-found', 'forbidden']);
-	expect((await rawAs(world, agent, 'POST', 'notes/texts', { ids: [plan.fileId] })).body).toMatchObject({ notes: [], missing: [plan.fileId] });
+	for (const route of ['notes/texts', 'notes/states']) expect((await rawAs(world, agent, 'POST', route, { ids: [plan.fileId] })).body).toMatchObject({ notes: [], missing: [plan.fileId] });
 	expect(await tool(made, 'read', { path: 'Site/.scratch/plan.md' })).toStartWith('refused: ');
 	expect(await tool(made, 'write', { path: 'Site/.scratch/late.md', text: 'x' })).toStartWith('refused: ');
 	await world.settle();
