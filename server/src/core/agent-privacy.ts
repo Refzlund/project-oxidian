@@ -503,7 +503,7 @@ export class AgentPrivacy {
 			});
 			const gained = flipped.filter(({ seen }) => seen.get(agentId) !== 'seen');
 			if (gained.length < flipped.length || gained.length > TOLD_ONE_BY_ONE) this.files.rescope(agentId);
-			else for (const { row } of gained) this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, editorOf(reader));
+			else for (const { row } of gained) this.files.appeared(reader, row);
 			told ||= gained.length > 0;
 		}
 		return told;
@@ -801,7 +801,7 @@ export class AgentPrivacy {
 			for (const reader of this.agents.working()) {
 				const { agentId } = reader.agent;
 				if (reader.person !== row.owner || this.agents.touched(agentId, row.file_id) || this.sharing.level(reader, row) === 'hidden') continue;
-				this.files.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, editorOf(reader));
+				this.files.appeared(reader, row);
 				told = true;
 			}
 		}

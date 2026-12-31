@@ -777,6 +777,22 @@ export class Files {
 	}
 
 	/**
+	 * The same for an access's machines, which hear of a file's change by itself: one that they may see from now on is told
+	 * with those that share its path, as each of these can have another name for them now. (In whichever order: a machine
+	 * makes room for it either way.)
+	 * → KEY: only those that the access may see. An entry for a hidden file would say, by the number that each answer ends
+	 *   with, that there is one of that name.
+	 */
+	appeared(reader: Reader, row: FileRow): void {
+		for (const key of this.clashKeys(row.path, row.scope, row.owner)) {
+			for (const other of this.sql.all<FileRow>('SELECT * FROM files WHERE path_key = ? AND deleted = 0 AND file_id != ?', key, row.file_id)) {
+				if (this.sharing.level(reader, other) !== 'hidden') this.log(other.file_id, 'rename', other.path, other.path, editorOf(reader));
+			}
+		}
+		this.log(row.file_id, row.kind === 'note' ? 'note' : 'put', row.path, null, editorOf(reader));
+	}
+
+	/**
 	 * The people who see this file and another live one at `key`: only their shown paths can change when it
 	 * appears, goes or moves there. Nobody else is told anything (a hidden file reveals nothing, not even when).
 	 */
