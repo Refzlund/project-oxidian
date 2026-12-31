@@ -42,6 +42,8 @@ export const LIMITS = {
 	 * whole (a phone: `VaultFs.readsWhole`); one larger than this runs alone.
 	 */
 	transferBytes: 32 * 1024 * 1024,
+	/** Most bytes a device holds of notes that it fetched before their turn, and as many again of small files. */
+	aheadBytes: 8 * 1024 * 1024,
 	/** FastCDC chunk sizes, in bytes. */
 	chunkMin: 512 * 1024,
 	chunkAvg: 2 * 1024 * 1024,

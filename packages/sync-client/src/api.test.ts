@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Y } from '@oxidian/notes';
-import { fromBase64, toBase64 } from '@oxidian/protocol';
+import { fromBase64, SyncError, toBase64 } from '@oxidian/protocol';
 import { Api } from './api';
 
 /** An API whose requests go nowhere, and the addresses it asked at. `answer`: what it hears each time. */
@@ -64,6 +64,47 @@ describe('the address a note is asked for at', () => {
 				expect(Math.max(...left)).toBeLessThanOrEqual(Math.min(...sent.values()));
 			});
 	}
+});
+
+describe('many chunks in one answer', () => {
+	/** An API that hears these bytes. */
+	const hearing = (answer: Uint8Array) => new Api((async (url: string) => (url.endsWith('/session') ? Response.json({ token: 'token', expires: Date.now() + 3_600_000 }) : new Response(answer as BodyInit, { headers: { 'content-type': 'application/octet-stream' } }))) as never, { server: 'https://sync.example', vault: 'home', deviceId: 'd1', personId: 'p1' }, { sign: async () => 'signed' } as never);
+	const frame = (byte: number, there: boolean, content: number[]) => [...new Uint8Array(32).fill(byte), there ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, content.length, ...content];
+	const hash = (byte: number) => byte.toString(16).padStart(2, '0').repeat(32);
+
+	test('each has bytes of its own; one that is not there is left out, an empty one is there', async () => {
+		const chunks = await hearing(new Uint8Array([...frame(1, true, [7, 8]), ...frame(2, false, []), ...frame(0xab, true, [])])).chunkBundle([]);
+		expect([...chunks]).toEqual([[hash(1), new Uint8Array([7, 8])], [hash(0xab), new Uint8Array(0)]]);
+		expect(chunks.get(hash(1))!.buffer.byteLength).toBe(2);
+	});
+
+	test('an answer that ends too early is one that was cut off, wherever that is', async () => {
+		const whole = new Uint8Array([...frame(1, true, [7, 8]), ...frame(2, true, [9])]);
+		for (const at of [whole.length - 1, 45, 80]) expect(await hearing(whole.slice(0, at)).chunkBundle([]).catch((e) => (e as SyncError).code)).toBe('network');
+	});
+});
+
+test('its news rise with each read of the log, and as this device is refused as a whole, but not with other answers', async () => {
+	let refusal: string | null = null;
+	const fetcher = async (url: string) => {
+		if (url.endsWith('/session')) return Response.json({ token: 'token', expires: Date.now() + 3_600_000 });
+		return refusal ? Response.json({ error: refusal }, { status: 403 }) : Response.json({ entries: [], next: 0, more: false, files: [], head: 0 });
+	};
+	const api = new Api(fetcher as never, { server: 'https://sync.example', vault: 'home', deviceId: 'd1', personId: 'p1' }, { sign: async () => 'signed' } as never);
+	const risen = async (ask: () => Promise<unknown>) => {
+		const before = api.news;
+		await ask().catch(() => {});
+		return api.news > before;
+	};
+	expect(await risen(() => api.changes(0))).toBe(true);
+	expect(await risen(() => api.snapshot())).toBe(false);
+	expect(await risen(() => api.noteState('n1', ''))).toBe(false);
+	for (const [code, is] of [['not-found', false], ['forbidden', false], ['revoked', true], ['unauthorized', true], ['agent-ended', true]] as const) {
+		refusal = code;
+		expect([code, await risen(() => api.noteState('n1', ''))]).toEqual([code, is]);
+	}
+	refusal = 'server-error';
+	expect(await risen(() => api.changes(0))).toBe(false);
 });
 
 test('an older server lists no folders and no notes whose properties can\'t be read', async () => {

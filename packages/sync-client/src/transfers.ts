@@ -1,5 +1,6 @@
 import { chunkStream, contentHash, sha256, DEFAULT_CHUNKING, type ChunkerOptions } from '@oxidian/content';
 import { LIMITS, SyncError, type ChunkRef, type FileMeta } from '@oxidian/protocol';
+import { Ahead } from './ahead';
 import type { Api } from './api';
 import { WaitingForWifi } from './mobile-data';
 import type { Progress } from './progress';
@@ -10,6 +11,8 @@ import type { Landing, VaultFs } from './ports';
  * never come through here, so they are never limited.
  */
 export interface TransferGate {
+	/** The limits that hold now; null: there are none, and `check` lets everything go. */
+	limits(): object | null;
 	/** @throws when the file at `path`, `bytes` long, must not travel now (`WaitingForWifi`) */
 	check(path: string, bytes: number): Promise<void>;
 	/** Counts bytes that travelled. */
@@ -24,8 +27,17 @@ export interface Uploaded {
 	chunks: ChunkRef[];
 }
 
+/** The largest file `Transfers.bringAhead` fetches. For a larger one it's the bytes that take their time, not the asking. */
+const SMALL_FILE = 1024 * 1024;
+/** How many bundles it asks for at once, and the bytes each may have. */
+const BUNDLES_AT_ONCE = 4;
+const BUNDLE_BYTES = LIMITS.aheadBytes / BUNDLES_AT_ONCE;
+
 /** Chunk uploads and downloads. One chunk of a file is held in memory at a time, so a file's size never matters. */
 export class Transfers {
+	/** Chunks of small files, fetched before their turn, each with how many of those files' chunks it still is. */
+	private readonly ahead = new Ahead<{ bytes: Uint8Array; uses: number }>(LIMITS.aheadBytes, () => this.api.news);
+
 	constructor(
 		private readonly api: Api,
 		private readonly fs: VaultFs,
@@ -130,6 +142,64 @@ export class Transfers {
 	}
 
 	/**
+	 * @description Fetches the chunks of small files before their turn, many with one request: `download` and `text` find them here then, once.
+	 *   What doesn't come this way they fetch by themselves, so nothing that fails here is told of: whoever needs a file meets it again.
+	 * → NOTE: not while a limit on mobile data holds, which is asked for one file at a time, as it goes.
+	 * @param files - in the order they are about to be fetched. Left out: larger ones, notes, and what is past `LIMITS.aheadBytes`
+	 */
+	async bringAhead(files: readonly FileMeta[]): Promise<void> {
+		if (!this.ahead.isWorthAsking || (this.gate && this.gate.limits())) return;
+		const { round } = this.ahead;
+		const bundles = bundlesOf(files, (hash) => !!this.ahead.get(hash)).values();
+		let came = 0;
+		let failure: { why: unknown } | null = null;
+		const bring = async () => {
+			for (const wanted of bundles) {
+				try {
+					const chunks = await this.api.chunkBundle([...wanted.keys()]);
+					const bytes = [...chunks.values()].reduce((n, chunk) => n + chunk.length, 0);
+					came += bytes;
+					await this.gate?.spent(bytes);
+					for (const [hash, uses] of wanted) {
+						const bytes = chunks.get(hash);
+						if (bytes && (await sha256(bytes)) === hash) this.ahead.put(round, hash, { bytes, uses }, bytes.length);
+					}
+				} catch (e) {
+					// RECOVER: see above.
+					failure ??= { why: e };
+				}
+				if (failure || round !== this.ahead.round) return;
+			}
+		};
+		await Promise.all(Array.from({ length: BUNDLES_AT_ONCE }, bring));
+		// (Together they count as one question: a moment without a connection fails all that are on their way.)
+		if (came) this.ahead.answered();
+		else if (failure) this.ahead.failed((failure as { why: unknown }).why);
+	}
+
+	/** Whether a file is here already, all of it (`bringAhead`), for whoever fetches it next. */
+	isHere(file: FileMeta): boolean {
+		return !!file.chunks && file.chunks.every(({ hash }) => !!this.ahead.get(hash));
+	}
+
+	/** Lets go of what `bringAhead` fetched and nobody took. */
+	forgetAhead(): void {
+		this.ahead.clear();
+	}
+
+	/** One chunk's bytes, fetched now unless they are here already. @param travelled - told how many came for this */
+	private async chunk(hash: string, travelled: (bytes: number) => void): Promise<Uint8Array> {
+		const brought = this.ahead.get(hash);
+		if (brought) {
+			if (--brought.uses <= 0) this.ahead.drop(hash);
+			return brought.bytes;
+		}
+		const bytes = await this.api.getChunk(hash);
+		travelled(bytes.length);
+		return bytes;
+	}
+
+	/**
 	 * Downloads a file's chunks, checking each hash, into a temporary file renamed into place. The chunk list must
 	 * add up to the file's recorded size and hash first: a list that doesn't is refused, never written. While it
 	 * runs, `Progress.file` names it with its bytes so far.
@@ -139,7 +209,6 @@ export class Transfers {
 	 */
 	async download(meta: FileMeta, path: string, where?: () => Promise<Landing | null>): Promise<string | null> {
 		await this.gate?.check(path, meta.size);
-		const api = this.api;
 		const progress = this.progress;
 		const chunks = meta.chunks ?? [];
 		if (chunks.reduce((n, c) => n + c.size, 0) !== meta.size || (await contentHash(chunks)) !== meta.hash) throw new SyncError('bad-hash');
@@ -147,10 +216,10 @@ export class Transfers {
 		// and `Progress.file` names the one started last.
 		const file = { path, bytesDone: 0, bytesTotal: meta.size };
 		let got = 0;
+		const chunk = (hash: string) => this.chunk(hash, (bytes) => (got += bytes));
 		async function* pieces(): AsyncGenerator<Uint8Array> {
 			for (const c of chunks) {
-				const bytes = await api.getChunk(c.hash);
-				got += bytes.length;
+				const bytes = await chunk(c.hash);
 				if (bytes.length !== c.size || (await sha256(bytes)) !== c.hash) throw new SyncError('bad-hash');
 				if (progress) {
 					progress.downloaded.bytes += bytes.length;
@@ -173,10 +242,11 @@ export class Transfers {
 	/** A text file's content, read into memory (a conflict's other side): counted, never refused (see `TransferGate`). */
 	async text(meta: FileMeta): Promise<string> {
 		const parts: Uint8Array[] = [];
+		let got = 0;
 		try {
-			for (const c of meta.chunks ?? []) parts.push(await this.api.getChunk(c.hash));
+			for (const c of meta.chunks ?? []) parts.push(await this.chunk(c.hash, (bytes) => (got += bytes)));
 		} finally {
-			await this.gate?.spent(parts.reduce((n, p) => n + p.length, 0));
+			await this.gate?.spent(got);
 		}
 		const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
 		let o = 0;
@@ -186,4 +256,33 @@ export class Transfers {
 		}
 		return new TextDecoder().decode(out);
 	}
+}
+
+/**
+ * @description The chunks of small files in bundles as they are asked for, each hash with how often it is wanted: once for each time a file has it.
+ *   The first file for which there is no room ends them (`LIMITS.aheadBytes`).
+ * @param isHere - whether a chunk needs no asking for
+ */
+function bundlesOf(files: readonly FileMeta[], isHere: (hash: string) => boolean): Map<string, number>[] {
+	const wanted = new Map<string, { size: number; uses: number }>();
+	let room: number = LIMITS.aheadBytes;
+	for (const { kind, deleted, size, chunks = [] } of files) {
+		if (kind !== 'blob' || deleted || size > SMALL_FILE) continue;
+		const fresh = chunks.filter(({ hash }) => !isHere(hash));
+		room -= fresh.reduce((n, chunk) => n + (wanted.has(chunk.hash) ? 0 : chunk.size), 0);
+		if (room < 0) break;
+		for (const { hash, size } of fresh) wanted.set(hash, { size, uses: (wanted.get(hash)?.uses ?? 0) + 1 });
+	}
+
+	const bundles: Map<string, number>[] = [];
+	let bytes = Infinity;
+	for (const [hash, { size, uses }] of wanted) {
+		if (bytes + size > BUNDLE_BYTES || bundles.at(-1)!.size === LIMITS.chunkBundleMax) {
+			bundles.push(new Map());
+			bytes = 0;
+		}
+		bundles.at(-1)!.set(hash, uses);
+		bytes += size;
+	}
+	return bundles;
 }

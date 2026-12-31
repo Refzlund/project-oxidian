@@ -7,6 +7,7 @@ import {
 	sessionChallenge,
 	SyncError,
 	toBase64,
+	toHex,
 	type AgentAudience,
 	type CommitOp,
 	type CommitResult,
@@ -97,6 +98,26 @@ function vectorParam(sv: string): string {
 		else [fit, param] = [count, written];
 	}
 	return param;
+}
+
+/** Before each chunk of a bundle: its hash (32 bytes), whether it's there (1 byte), and its length (8 bytes, big-endian). */
+const FRAME_HEAD = 32 + 1 + 8;
+
+/**
+ * @description The chunks in a bundle (`ChunkBundleRequest`), each in bytes of its own: a part of the answer would keep all of it in memory.
+ * @throws SyncError `network` when the answer ends within one: it was cut off, and none of it is used
+ */
+function chunksIn(answer: Uint8Array): Map<string, Uint8Array> {
+	const chunks = new Map<string, Uint8Array>();
+	const view = new DataView(answer.buffer, answer.byteOffset, answer.byteLength);
+	for (let at = 0; at < answer.length; ) {
+		const start = at + FRAME_HEAD;
+		const end = start <= answer.length ? start + Number(view.getBigUint64(at + 33)) : Infinity;
+		if (end > answer.length) throw new SyncError('network', 0);
+		if (answer[at + 32] === 1) chunks.set(toHex(answer.subarray(at, at + 32)), answer.slice(start, end));
+		at = end;
+	}
+	return chunks;
 }
 
 /** Pairing, before the device has a session. */
@@ -221,7 +242,22 @@ export class Api {
 		return res.token;
 	}
 
+	/**
+	 * Rises with each answer after which what was fetched before counts no more: a read of the log, which may tell of a change to it, and a
+	 * refusal of this device as a whole. For what is fetched ahead of its turn (`Ahead`).
+	 */
+	news = 0;
+
 	private async authed<T>(rest: string, init: RequestInit = {}): Promise<T> {
+		try {
+			return await this.signed<T>(rest, init);
+		} catch (e) {
+			if (e instanceof SyncError && (e.code === 'revoked' || e.code === 'unauthorized' || e.code === 'agent-ended')) this.news++;
+			throw e;
+		}
+	}
+
+	private async signed<T>(rest: string, init: RequestInit): Promise<T> {
 		const headers = new Headers(init.headers);
 		const token = await this.session();
 		headers.set('authorization', `Bearer ${token}`);
@@ -311,6 +347,12 @@ export class Api {
 		});
 
 	getChunk = (hash: string) => this.authed<Uint8Array>(`chunks/${hash}`);
+
+	/**
+	 * Many chunks in one answer, by hash: `LIMITS.chunkBundleMax` at most, whose bytes nobody has compared with their hash yet. One that isn't
+	 * among them can't be had, or not this way: `getChunk` says which. An older server doesn't know the question (`not-found`).
+	 */
+	chunkBundle = (hashes: string[]) => this.authed<Uint8Array>('chunks/bundle', { method: 'POST', body: JSON.stringify({ hashes }) }).then(chunksIn);
 
 	subscribe = (sub: SubscriptionSpec) =>
 		this.authed<SubscriptionAnswerBody>('subscriptions', { method: 'POST', body: JSON.stringify({ sub }) });
@@ -422,10 +464,13 @@ export class Api {
 	 * `atEnd`: an agent's machine that has nothing asks where the log ends (`next`), in place of all that is in it. A server from before that doesn't
 	 * know the word either, and answers with the first page: without `end`. One that isn't there yet says `more`, and 0 for `next`: it's asked again.
 	 */
-	changes = async (since: number, atEnd = false) =>
-		this.listed(
-			await this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true; end?: true } & AgentAudience>(`changes?since=${since}&most=${LIMITS.changesPage}${atEnd ? '&end=1' : ''}`)
+	changes = async (since: number, atEnd = false) => {
+		const page = await this.authed<{ entries: LogEntry[]; next: number; more: boolean; rescope?: true; end?: true } & AgentAudience>(
+			`changes?since=${since}&most=${LIMITS.changesPage}${atEnd ? '&end=1' : ''}`
 		);
+		this.news++;
+		return this.listed(page);
+	};
 
 	snapshot = async () => this.listed(await this.authed<{ files: FileMeta[]; head: number } & AgentAudience>('snapshot'));
 
