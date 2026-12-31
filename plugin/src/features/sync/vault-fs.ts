@@ -7,6 +7,10 @@ import { swapText, type TextDisk } from './swap-text'
 const PIECE = 4 * 1024 * 1024
 /** How often a note's file is opened that can't be right now, some milliseconds apart. */
 const OPEN_TRIES = 5
+/** So many files of a folder are looked at together, in one turn of Obsidian's queue: whatever else waits for the disk has its turn before the next ones. */
+const LOOKED_AT_ONCE = 32
+/** Obsidian is asked too about so many files, the first ones, whether it tells their size and time as the disk does. */
+const COMPARED = 8
 
 /**
  * What both of Obsidian's vault adapters have inside, though its API doesn't declare it (as read from the desktop's
@@ -32,6 +36,13 @@ interface PhoneFs {
 	delete(path: string): Promise<void>
 	readBinary(path: string): Promise<ArrayBuffer>
 	writeBinary(path: string, bytes: ArrayBuffer): Promise<void>
+}
+
+/** What lies in a folder, by paths in the vault. `stats`: of all its files, where a look has found them already. */
+interface Listed {
+	files: string[]
+	folders: string[]
+	stats?: Map<string, Stat>
 }
 
 /**
@@ -77,6 +88,9 @@ export class ObsidianVaultFs implements VaultFs {
 	}
 
 	private notSeen: Unseen[] = []
+	/** How many files Obsidian was asked about too (`COMPARED`), and whether it told one otherwise than the disk: then it's asked for all. */
+	private compared = 0
+	private tellsOtherwise = false
 
 	unseen(): Unseen[] {
 		return this.notSeen
@@ -88,7 +102,7 @@ export class ObsidianVaultFs implements VaultFs {
 		const repos: string[] = []
 		const notSeen: Unseen[] = []
 		const walk = async (dir: string) => {
-			const listed = await this.listFolder(dir, notSeen)
+			const listed = (await this.lookBelow(dir)) ?? (await this.listFolder(dir, notSeen))
 			// A git repository inside the vault (a code project) never syncs; git syncs it. A worktree's `.git`, and a submodule's, is a file.
 			const all = [...listed.folders, ...listed.files, ...notSeen.map(({ path }) => path)]
 			if (dir && all.includes(`${dir}/.git`)) {
@@ -97,8 +111,9 @@ export class ObsidianVaultFs implements VaultFs {
 			}
 			for (const file of listed.files) {
 				try {
-					const stat = await this.adapter.stat(file)
-					if (stat?.type === 'file') out.push({ path: file, size: stat.size, mtime: stat.mtime })
+					// (`stat` also says when a file only can't be seen any more, its drive taken out just now.)
+					const stat = listed.stats?.get(file) ?? (await this.stat(file))
+					if (stat) out.push({ path: file, ...stat })
 				} catch (e) {
 					notSeen.push({ path: file, why: whyNot(e) })
 				}
@@ -117,14 +132,68 @@ export class ObsidianVaultFs implements VaultFs {
 	}
 
 	/**
+	 * @description What lies in a folder, on a computer: what `listFolder` finds, with each file's size and time, by a fraction of the looks at the disk.
+	 * → KEY: the adapter looks at each thing in a folder only to tell files from folders, one after the other, and then once more at each file for its size and
+	 *   time (1.15.1 and 1.16.2). With a list Node tells which is which at once, so one look at each file is enough, and none at a folder; some at a time.
+	 * → KEY: in turns of the adapter's queue, as its own looks: no file is met that Obsidian itself is half way through writing. And in small ones (`LOOKED_AT_ONCE`).
+	 * → KEY: what a look says counts, not the list: Electron shows an `.asar` file as a folder with files in it, and so does Obsidian. A link is looked at too.
+	 * @returns null when anything there is out of the ordinary (it can't be looked at, went meanwhile, leads nowhere, or Obsidian writes its name otherwise than the
+	 *   disk), or this Obsidian hasn't what it takes: then `listFolder` says what is so
+	 */
+	private async lookBelow(dir: string): Promise<Listed | null> {
+		const queue = this.desktop && !this.tellsOtherwise ? this.belowAdapter()?.queue : null
+		if (!queue) return null
+		const { readdir, stat } = nodeFs()
+		const listed: Required<Listed> = { files: [], folders: [], stats: new Map() }
+		try {
+			const things = await queue(() => readdir(this.onComputer(dir), { withFileTypes: true }))
+			// (Two things may have the same name for Obsidian then, and it takes a backslash for a slash.)
+			if (things.some(({ name }) => asNamed('', name) !== name || name.includes('\\'))) return null
+			for (let i = 0; i < things.length; i += LOOKED_AT_ONCE) {
+				const some = things.slice(i, i + LOOKED_AT_ONCE).map((thing) => ({ thing, path: asNamed(dir, thing.name) }))
+				const looks = await queue(() => Promise.all(some.map(({ thing, path }) => (thing.isDirectory() ? null : stat(this.onComputer(path))))))
+				for (const [n, { path }] of some.entries()) {
+					const is = looks[n]
+					if (!is || is.isDirectory()) listed.folders.push(path)
+					else if (is.isFile()) {
+						listed.files.push(path)
+						listed.stats.set(path, { size: is.size, mtime: Math.round(is.mtimeMs) })
+					}
+				}
+			}
+			return (await this.isToldAlike(listed.stats)) ? listed : null
+		} catch {
+			// RECOVER: `listFolder` finds what it is, and says it.
+			return null
+		}
+	}
+
+	/**
+	 * Whether Obsidian tells files as `lookBelow` found them. Asked about the first ones only: it's for an Obsidian to come that rounds a time otherwise, say. By
+	 * `stat`, which goes on asking it, every file would seem to be changed then, at each look at the vault.
+	 */
+	private async isToldAlike(stats: Required<Listed>['stats']): Promise<boolean> {
+		for (const [path, found] of stats) {
+			if (this.compared >= COMPARED) break
+			const told = await this.stat(path)
+			const { size, mtimeMs } = await nodeFs().stat(this.onComputer(path))
+			// (Written since: it says nothing.)
+			if (size !== found.size || Math.round(mtimeMs) !== found.mtime) continue
+			if (!sameStat(told, found)) this.tellsOtherwise = true
+			this.compared++
+		}
+		return !this.tellsOtherwise
+	}
+
+	/**
 	 * What lies in a folder, as Obsidian names it.
 	 * → KEY: the adapter answers for all of a folder or not at all: one link in it that leads nowhere (its drive was taken out), or one
 	 *   thing in it that may not be looked at, and it fails. On a computer each is then asked for by itself, by Node.
 	 * @param notSeen - gets the folder, or what in it can't be looked at
 	 * @throws when it's the vault's own folder that can't be read, or links go round in a circle
 	 */
-	private async listFolder(dir: string, notSeen: Unseen[]): Promise<{ files: string[]; folders: string[] }> {
-		const listed: { files: string[]; folders: string[] } = { files: [], folders: [] }
+	private async listFolder(dir: string, notSeen: Unseen[]): Promise<Listed> {
+		const listed: Listed = { files: [], folders: [] }
 		let names: string[]
 		try {
 			return await this.adapter.list(dir)
@@ -134,8 +203,7 @@ export class ObsidianVaultFs implements VaultFs {
 			else names = this.cantList(dir, e, notSeen)
 		}
 		for (const name of names) {
-			// (The adapter's own way to write a name.)
-			const path = (dir ? `${dir}/${name}` : name).replace(/[\u00a0\u202f]/g, ' ').normalize('NFC')
+			const path = asNamed(dir, name)
 			try {
 				const found = await this.adapter.stat(path)
 				if (found) listed[found.type === 'file' ? 'files' : 'folders'].push(path)
@@ -436,6 +504,9 @@ const nodeFs = () => node().promises
 
 /** Node's file system, for what is to be done with nothing in between. */
 const nodeDisk = (): TextDisk | null => (typeof node().openSync === 'function' ? node() : null)
+
+/** The path of something in a folder of the vault, written as Obsidian's adapter writes it. */
+const asNamed = (dir: string, name: string): string => (dir ? `${dir}/${name}` : name).replace(/[\u00a0\u202f]/g, ' ').normalize('NFC')
 
 /** What the disk said, for a person to read. */
 const whyNot = (e: unknown): string => (e instanceof Error ? e.message : String(e))
