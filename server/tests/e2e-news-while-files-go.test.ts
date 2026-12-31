@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
-import type { Outgoing } from '@oxidian/sync-client';
+import { SyncError } from '@oxidian/protocol';
+import { realClock, type Clock, type Outgoing } from '@oxidian/sync-client';
 import { joinAgent, makeAgent, type AgentDevice } from './agent-harness';
 import { online, until, World, type TestDevice } from './harness';
 
@@ -19,6 +20,7 @@ interface Inside {
 	ctx: { transfers: { upload(path: string, ...rest: unknown[]): Promise<unknown> }; leaving: { mayGo(path: string, ...rest: unknown[]): Promise<boolean> } };
 	pull(): void;
 	queuePass(): void;
+	wholePass(): Promise<void>;
 	keepTold(): Promise<void>;
 	lookAtHeld(): Promise<void>;
 	enqueue(task: () => Promise<void>): void;
@@ -29,18 +31,20 @@ const inside = (device: TestDevice): Inside => device.engine as unknown as Insid
 
 /** The reads of a device's log: `during` says what happens while one is under way, and whether the server then fails. */
 class Log {
-	during: (() => Promise<'fails' | void> | 'fails' | void) | null = null;
+	during: (() => Promise<'fails' | 'is refused' | void> | 'fails' | 'is refused' | void) | null = null;
 	begun = 0;
 
 	readonly fetch = (async (url: string, init?: RequestInit) => {
 		if (!/\/changes\?/.test(url)) return fetch(url, init);
 		this.begun++;
-		if ((await this.during?.()) === 'fails') return Response.json({ error: 'server-error' }, { status: 500 });
+		const how = await this.during?.();
+		if (how === 'fails') return Response.json({ error: 'server-error' }, { status: 500 });
+		if (how === 'is refused') return Response.json({ error: 'bad-request' }, { status: 400 });
 		return fetch(url, init);
 	}) as typeof fetch;
 }
 
-async function place(files: number, ext = 'csv', ports: { outgoing?(path: string): Promise<Outgoing> } = {}): Promise<{ ada: TestDevice; agent: AgentDevice; names: string[]; log: Log }> {
+async function place(files: number, ext = 'csv', ports: { outgoing?(path: string): Promise<Outgoing> } = {}, clock: Clock = realClock): Promise<{ ada: TestDevice; agent: AgentDevice; names: string[]; log: Log }> {
 	world = new World();
 	const log = new Log();
 	const ada = await world.setup('Ada');
@@ -48,7 +52,7 @@ async function place(files: number, ext = 'csv', ports: { outgoing?(path: string
 	const names = Array.from({ length: files }, (_, i) => `Work/${String(i).padStart(2, '0')}.${ext}`);
 	for (const path of [...names, 'Work/keep.csv']) ada.fs.put(path, 'first\n');
 	await world.settle(2);
-	const agent = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { fetch: log.fetch, transfers: 1, agent: ports });
+	const agent = await joinAgent(world, await makeAgent(ada, 'Claude', [{ path: 'Work', level: 'edit' }]), ['Work'], { fetch: log.fetch, clock, transfers: 1, agent: ports });
 	await world.settle(1);
 	return { ada, agent, names, log };
 }
@@ -330,6 +334,88 @@ for (const [when, fails] of [['first', 'once'], ['last', 'once'], ['first', 'eve
 		await ada.engine.syncNow();
 		expect(ada.fs.text(names[0]!)).toBe('second\n');
 	}, 30_000);
+
+/** Every third one is changed: a pass that goes over the others puts off what it was told of. */
+const everyThird = (names: readonly string[]) => names.filter((_, i) => i % 3 === 0);
+
+/** Something is told of as the next pass looks at its first file, and the reads end so, one after the other. How many passes there were from then on. */
+function readsEnd(device: TestDevice, log: Log, how: (read: number) => 'fails' | 'is refused' | void): () => number {
+	const engine = inside(device);
+	const wholePass = engine.wholePass.bind(engine);
+	let [reads, passes] = [0, 0];
+	engine.wholePass = () => {
+		passes++;
+		return wholePass();
+	};
+	onceItLooks(device, async () => {
+		log.during = () => how(reads++);
+		engine.pull();
+	});
+	return () => passes;
+}
+
+test('files that weren’t sent as one read failed go as soon as the next one works, and a flush waits for that', async () => {
+	const { ada, agent, names, log } = await place(12);
+	const mine = everyThird(names);
+	for (const path of mine) agent.fs.put(path, 'second\n');
+	const passes = readsEnd(agent, log, (read) => (read ? undefined : 'fails'));
+	expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: true, waiting: [], refused: [] });
+	log.during = null;
+	expect(passes()).toBe(2);
+	await ada.engine.syncNow();
+	expect(mine.map((path) => ada.fs.text(path))).toEqual(mine.map(() => 'second\n'));
+}, 30_000);
+
+test('where reads fail and work in turns, that isn’t one pass after the other', async () => {
+	let ahead = 0;
+	const later = new Set<() => void>();
+	const clock: Clock = {
+		now: () => realClock.now() + ahead,
+		after: (ms, fn) => {
+			// (The time between two such passes: over when the test says so.)
+			if (ms <= 5_100 || ms > 10_000) return realClock.after(ms, fn);
+			later.add(fn);
+			return () => void later.delete(fn);
+		}
+	};
+	const { ada, agent, names, log } = await place(12, 'csv', {}, clock);
+	const engine = inside(agent);
+	const mine = everyThird(names);
+	for (const path of mine) agent.fs.put(path, 'second\n');
+	// (Something more is told of during each read.)
+	const passes = readsEnd(agent, log, (read) => {
+		setTimeout(() => engine.pull());
+		return read % 2 ? undefined : 'fails';
+	});
+	engine.queuePass();
+	await Bun.sleep(2_000);
+	expect(passes()).toBe(2);
+	log.during = null;
+	ahead = 10_000;
+	for (const fn of later) fn();
+	await agent.engine.idle();
+	expect(passes()).toBe(3);
+	await ada.engine.syncNow();
+	expect(mine.map((path) => ada.fs.text(path))).toEqual(mine.map(() => 'second\n'));
+}, 30_000);
+
+test('where the log can’t be read for a reason of its own, that is what a flush and the state say, not that the server is out of reach', async () => {
+	const { agent, names, log } = await place(12);
+	const mine = everyThird(names);
+	for (const path of mine) agent.fs.put(path, 'second\n');
+	readsEnd(agent, log, () => 'is refused');
+	const report = await agent.engine.flush({ waitMs: 0 });
+	const { message } = new SyncError('bad-request');
+	const why = `What is new in the vault couldn't be read, so this waits. ${message}`;
+	expect(report).toMatchObject({ done: false, stopped: 'local', error: { code: 'bad-request' } });
+	expect(report.waiting.length).toBeGreaterThan(0);
+	expect(report.waiting).toEqual(report.waiting.map(({ path }) => ({ path, why })));
+	await until(() => agent.engine.progress.state !== 'syncing', 5_000);
+	const { state, incomplete } = agent.engine.progress;
+	expect({ state, pullFailed: incomplete.pullFailed, first: incomplete.sample[0] }).toEqual({ state: 'incomplete', pullFailed: message, first: { path: report.waiting[0]!.path, message: why } });
+	log.during = null;
+	expect(await agent.engine.flush({ waitMs: 0 })).toMatchObject({ done: true, waiting: [] });
+}, 30_000);
 
 for (const [known, queued] of [[true, 'something'], [true, 'something that fails'], [false, 'something']] as const)
 	test(`what was told of while ${known ? 'known' : 'new'} files were only seen to be written to still is read before ${queued} that is queued behind that`, async () => {

@@ -229,6 +229,8 @@ const FLUSH_LOOK_MS = 500;
 const FLUSH_TURNS = 5;
 /** How long it waits at least, once its own pass is over, for what else is queued. Files that change all the time have more queued without end: then it says that it isn't done. */
 const FLUSH_SETTLE_MS = 5_000;
+/** A pass for what was refused with news unread (`SyncEngine.passForRefused`) comes at once, but no sooner than this after the one before: reads may fail and work in turns. */
+const REFUSED_PASS_MS = 10_000;
 /** How many reads of the log `idle` waits for once there is nothing else to do: the one under way, and one begun after that. */
 const READS_AWAITED = 2;
 /** How long the server's word holds that a new file has to wait here (`SyncEngine.showsBy`), unless `flush` asks: each of them costs a request. */
@@ -555,6 +557,13 @@ export class SyncEngine {
 	private newsPutOff = false;
 	/** Whether such a read was due since and didn't get through, as it failed or this engine is stopped: nothing is sent then (`pullBetween`). */
 	private newsUnread = false;
+	/** Why the latest read of the log failed (null: it didn't). */
+	private readFailed: unknown = null;
+	/** Whether something was refused because of that, and no pass has gone over everything since. */
+	private refusedUnread = false;
+	/** When the latest pass for such things was asked for, and what stops the next one (null: none is waited for). */
+	private refusedPassAt = -Infinity;
+	private refusedTimer: (() => void) | null = null;
 	/** Whether a look at the files told to wait is queued that hasn't begun. */
 	private heldQueued = false;
 	/** How many such reads have ended. */
@@ -991,11 +1000,14 @@ export class SyncEngine {
 		};
 		this.api.onMarked = () => this.ctx.mayBe.marksChanged();
 		const { commit } = this.api;
-		// → KEY: here, as every new, changed, moved and deleted file goes by this one call.
+		// → KEY: here, as new, moved and deleted files, and changed ones that aren't notes, all go by this one call. (What is written in a note that the vault
+		//   has goes by the notes' own, and is joined with what others wrote there, read or not.)
 		this.api.commit = async (ops, marker) => {
 			if (ports.folderChanged) await this.ownFolder();
-			// (As without a connection: what isn't sent is found again by the next look, or the next start.)
-			if (this.newsUnread) throw new SyncError('network');
+			if (this.newsUnread) {
+				this.refusedUnread = true;
+				throw this.unreadError();
+			}
 			return commit(ops, marker);
 		};
 		this.madeHere = new MadeHere(ports.store, () => this.clock(), (path) => !!this.tree.get(path));
@@ -1578,6 +1590,8 @@ export class SyncEngine {
 		for (const { passing } of this.toldGone.values()) passing?.halt();
 		this.burstEnd?.();
 		this.burstEnd = null;
+		this.refusedTimer?.();
+		this.refusedTimer = null;
 		// A start still loading finishes first (it then stays stopped), so its store isn't closed under it.
 		await this.ready?.catch(() => undefined);
 		this.conn.stop();
@@ -1761,7 +1775,9 @@ export class SyncEngine {
 		const held = this.progressOf.paused ? 'delete-brake' : this.ctx.deletesHeld ? 'deletes-refused' : null;
 		// A pass cut short for a reason nobody named (the engine was stopped): never taken for done.
 		const cut = pass.n > before && pass.whole ? null : 'local';
-		const stopped = this.signedOut ? 'signed-out' : pass.stopped === 'local' ? 'local' : (held ?? pass.stopped ?? cut);
+		// The log couldn't be read, for a reason that is neither the network's nor the server's: that one is told, not that the server is out of reach.
+		const unread = (this.refusedUnread || pass.butForRead) && this.readFailed !== null && !transient(this.readFailed) ? this.readFailed : null;
+		const stopped = this.signedOut ? 'signed-out' : pass.stopped === 'local' ? 'local' : (held ?? (unread === null ? (pass.stopped ?? cut) : 'local'));
 		const { waiting, refused } = this.notSent();
 		const moves = this.owed.asked();
 		for (const [path, copy] of this.movedAside) refused.push({ path, why: `The server didn't take this change. Your version is kept in ${copy}.` });
@@ -1775,12 +1791,12 @@ export class SyncEngine {
 			refused.push({ path: was, why: `It was ${how} in the vault before it was deleted here, so it's here again. If you still mean to delete it, delete it ${where}.` });
 		}
 		return {
-			done: stopped === null && !waiting.length && !refused.length && !moves.length && this.onlyReadsLeft() && !this.waitsForWave() && !this.notes.pending(),
+			done: stopped === null && !waiting.length && !refused.length && !moves.length && !this.refusedUnread && this.onlyReadsLeft() && !this.waitsForWave() && !this.notes.pending(),
 			waiting,
 			refused,
 			moves,
 			stopped,
-			...(stopped === 'local' ? { error: pass.error ?? new Error('Sync was stopped before it had looked at everything.') } : {})
+			...(stopped === 'local' ? { error: pass.error ?? unread ?? new Error('Sync was stopped before it had looked at everything.') } : {})
 		};
 	}
 
@@ -8748,17 +8764,48 @@ export class SyncEngine {
 			await this.counting(count, () => this.readLog(count, noticed));
 			// (Stopped, it broke off.)
 			if (this.started) this.newsPutOff = false;
+			this.readFailed = null;
+		} catch (e) {
+			// PROPAGATE: kept for whoever asks why nothing is sent.
+			this.readFailed = e;
+			throw e;
 		} finally {
 			// (Else whatever is queued next tries it once more before its own turn, see `queueTask`: `readLog` took it for read when it began.)
 			this.newsUnread = this.newsPutOff;
 			this.pullWanted ||= this.newsPutOff;
 		}
 		if (!this.started) return;
+		// (A pass begins with a read, and goes over everything after it.)
+		if (noticed) this.refusedUnread = false;
+		else if (this.refusedUnread) this.passForRefused();
 		const pass = this.lastPass;
 		if (!pass.butForRead || this.signedOut || this.progressOf.pullFailed !== null) return;
 		pass.butForRead = false;
 		pass.whole = true;
 		this.notes.caughtUp();
+	}
+
+	/** What was refused while the news couldn't be read has its look now that it's read, not only at the next pass that comes by itself. */
+	private passForRefused(): void {
+		if (this.refusedTimer) return;
+		const now = this.clock().now();
+		const wait = this.refusedPassAt + REFUSED_PASS_MS - now;
+		if (wait <= 0) {
+			this.refusedPassAt = now;
+			return this.queuePass();
+		}
+		this.refusedTimer = this.clock().after(wait, () => {
+			this.refusedTimer = null;
+			if (this.started && this.refusedUnread) this.passForRefused();
+		});
+	}
+
+	/** What a file is refused with while the news is unread. For all else it's as without a connection: the next look, or the next start, finds it again. */
+	private unreadError(): SyncError {
+		const { readFailed: why } = this;
+		const error = new SyncError('network');
+		error.message = `What is new in the vault couldn't be read, so this waits.${why === null ? '' : ` ${why instanceof Error ? why.message : String(why)}`}`;
+		return error;
 	}
 
 	/** Reads the person's mobile-data limits again (`Ports.mobileData`). Never throws. */

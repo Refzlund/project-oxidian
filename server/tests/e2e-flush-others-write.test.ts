@@ -327,3 +327,23 @@ test('a file that was being written to and is as it was again isn’t waited for
 	reads.busy = false;
 	expect(answer).toMatchObject({ done: true, waiting: [] });
 }, 40_000);
+
+test('files that are written to without a pause go to the others again and again meanwhile', async () => {
+	const { ada, agent } = await place(new Reads());
+	const mine = names.slice(0, 2);
+	const texts = new Set<string>();
+	const end = performance.now() + 4_000;
+	let n = 0;
+	for (; performance.now() < end; n++) {
+		for (const path of mine) {
+			agent.fs.put(path, `${n}\n`);
+			agent.engine.fileChanged(path);
+		}
+		await Bun.sleep(20);
+		texts.add(ada.fs.text(mine[1]!)!);
+	}
+	await agent.engine.idle();
+	await ada.engine.syncNow();
+	expect(texts.size).toBeGreaterThan(5);
+	expect(mine.map((path) => ada.fs.text(path))).toEqual(mine.map(() => `${n - 1}\n`));
+}, 30_000);
