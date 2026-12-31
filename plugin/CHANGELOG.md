@@ -1,5 +1,14 @@
 # @oxidian/plugin
 
+## 0.17.19
+
+### Patch Changes
+
+- Updated dependencies [8a1f5eb]
+  - @oxidian/paths@0.1.23
+  - @oxidian/access@0.1.23
+  - @oxidian/sync-client@0.6.23
+
 ## 0.17.18
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @oxidian/access
 
+## 0.1.23
+
+### Patch Changes
+
+- Updated dependencies [8a1f5eb]
+  - @oxidian/paths@0.1.23
+
 ## 0.1.22
 
 ### Patch Changes

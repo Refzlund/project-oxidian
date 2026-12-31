@@ -1,5 +1,15 @@
 # @oxidian/cli
 
+## 0.5.25
+
+### Patch Changes
+
+- 8a1f5eb: The `oxidian` program needs a fraction of the processor time for a look through a folder with some thousand files. Whether a file is left out (`.oxidianignore`, what is left out by itself, a project's build output) is found once for each folder, not again for every file below it. What is left out is the same as before.
+- Updated dependencies [8a1f5eb]
+  - @oxidian/paths@0.1.23
+  - @oxidian/access@0.1.23
+  - @oxidian/sync-client@0.6.23
+
 ## 0.5.24
 
 ### Patch Changes
