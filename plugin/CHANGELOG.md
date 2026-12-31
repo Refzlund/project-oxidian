@@ -1,5 +1,12 @@
 # @oxidian/plugin
 
+## 0.17.20
+
+### Patch Changes
+
+- Updated dependencies [dc0be14]
+  - @oxidian/sync-client@0.6.24
+
 ## 0.17.19
 
 ### Patch Changes
