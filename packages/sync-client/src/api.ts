@@ -504,8 +504,9 @@ export class Api {
 	/**
 	 * Many notes' layouts and whole Yjs states, at most `LIMITS.noteStatesBatch` ids a call. A server that doesn't know the
 	 * question takes it for an edit to a note called `states`, and answers `bad-request`.
+	 * @param most - the bytes of state wanted in one answer
 	 */
-	noteStates = (ids: string[]) => this.authed<NoteStatesAnswer>('notes/states', { method: 'POST', body: JSON.stringify({ ids }) });
+	noteStates = (ids: string[], most?: number) => this.authed<NoteStatesAnswer>('notes/states', { method: 'POST', body: JSON.stringify({ ids, most }) });
 
 	/** The caller's Private marks from the Sharing view. */
 	pathSettings = () => this.authed<{ settings: PathSetting[] }>('sharing/settings').then((r) => r.settings);

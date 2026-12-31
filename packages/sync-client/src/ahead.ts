@@ -92,6 +92,17 @@ export class Ahead<T> {
 	}
 }
 
+/**
+ * How long a note may be here before its turn (`NoteDocs.bringAhead`). Nothing goes wrong with an older one, but one that was closed to
+ * this person since would be written to their disk all the later, until the log says so.
+ */
+export const AHEAD_MS = 60_000;
+/**
+ * How long all that is brought at once may take, by what was seen of the line. The first of it waits for the last, and then for its
+ * place on the disk: over a line that is four times as slow all at once, it is just not too old by then.
+ */
+export const AHEAD_ROUND_MS = AHEAD_MS / 4;
+
 /** After how many questions in a row that came to nothing no more are asked. */
 const IN_VAIN_MOST = 2;
 

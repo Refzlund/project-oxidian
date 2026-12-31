@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { applyAwarenessUpdate, Awareness } from 'y-protocols/awareness';
 import { joinTexts, textOf, Y } from '@oxidian/notes';
-import { decodeFrame, FRAME, fromBase64, LIMITS, SyncError, toBase64, type ErrorCode } from '@oxidian/protocol';
+import { decodeFrame, FRAME, fromBase64, LIMITS, SyncError, toBase64, type ErrorCode, type FileMeta, type NoteStatesAnswer } from '@oxidian/protocol';
 import type { Api } from './api';
 import type { Connection } from './connection';
 import { EDITED_NOTES, NoteDocs, REMOTE, TOLD_MARK } from './live-notes';
@@ -49,6 +49,9 @@ describe('whether this device holds a note’s Yjs state', () => {
 	});
 });
 
+/** The state vector of a device that has nothing of a note. */
+const NOTHING = toBase64(Y.encodeStateVector(new Y.Doc()));
+
 /**
  * Notes over a stand-in server (one Yjs document per segment key), with no socket, a clock run by hand, and
  * `noteUpdate` and `mark` that can be held until released. A note the server rebuilt (`relayout`) refuses its old
@@ -76,6 +79,13 @@ function overHttp() {
 			return stateOf(serverDoc(key), sv);
 		},
 		noteLayout: async (fileId: string) => layoutOf(fileId),
+		news: 0,
+		noteStates: async (ids: string[]): Promise<NoteStatesAnswer> => ({
+			notes: ids.map((fileId) => ({ fileId, layout: layoutOf(fileId).layout, segments: layoutOf(fileId).keys.map((key) => ({ key, ...stateOf(serverDoc(key), NOTHING) })) })),
+			missing: [],
+			large: [],
+			later: []
+		}),
 		noteRetired: async (key: string, sv: string) => {
 			const doc = retired.get(key);
 			if (!doc) throw new SyncError('not-found', 404);
@@ -1872,5 +1882,360 @@ describe('which start of sync a mark is from, and whether it has caught up', () 
 		textOf(doc).insert(3, ' two');
 		await notes.confirm();
 		expect(said).toEqual([{ n: 1, caughtUp: undefined }, { n: 2, caughtUp: true }]);
+	});
+});
+
+describe('notes fetched before their turn', () => {
+	const of = (...ids: string[]) => ids.map((fileId) => ({ fileId, kind: 'note', path: `${fileId}.md`, size: 1, deleted: false }) as FileMeta);
+	/** A device with nothing on it, and a server with some notes that counts how each is asked for. */
+	function joining(texts: Record<string, string>) {
+		const s = overHttp();
+		const asked = { alone: [] as string[], layouts: 0, many: [] as string[][] };
+		const { noteState, noteLayout, noteStates } = s.api;
+		s.api.noteState = (key, sv) => (asked.alone.push(key), noteState(key, sv));
+		s.api.noteLayout = (fileId) => (asked.layouts++, noteLayout(fileId));
+		s.api.noteStates = (ids) => (asked.many.push(ids), noteStates(ids));
+		let others = 0;
+		/** Somebody else writes at the start of a note. */
+		const writes = (key: string, text: string) => {
+			const doc = new Y.Doc();
+			// (Those that come by chance take a byte more now and then, and what is received is counted here.)
+			doc.clientID = ++others;
+			textOf(doc).insert(0, text);
+			return s.api.noteUpdate(key, toBase64(Y.encodeStateAsUpdate(doc)));
+		};
+		const held = () => (s.notes as unknown as { ahead: { bytes: number } }).ahead.bytes;
+		const text = async (id: string) => (await s.notes.sync(id), s.notes.text(id));
+		return { ...s, asked, writes, held, text, ready: Promise.all(Object.entries(texts).map(([id, words]) => writes(id, words))) };
+	}
+
+	test('each `sync` finds its note, once, with what it counts as received; after that it asks as ever', async () => {
+		const s = joining({ n1: 'one', n2: 'two', empty: '' });
+		await s.ready;
+		await s.notes.bringAhead(of('n1', 'n2', 'empty'));
+		const alone = joining({ n1: 'one' });
+		await alone.ready;
+		expect(await s.notes.sync('n1')).toEqual({ ...(await alone.notes.sync('n1')), changed: true, sent: 0 });
+		expect([await s.notes.text('n1'), await s.text('n2'), await s.text('empty')]).toEqual(['one', 'two', '']);
+		expect(s.asked).toEqual({ alone: [], layouts: 0, many: [['n1', 'n2', 'empty']] });
+		expect([s.held(), s.notes.pending(), await s.store.get(EDITED_NOTES)]).toEqual([0, false, undefined]);
+		await s.writes('n1', 'more ');
+		expect([...(await s.text('n1'))].sort()).toEqual([...'more one'].sort());
+		expect(s.asked.alone).toEqual(['n1']);
+	});
+
+	test('a note in several segments counts as received once', async () => {
+		const s = joining({ big: 'a\nb\nc\nd\n' });
+		await s.ready;
+		s.relayout('big', 2);
+		const { notes: given } = await s.api.noteStates(['big']);
+		await s.notes.bringAhead(of('big'));
+		const { received } = await s.notes.sync('big');
+		expect([await s.notes.text('big'), received]).toEqual(['a\nb\nc\nd\n', given[0].segments.reduce((n, { update }) => n + fromBase64(update).length, 0)]);
+	});
+
+	test('a note in several segments comes with them, and so does one whose segments aren’t those it had at first', async () => {
+		const s = joining({ big: 'a\nb\nc\nd\n', once: 'x\n' });
+		await s.ready;
+		s.relayout('big', 3);
+		s.relayout('once', 1);
+		await s.notes.bringAhead(of('big', 'once'));
+		expect([await s.text('big'), await s.text('once')]).toEqual(['a\nb\nc\nd\n', 'x\n']);
+		expect(s.asked).toEqual({ alone: [], layouts: 0, many: [['big', 'once']] });
+		expect((await s.notes.layoutOf('big')).keys).toHaveLength(3);
+	});
+
+	test('with the log read since, what was brought is let go of: that read may have told of a change it hasn’t got', async () => {
+		const s = joining({ n1: 'one' });
+		await s.ready;
+		await s.notes.bringAhead(of('n1'));
+		await s.writes('n1', 'more ');
+		s.api.news++;
+		expect((await s.text('n1')).length).toBe('more one'.length);
+		// Asked for before that read, and answered after it: the same.
+		const t = joining({ n1: 'one' });
+		await t.ready;
+		const { noteStates } = t.api;
+		t.api.noteStates = async (ids) => {
+			const answer = await noteStates(ids);
+			await t.writes('n1', 'more ');
+			t.api.news++;
+			return answer;
+		};
+		await t.notes.bringAhead(of('n1'));
+		expect((await t.text('n1')).length).toBe('more one'.length);
+	});
+
+	test('edited since, it is taken as what it was: the next catch-up, which the log asks for, brings the edit, and nothing is sent for it', async () => {
+		const s = joining({ n1: 'one' });
+		await s.ready;
+		await s.notes.bringAhead(of('n1'));
+		await s.writes('n1', 'more ');
+		expect(await s.text('n1')).toBe('one');
+		expect(s.notes.unsentNotes()).toEqual([]);
+		s.api.news++;
+		expect((await s.text('n1')).length).toBe('more one'.length);
+		// What is written here on top of it goes up as ever.
+		const t = joining({ n1: 'one' });
+		await t.ready;
+		await t.notes.bringAhead(of('n1'));
+		await t.writes('n1', 'more ');
+		await t.notes.sync('n1');
+		textOf(await t.notes.doc('n1')).insert(3, ' here');
+		await t.notes.flush();
+		expect([t.noteText('n1').length, await t.notes.text('n1')]).toEqual(['more one here'.length, t.noteText('n1')]);
+	});
+
+	test('split since, it is taken in the segment it had, and the next catch-up takes the new ones with no copy made', async () => {
+		const s = joining({ n1: 'a\nb\n' });
+		await s.ready;
+		const conflicts: string[] = [];
+		s.notes.layoutConflict = (_, text) => void conflicts.push(text);
+		await s.notes.bringAhead(of('n1'));
+		s.relayout('n1', 2);
+		expect(await s.text('n1')).toBe('a\nb\n');
+		s.api.news++;
+		expect(await s.text('n1')).toBe('a\nb\n');
+		expect([(await s.notes.layoutOf('n1')).keys.length, conflicts]).toEqual([2, []]);
+		// And with new segments that are known here by then, the older ones that were brought aren't gone back to.
+		const t = joining({ n1: 'a\nb\n' });
+		await t.ready;
+		await t.notes.bringAhead(of('n1'));
+		await t.notes.setLayout('n1', t.relayout('n1', 2));
+		expect(await t.text('n1')).toBe('a\nb\n');
+		expect([(await t.notes.layoutOf('n1')).keys.length, t.asked.layouts, t.asked.alone.includes('n1')]).toEqual([2, 0, false]);
+	});
+
+	test('not asked for: what this device has something of, has open, or has words of that weren’t sent; nor files, or deleted notes', async () => {
+		const s = joining({ known: 'k', open: 'o', written: 'w', fresh: 'f', empty: '' });
+		await s.ready;
+		await s.notes.sync('known');
+		await s.notes.open('open');
+		textOf(await s.notes.doc('written')).insert(0, 'here ');
+		const others = [{ ...of('blob')[0], kind: 'blob' as const }, { ...of('gone')[0], deleted: true }];
+		await s.notes.bringAhead([...of('known', 'open', 'written', 'fresh'), ...others]);
+		expect(s.asked.many).toEqual([['fresh']]);
+		await s.notes.bringAhead(of('fresh'));
+		expect(s.asked.many).toHaveLength(1);
+	});
+
+	test('opened, or written in, between the two: what was brought isn’t used', async () => {
+		for (const event of ['opened', 'opened and closed', 'written in']) {
+			const s = joining({ n1: 'one' });
+			await s.ready;
+			await s.notes.bringAhead(of('n1'));
+			if (event === 'written in') textOf(await s.notes.doc('n1')).insert(0, 'here ');
+			else {
+				const note = await s.notes.open('n1');
+				if (event === 'opened and closed') note.close();
+			}
+			await s.writes('n1', 'more ');
+			await s.notes.sync('n1');
+			expect([event, s.asked.alone, (await s.notes.text('n1')).length]).toEqual([event, ['n1'], (event === 'written in' ? 'here more one' : 'more one').length]);
+			expect(s.noteText('n1')).toBe(await s.notes.text('n1'));
+			expect([event, s.held()]).toEqual([event, 0]);
+		}
+	});
+
+	test('dropped, stopped, or a minute later there is nothing of it left, nor of what was still on its way', async () => {
+		const ends: Record<string, (s: ReturnType<typeof joining>) => unknown> = {
+			dropped: (s) => s.notes.drop('n1'),
+			stopped: (s) => s.notes.stop(),
+			'let go of': (s) => s.notes.forgetAhead(),
+			'a minute later': (s) => {
+				expect(s.waits.at(-1)).toBe(60_000);
+				s.runTimers();
+			}
+		};
+		for (const [how, end] of Object.entries(ends)) {
+			const s = joining({ n1: 'one' });
+			await s.ready;
+			await s.notes.bringAhead(of('n1'));
+			expect(s.held()).toBeGreaterThan(0);
+			await end(s);
+			expect([how, s.held()]).toEqual([how, 0]);
+			if (how === 'dropped') continue;
+			const coming = s.notes.bringAhead(of('n1'));
+			await Bun.sleep(0);
+			s.notes.forgetAhead();
+			await coming;
+			expect([how, s.held()]).toEqual([how, 0]);
+		}
+	});
+
+	test('one that is older than a minute isn’t used, though another was brought since', async () => {
+		const s = joining({ n1: 'one', n2: 'two' });
+		await s.ready;
+		const { clock } = s.notes as unknown as { clock: { now: () => number } };
+		await s.notes.bringAhead(of('n1'));
+		clock.now = () => 40_000;
+		await s.notes.bringAhead(of('n2'));
+		clock.now = () => 60_000;
+		expect(s.notes.isHere('n1')).toBe(true);
+		clock.now = () => 60_001;
+		expect(['n1', 'n2'].map((id) => s.notes.isHere(id))).toEqual([false, true]);
+		expect([await s.text('n1'), await s.text('n2'), s.asked.alone]).toEqual(['one', 'two', ['n1']]);
+	});
+
+	test('one that has become too old is asked for with others again', async () => {
+		const s = joining({ n1: 'one', n2: 'two' });
+		await s.ready;
+		const { clock } = s.notes as unknown as { clock: { now: () => number } };
+		await s.notes.bringAhead(of('n1'));
+		clock.now = () => 60_001;
+		await s.notes.bringAhead(of('n1', 'n2'));
+		expect([await s.text('n1'), await s.text('n2'), s.asked.many, s.asked.alone]).toEqual(['one', 'two', [['n1'], ['n1', 'n2']], []]);
+	});
+
+	test('those that come as the minute of the ones before them is over are here all the same', async () => {
+		const s = joining({ n1: 'one', n2: 'two' });
+		await s.ready;
+		await s.notes.bringAhead(of('n1'));
+		const { noteStates } = s.api;
+		s.api.noteStates = async (ids) => {
+			const answer = await noteStates(ids);
+			s.runTimers();
+			return answer;
+		};
+		await s.notes.bringAhead(of('n2'));
+		expect([s.notes.isHere('n2'), await s.text('n2'), s.asked.alone]).toEqual([true, 'two', []]);
+	});
+
+	test('over a line that has become slow no further answer is waited for: the notes of the first would be too old by then', async () => {
+		// (By the time since the first was asked for, not by that of each.)
+		for (const [ms, answers] of [[5000, 3], [7500, 3], [7501, 2], [15_000, 2], [15_001, 1], [40_000, 1]]) {
+			const s = joining({ n1: 'one', n2: 'two', n3: 'three' });
+			await s.ready;
+			const { clock } = s.notes as unknown as { clock: { now: () => number } };
+			let now = 0;
+			clock.now = () => now;
+			const { noteStates } = s.api;
+			s.api.noteStates = async (ids) => ((now += ms), { ...(await noteStates(ids.slice(0, 1))), later: ids.slice(1) });
+			const { putOff } = await s.notes.bringAhead(of('n1', 'n2', 'n3'));
+			expect([ms, s.asked.many.length, putOff]).toEqual([ms, answers, ['n2', 'n3'][answers - 1]]);
+			expect([await s.text('n1'), s.asked.alone]).toEqual(['one', []]);
+		}
+	});
+
+	test('it holds no more than there is room for, and asks for no more; what doesn’t fit an answer is asked for again', async () => {
+		const each = 700_000;
+		const ids = Array.from({ length: 16 }, (_, i) => `n${i}`);
+		const s = joining(Object.fromEntries(ids.map((id) => [id, id.padEnd(each, '.')])));
+		await s.ready;
+		const { noteStates } = s.api;
+		s.api.noteStates = async (asked) => ({ ...(await noteStates(asked.slice(0, 2))), later: asked.slice(2) });
+		const { putOff } = await s.notes.bringAhead(of(...ids));
+		// As many answers as leave no room for a whole one.
+		const answers = Math.ceil((LIMITS.aheadBytes - LIMITS.noteStatesBytes) / (2 * each));
+		expect([s.asked.many.length, putOff]).toEqual([answers, ids[2 * answers]]);
+		expect(s.held()).toBeWithin(2 * answers * each, LIMITS.aheadBytes);
+		for (const id of ids) expect((await s.text(id)).startsWith(id)).toBe(true);
+		expect(s.asked.alone).toEqual(ids.slice(2 * answers));
+
+		// Of a server that sends more than was asked for the first ones stay: their turns come first.
+		const more = joining(Object.fromEntries(ids.map((id) => [id, id.padEnd(each, '.')])));
+		await more.ready;
+		await more.notes.bringAhead(of(...ids));
+		for (const id of ids) await more.text(id);
+		expect(more.asked.alone).toEqual(ids.slice(Math.floor(LIMITS.aheadBytes / each)));
+	});
+
+	test('it says which notes were too large, and which has to be asked for again: for want of room, or since the first ones were all large', async () => {
+		const ids = ['n1', 'n2', 'n3'];
+		const s = joining({ n1: 'one', n2: 'two', n3: 'three' });
+		await s.ready;
+		const asked: { ids: string[]; most?: number; held: number }[] = [];
+		const { noteStates } = s.api;
+		let inOne = 1;
+		let large = 0;
+		s.api.noteStates = async (ids: string[], most?: number) => {
+			asked.push({ ids, most, held: s.held() });
+			return { ...(await noteStates(ids.slice(large, inOne))), large: ids.slice(0, large), later: ids.slice(inOne) };
+		};
+		/** What it said, and the requests it took. */
+		const brings = async (most?: number) => {
+			s.notes.forgetAhead();
+			asked.length = 0;
+			return { ...(await s.notes.bringAhead(of(...ids), most)), requests: asked.length };
+		};
+		// As long as there is room for a whole answer it goes on, with what is left.
+		expect(await brings()).toEqual({ large: [], requests: 3 });
+		expect(asked.map(({ ids }) => ids)).toEqual([ids, ids.slice(1), ids.slice(2)]);
+		expect(asked.map(({ most }) => most)).toEqual(asked.map(({ held }) => LIMITS.aheadBytes - held));
+		expect(asked[2].held).toBeGreaterThan(asked[1].held);
+
+		expect(await brings(LIMITS.noteStatesBytes)).toEqual({ large: [], putOff: 'n2', requests: 1 });
+		inOne = 3;
+		expect(await brings(1)).toEqual({ large: [], requests: 1 });
+		[inOne, large] = [2, 1];
+		expect(await brings(1)).toEqual({ large: ['n1'], putOff: 'n3', requests: 1 });
+		large = 2;
+		expect([await brings(), s.held()]).toEqual([{ large: ['n1', 'n2'], putOff: 'n3', requests: 1 }, 0]);
+	});
+
+	test('more notes than one request may name take several; a server that puts all of them off isn’t asked for ever', async () => {
+		const ids = Array.from({ length: LIMITS.noteStatesBatch + 5 }, (_, i) => `n${i}`);
+		const s = joining({});
+		await s.notes.bringAhead(of(...ids));
+		expect(s.asked.many.map((asked) => asked.length)).toEqual([LIMITS.noteStatesBatch, 5]);
+		let times = 0;
+		s.api.noteStates = async (asked) => (times++, { notes: [], missing: [], large: [], later: asked });
+		await s.notes.bringAhead(of('m1', 'm2'));
+		expect(times).toBe(1);
+	});
+
+	test('a server that doesn’t know the question is asked once, and otherwise twice in vain, until all is let go of. It isn’t told of, and the notes come', async () => {
+		for (const [refusal, again] of [[new SyncError('bad-request', 400), false], [new SyncError('not-found', 404), false], [new SyncError('forbidden', 403), false], [new SyncError('network', 0), true], [new SyncError('rate-limited', 429), true], [new TypeError('cut off'), true]] as const) {
+			const s = joining({ n1: 'one' });
+			await s.ready;
+			const { noteStates } = s.api;
+			let refused = 0;
+			s.api.noteStates = async () => {
+				refused++;
+				throw refusal;
+			};
+			for (let i = 0; i < 3; i++) await s.notes.bringAhead(of('n1'));
+			expect([refusal.message, refused]).toEqual([refusal.message, again ? 2 : 1]);
+			s.api.noteStates = noteStates;
+			await s.notes.bringAhead(of('n1'));
+			expect([s.asked.many.length, s.notes.isHere('n1')]).toEqual([0, false]);
+			s.notes.forgetAhead();
+			await s.notes.bringAhead(of('n1'));
+			expect([s.asked.many.length, s.notes.isHere('n1')]).toEqual([1, true]);
+			expect(await s.text('n1')).toBe('one');
+			expect(s.asked.alone).toEqual([]);
+		}
+	});
+
+	test('an answer in between makes the count of those in vain begin anew', async () => {
+		const ids = ['n1', 'n2', 'n3'];
+		const s = joining({ n1: 'one', n2: 'two', n3: 'three' });
+		await s.ready;
+		const { noteStates } = s.api;
+		for (const id of ids) {
+			s.api.noteStates = async () => Promise.reject(new SyncError('network', 0));
+			await s.notes.bringAhead(of(id));
+			s.api.noteStates = noteStates;
+			await s.notes.bringAhead(of(id));
+		}
+		expect([ids.map((id) => s.notes.isHere(id)), s.asked.many]).toEqual([[true, true, true], [['n1'], ['n2'], ['n3']]]);
+	});
+
+	test('a page that something on the way answers with, as if it were the answer, counts as one in vain', async () => {
+		const s = joining({ n1: 'one' });
+		await s.ready;
+		let times = 0;
+		s.api.noteStates = async () => (times++, { sign: 'in' } as never);
+		for (let i = 0; i < 3; i++) await s.notes.bringAhead(of('n1'));
+		expect([times, await s.text('n1')]).toEqual([2, 'one']);
+	});
+
+	test('a note that is started over is the server’s as it is then, not as it was brought', async () => {
+		const s = joining({ n1: 'one' });
+		await s.ready;
+		await s.notes.bringAhead(of('n1'));
+		await s.writes('n1', 'more ');
+		await s.notes.reset('n1');
+		expect((await s.notes.text('n1')).length).toBe('more one'.length);
 	});
 });

@@ -1,7 +1,8 @@
-import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, randomId, SyncError, toBase64, type ErrorCode, type Frame, type ServerMessage } from '@oxidian/protocol';
+import { encodeFrame, encodeUpdates, FRAME, fromBase64, LIMITS, randomId, SyncError, toBase64, type ErrorCode, type FileMeta, type Frame, type NoteStates, type ServerMessage } from '@oxidian/protocol';
 import { fileOfKey, joinTexts, layoutText, recordLinesOf, recordOf, setSegmentsText, singleLayout, textOf, Y, type Layout } from '@oxidian/notes';
 import { rebaseLines } from '@oxidian/content';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
+import { Ahead, AHEAD_MS, AHEAD_ROUND_MS } from './ahead';
 import type { Api } from './api';
 import type { Connection } from './connection';
 import type { Clock, LocalStore } from './ports';
@@ -131,6 +132,21 @@ interface Live {
 	settle: () => void;
 }
 
+/** A segment on the server: what this device lacks of it, and the server's state vector. */
+interface SegmentState {
+	update: Uint8Array;
+	sv: Uint8Array;
+}
+
+/** All the server had of a note at some moment (`NoteDocs.bringAhead`). */
+interface Brought {
+	/** When it came. */
+	at: number;
+	layout: Layout;
+	/** Each segment's whole state, by key. */
+	states: Map<string, SegmentState>;
+}
+
 /** A write the store hasn't taken (`NoteDocs.owed`). */
 interface Owed {
 	/** What to write when it's tried again, the latest there is. */
@@ -249,6 +265,9 @@ export class NoteDocs {
 	layoutConflict: (fileId: string, text: string) => void = () => {};
 	/** Each note's layout changes being taken, one at a time (`adoptLayout`). */
 	private readonly adopting = new Map<string, Promise<unknown>>();
+	/** Notes fetched before their turn, each for its next `sync` (`bringAhead`). */
+	private readonly ahead = new Ahead<Brought>(LIMITS.aheadBytes, () => this.api.news);
+	private cancelAhead: (() => void) | null = null;
 
 	constructor(
 		private readonly api: Api,
@@ -650,6 +669,100 @@ export class NoteDocs {
 	}
 
 	/**
+	 * @description Fetches notes that this device has nothing of yet before their turn, many with one request: the next `sync` of each finds
+	 *   it here then, once. What doesn't come this way `sync` fetches by itself, so nothing that fails here is told of: it meets it again.
+	 * → KEY: what is here is a little older than what `sync` would get, and never taken for more than that. Whatever happened to the note
+	 *   since (edited, split, moved, deleted, closed to this person) the log tells of after the place this device has read up to, as for a
+	 *   note that was fetched by itself just before. With the log read again, none of it is here any more (`Ahead`).
+	 * @param files - in the order they are about to be fetched. Left out: notes this device has something of, ones with much in them (each
+	 *   is to be fetched by itself), and all from `putOff` on
+	 * @param most - bytes, at most `LIMITS.aheadBytes`: over a slow line fewer
+	 * @returns those that have more in them than there was room for; and the first note that has to be asked for again, if not all fitted in. (Only
+	 *   the server knows how much a note has: the `size` in its list is 0 for every note.)
+	 */
+	async bringAhead(files: readonly FileMeta[], most: number = LIMITS.aheadBytes): Promise<{ large: string[]; putOff?: string }> {
+		const tooLarge: string[] = [];
+		let came = 0;
+		const began = this.clock.now();
+		// → KEY: not once it's through. The timer from the time before would go off meanwhile, and all that comes would be let go of unread. What is
+		//   left from then is known to be too old by itself (`takeAhead`).
+		this.cancelAhead?.();
+		try {
+			let ids: string[] = [];
+			for (const { kind, deleted, fileId } of files) if (kind === 'note' && !deleted && !this.isHere(fileId) && (await this.isNew(fileId))) ids.push(fileId);
+			while (ids.length && this.ahead.isWorthAsking && !this.stopped) {
+				const { round } = this.ahead;
+				const asked = ids.slice(0, LIMITS.noteStatesBatch);
+				const { notes, large, later } = await this.api.noteStates(asked, most - came);
+				tooLarge.push(...large);
+				for (const note of notes) {
+					const brought = broughtOf(note, this.clock.now());
+					const bytes = [...brought.states.values()].reduce((n, { update, sv }) => n + update.length + sv.length, 0);
+					came += bytes;
+					if (came > LIMITS.aheadBytes || !this.ahead.put(round, note.fileId, brought, bytes)) return { large: tooLarge };
+				}
+				// (Only now: a page that something on the way answers with has nothing of all this in it.)
+				this.ahead.answered();
+				ids = [...later, ...ids.slice(asked.length)];
+				// (Not again with what little room is left: a note that has more than that would count as a large one. Nor where nothing came: the
+				// first ones are large, and wait for no more answers of that kind. Nor over a line that has become slow: the first would be too old by then.)
+				if (ids.length && (!notes.length || most - came < LIMITS.noteStatesBytes || this.clock.now() - began > AHEAD_ROUND_MS)) return { large: tooLarge, putOff: ids[0] };
+			}
+		} catch (e) {
+			// RECOVER: see above.
+			this.ahead.failed(e);
+		} finally {
+			this.cancelAhead?.();
+			this.cancelAhead = this.stopped ? null : this.clock.after(AHEAD_MS, () => this.forgetAhead());
+		}
+		return { large: tooLarge };
+	}
+
+	/** Whether a note is here already (`bringAhead`), and not too old, for its next `sync`. */
+	isHere(fileId: string): boolean {
+		const brought = this.ahead.get(fileId);
+		return !!brought && this.clock.now() - brought.at <= AHEAD_MS;
+	}
+
+	/** Lets go of what `bringAhead` fetched and nobody took. */
+	forgetAhead(): void {
+		this.cancelAhead?.();
+		this.cancelAhead = null;
+		this.ahead.clear();
+	}
+
+	/** Whether this device has nothing of a note: neither its text, nor an editor on it, nor words the server may lack. */
+	private async isNew(fileId: string): Promise<boolean> {
+		return !this.isInUse(fileId) && !(await this.hasState(fileId));
+	}
+
+	/** Whether an editor is on a note, or words of it are here that the server may lack. */
+	private isInUse(fileId: string): boolean {
+		return this.live.has(fileId) || this.isUnanswered(fileId) || this.notSent(fileId);
+	}
+
+	/**
+	 * What was brought of a note, if it may still be used. It is let go of in any case.
+	 * → KEY: at once where something is written in it here: let go of just then (`drop`), that goes up only with a catch-up that has its documents.
+	 */
+	private takeAhead(fileId: string): Promise<Brought | undefined> | undefined {
+		const brought = this.ahead.get(fileId);
+		if (!brought) return undefined;
+		const isFresh = this.isHere(fileId);
+		this.ahead.drop(fileId);
+		if (!isFresh || this.isInUse(fileId)) return undefined;
+		return this.hasState(fileId).then((has) => (has ? undefined : brought));
+	}
+
+	/** What the server has of a segment and `doc` doesn't: as it was brought, or asked for now. */
+	private async stateOf(key: string, doc: Y.Doc, brought?: Brought): Promise<SegmentState> {
+		const state = brought?.states.get(key);
+		if (state) return state;
+		const { update, sv } = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
+		return { update: fromBase64(update), sv: fromBase64(sv) };
+	}
+
+	/**
 	 * Two-way catch-up over HTTP, segment by segment: take what the server has, send what it lacks. When the
 	 * server's segments changed meanwhile, the new layout is taken first. Returns the bytes each way, and
 	 * `changed`: whether the server's answer changed the note here (text added or removed that this device
@@ -660,6 +773,18 @@ export class NoteDocs {
 	 */
 	async sync(fileId: string): Promise<{ received: number; sent: number; changed: boolean }> {
 		const traffic = { received: 0, sent: 0, changed: false };
+		// The new segments' state comes down here: received, and a change when the text here changed with it (a
+		// note this device had only a record of gets all of its text this way when the server keeps it in
+		// several segments; a split of a note already here changes nothing).
+		const adopt = async (layout: Layout) => {
+			const adopted = await this.adoptLayout(fileId, layout, brought);
+			traffic.received += adopted.received;
+			traffic.changed ||= adopted.changed;
+		};
+		const taken = this.takeAhead(fileId);
+		let brought = taken && (await taken);
+		/** Whether all of it was counted as its segments were taken. */
+		let isCounted = false;
 		// An edit made while the requests are out may have missed what went up: the note stays dirty then.
 		const editedBefore = this.edited.get(fileId);
 		const changed = (_update: Uint8Array, origin: unknown) => {
@@ -667,10 +792,14 @@ export class NoteDocs {
 		};
 		for (let attempt = 0; ; attempt++) {
 			try {
+				// (Known to have other segments than the one that any note has at first: the server needn't refuse that one.)
+				if (brought && brought.layout.layout > (await this.layoutOf(fileId)).layout) {
+					await adopt(brought.layout);
+					isCounted = true;
+				}
 				for (const key of (await this.layoutOf(fileId)).keys) {
 					const doc = await this.doc(key);
-					const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
-					const theirs = fromBase64(state.update);
+					const { update: theirs, sv } = await this.stateOf(key, doc, brought);
 					// Yjs reports an update only for items or deletions the document didn't have.
 					doc.on('update', changed);
 					try {
@@ -678,20 +807,18 @@ export class NoteDocs {
 					} finally {
 						doc.off('update', changed);
 					}
-					const ours = lacking(doc, theirs, fromBase64(state.sv));
+					const ours = lacking(doc, theirs, sv);
 					if (ours) await this.api.noteUpdate(key, toBase64(ours));
-					if (hasContent(theirs)) traffic.received += theirs.length;
+					if (hasContent(theirs) && !isCounted) traffic.received += theirs.length;
 					if (ours) traffic.sent += ours.length;
 				}
 				break;
 			} catch (e) {
 				if (!(e instanceof SyncError && e.code === 'old-epoch') || attempt >= 3) throw e;
-				// The new segments' state comes down here: received, and a change when the text here changed with it (a
-				// note this device had only a record of gets all of its text this way when the server keeps it in
-				// several segments; a split of a note already here changes nothing).
-				const adopted = await this.adoptLayout(fileId, await this.api.noteLayout(fileId));
-				traffic.received += adopted.received;
-				traffic.changed ||= adopted.changed;
+				// (From now on the server is asked.)
+				brought = undefined;
+				isCounted = false;
+				await adopt(await this.api.noteLayout(fileId));
 			}
 		}
 		if (editedBefore !== undefined) this.answered.set(fileId, editedBefore);
@@ -735,15 +862,16 @@ export class NoteDocs {
 	 *   with another device's change, the server's text stays and ours is handed to `layoutConflict`. It runs in this
 	 *   note's turns (`inTurn`), so it never interleaves with another take or this device's own split landing, and
 	 *   asking again for a change already waiting joins it.
+	 * @param brought - what `bringAhead` had of the note, for a device that has nothing of it: its segments needn't be fetched
 	 * @returns the bytes of the server's state received for the new segments, and whether the note's text here
 	 *   changed with them (`sync`'s `changed`)
 	 * @throws when a request fails: nothing changed here then, and the next catch-up or opening takes it again
 	 */
-	adoptLayout(fileId: string, layout: Layout): Promise<{ received: number; changed: boolean }> {
+	adoptLayout(fileId: string, layout: Layout, brought?: Brought): Promise<{ received: number; changed: boolean }> {
 		// (An open note whose take keeps failing is announced the layout again on every refused frame.)
 		const waiting = this.takes.get(fileId);
 		if (waiting && sameLayout(waiting.layout, layout)) return waiting.turn;
-		const turn = this.inTurn(fileId, () => this.takeLayout(fileId, layout));
+		const turn = this.inTurn(fileId, () => this.takeLayout(fileId, layout, brought));
 		this.takes.set(fileId, { layout, turn });
 		const done = () => {
 			if (this.takes.get(fileId)?.turn === turn) this.takes.delete(fileId);
@@ -772,7 +900,7 @@ export class NoteDocs {
 	}
 
 	/** `adoptLayout`'s work, in one of the note's turns. */
-	private async takeLayout(fileId: string, layout: Layout): Promise<{ received: number; changed: boolean }> {
+	private async takeLayout(fileId: string, layout: Layout, brought?: Brought): Promise<{ received: number; changed: boolean }> {
 		const old = await this.layoutOf(fileId);
 		if (sameLayout(old, layout)) {
 			this.reopenIfOwed(fileId);
@@ -792,8 +920,7 @@ export class NoteDocs {
 			const isNew = !this.docs.has(key);
 			const doc = await this.doc(key);
 			if (isNew) made.push([key, doc]);
-			const state = await this.api.noteState(key, toBase64(Y.encodeStateVector(doc)));
-			const theirs = fromBase64(state.update);
+			const { update: theirs } = await this.stateOf(key, doc, brought);
 			Y.applyUpdate(doc, theirs, REMOTE);
 			if (hasContent(theirs)) received += theirs.length;
 		}
@@ -1663,6 +1790,7 @@ export class NoteDocs {
 	/** Forgets a note entirely: it was deleted, or this person lost access. */
 	async drop(fileId: string, reason: 'hidden' | 'deleted' = 'deleted'): Promise<void> {
 		this.letGo(fileId, reason);
+		this.ahead.drop(fileId);
 		this.live.delete(fileId);
 		this.forgetOpenings(fileId);
 		const layout = await this.layoutOf(fileId);
@@ -1817,6 +1945,7 @@ export class NoteDocs {
 	 */
 	async stop(): Promise<void> {
 		this.stopped = true;
+		this.forgetAhead();
 		for (const cancel of [this.cancelFlush, this.cancelMark, this.cancelRetry, ...this.sendTimers.values(), ...this.layoutChecks.values()]) cancel?.();
 		this.cancelFlush = null;
 		this.cancelMark = null;
@@ -2075,6 +2204,10 @@ function editsOver(
  */
 function writeMoved(texts: readonly Y.Text[], text: string): void {
 	setSegmentsText(texts, text, 'rebase', recordLinesOf(joinTexts(texts)), recordOf);
+}
+
+function broughtOf({ layout, segments }: NoteStates, at: number): Brought {
+	return { at, layout: { layout, keys: segments.map(({ key }) => key) }, states: new Map(segments.map(({ key, update, sv }) => [key, { update: fromBase64(update), sv: fromBase64(sv) }])) };
 }
 
 /** An update that carries nothing encodes as two zero bytes. */
