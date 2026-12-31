@@ -1,9 +1,11 @@
 import type { App } from 'obsidian'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 /*
 	Obsidian's own looks at a computer's disk, over a real folder: what `list`, `stat` and the queue below them do in 1.15.1 and 1.16.2, step for step
 	(read in their app.js), for the tests that compare our look at a vault with them.
+
+	→ KEY: the adapter is made with Electron's `original-fs`, not with `fs`, as there. In `fs` an `.asar` file is a folder (see `electronsFs`).
 */
 
 type Node = typeof import('node:fs').promises
@@ -13,10 +15,12 @@ export type Looks = Pick<Node, 'readdir' | 'stat' | 'lstat'>
 
 /** The stand-in, and what a test may ask of it. */
 export interface ComputerAdapter {
-	/** @param inside - with the queue below its functions, as Obsidian has it; without it nothing can be done but by them */
+	/** @param inside - with the queue below its functions, and Node's that they use, as Obsidian has them; without it nothing can be done but by them */
 	app(inside: boolean): App
 	/** Every look at the disk so far: which of Node's functions, and at what. */
 	looks: string[]
+	/** Those of them that were by Electron's `fs`. */
+	byFs: string[]
 	/** How many looks there were at a time, at most. */
 	most(): number
 	/** Reads the vault as Obsidian does when it opens it: it knows each file it shows by then, whatever its name is like on the disk. */
@@ -28,12 +32,34 @@ export interface ComputerAdapter {
 const written = (path: string) => path.replace(/[\u00a0\u202f]/g, ' ').normalize('NFC')
 const slashed = (path: string) => path.replace(/([\\/])+/g, '/').replace(/(^\/+|\/+$)/g, '') || '/'
 
+/** A file that Electron takes for an archive, as far as a path goes into it; and what follows. */
+const archive = (path: string) => /^(.*?\.asar)(?=$|[\\/])[\\/]?(.*)$/.exec(path)
+
+/** Electron's `fs` over the same disk: an `.asar` file is a folder there, with one file in it here, `inside.js`. (Tried with Electron 39.) */
+function electronsFs(own: Looks): Looks {
+	const isOne = async (path: string) => !!path && (await own.stat(path).catch(() => null))?.isFile() === true
+	return {
+		...own,
+		stat: async (path: string) => {
+			const [, file = '', within = ''] = archive(path) ?? []
+			// (As a folder it's told like the one it lies in, and what is in it like the archive.)
+			return own.stat(!(await isOne(file)) ? path : within ? file : dirname(file))
+		},
+		readdir: async (path: string, ...how: never[]) => {
+			const [, file = ''] = archive(path) ?? []
+			if (!(await isOne(file))) return own.readdir(path, ...how)
+			return how.length ? [{ name: 'inside.js', isDirectory: () => false }] : ['inside.js']
+		}
+	} as Looks
+}
+
 /**
  * @param base - the vault's folder
  * @param node - Node's functions as this computer has them (`before` runs ahead of each look, and is waited for)
  */
 export function computerAdapter(base: string, node: Looks, before: (look: string) => unknown = () => {}): ComputerAdapter {
 	const looks: string[] = []
+	const byFs: string[] = []
 	let [now, most] = [0, 0]
 	const watched =
 		(name: keyof Looks) =>
@@ -49,6 +75,16 @@ export function computerAdapter(base: string, node: Looks, before: (look: string
 			}
 		}
 	const disk = { readdir: watched('readdir'), stat: watched('stat'), lstat: watched('lstat') } as Looks
+	const electrons = electronsFs(disk)
+	const fs = Object.fromEntries(
+		(['readdir', 'stat', 'lstat'] as const).map((name) => [
+			name,
+			(path: string, ...how: never[]) => {
+				byFs.push(`${name} ${path.slice(base.length + 1)}`)
+				return (electrons[name] as (path: string, ...how: never[]) => unknown)(path, ...how)
+			}
+		])
+	)
 
 	/** The files that Obsidian shows, by the names it has for them: their names on the disk. */
 	const known = new Map<string, string>()
@@ -104,10 +140,11 @@ export function computerAdapter(base: string, node: Looks, before: (look: string
 
 	const shared = globalThis as { window?: unknown }
 	const window = shared.window
-	shared.window = { require: (name: string) => ({ fs: { promises: disk } })[name] }
+	shared.window = { require: (name: string) => ({ fs: { promises: fs }, 'original-fs': { promises: disk } })[name] }
 	return {
-		app: (inside) => ({ vault: { adapter: { getFullPath, stat, list, ...(inside ? { queue, reconcileInternalFile: async () => {} } : {}) } } }) as unknown as App,
+		app: (inside) => ({ vault: { adapter: { getFullPath, stat, list, ...(inside ? { queue, reconcileInternalFile: async () => {}, fsPromises: disk } : {}) } } }) as unknown as App,
 		looks,
+		byFs,
 		most: () => most,
 		open: () => open(),
 		done: () => void (shared.window = window)

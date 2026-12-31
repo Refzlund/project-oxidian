@@ -47,13 +47,11 @@ interface Said {
 /**
  * What both ways say of the vault, each asked twice (the first time also compares), and how often each looked at the disk the second time.
  * @param closed - what can't be opened, by its path on the disk
- * @param shown - what Node's functions say in place of their own, as Electron's do of an `.asar` file
  */
-async function both({ closed = () => false, shown = (own) => own }: { closed?: (path: string) => boolean; shown?: (own: typeof node) => typeof node } = {}) {
-	const own = shown(node)
+async function both({ closed = () => false }: { closed?: (path: string) => boolean } = {}) {
 	const open = <T>(look: (path: string, ...rest: never[]) => Promise<T>) => (path: string, ...rest: never[]) => (closed(path.slice(base.length + 1)) ? Promise.reject(refused('EPERM', path)) : look(path, ...rest))
 	const says = async (inside: boolean) => {
-		const adapter = computerAdapter(base, { readdir: open(own.readdir as never), stat: open(own.stat as never), lstat: own.lstat } as never)
+		const adapter = computerAdapter(base, { readdir: open(node.readdir as never), stat: open(node.stat as never), lstat: node.lstat } as never)
 		try {
 			await adapter.open()
 			const fs = new ObsidianVaultFs(adapter.app(inside), true)
@@ -146,15 +144,16 @@ describe('a look at the whole vault, below the adapter, says what the adapter sa
 		expect((await both()).said.failed).toBe('ELOOP')
 	}, 60_000)
 
-	test('of a file that is shown as a folder with files in it, as Electron does with an `.asar` one: that it is one', async () => {
+	test("of an `.asar` file, which only Electron's `fs` shows as a folder with files in it: that it is a file, wherever it lies", async () => {
+		await put('app.asar', 'packed')
 		await putFirst()
-		await put('Notes/app.asar', 'packed')
+		await put('Notes/app.asar', 'packed too')
+		await put('.hidden/app.asar', 'packed as well')
+		await put('A folder.asar/a.md')
 		await put('a.md')
-		await node.mkdir(at('.away'))
-		await node.writeFile(at('.away/inside.js'), 'inside')
-		const away = (path: string) => path.replace(/Notes\/app\.asar/, '.away')
-		const { said } = await both({ shown: (own) => ({ ...own, stat: (path: string) => own.stat(away(path)), readdir: (path: string, how: object) => own.readdir(away(path), how) }) as never })
-		expect(paths(said)).toEqual(['.away/inside.js', 'Notes/app.asar/inside.js', 'a.md'])
+		const { said } = await both()
+		expect(paths(said)).toEqual(['.hidden/app.asar', 'A folder.asar/a.md', 'Notes/app.asar', 'a.md', 'app.asar'])
+		expect(said.unseen).toEqual([])
 	})
 
 	test.skipIf(process.platform !== 'linux')('of names that Obsidian writes otherwise than the disk, of a pipe, and of a backslash', async () => {
@@ -307,6 +306,30 @@ test('a file that is written just as it is compared doesn’t say that Obsidian 
 		await fs.list()
 		// (One of the three is still to compare at most: each costs two looks more.)
 		expect([n, adapter.looks.length - before]).toEqual([11, 1 + 10 + 2])
+	} finally {
+		adapter.done()
+	}
+})
+
+test("Electron's `fs` is asked nothing where all is in order, and an adapter that hasn't Node's functions is asked for everything", async () => {
+	await put('app.asar')
+	await put('Notes/a.md')
+	const adapter = computerAdapter(base, node)
+	try {
+		const app = adapter.app(true)
+		const listed = async () => (await new ObsidianVaultFs(app, true).list()).map(({ path }) => path).sort()
+		expect(await listed()).toEqual(['Notes/a.md', 'app.asar'])
+		const quick = adapter.looks.length
+		for (const without of [{}, { readdir: node.readdir }, undefined]) {
+			Object.assign(adapterIn(app), { fsPromises: without })
+			adapter.looks.length = 0
+			expect(await listed()).toEqual(['Notes/a.md', 'app.asar'])
+			// (Each folder is listed, and each thing in one looked at; and then each file again.)
+			expect(adapter.looks.length).toBe(2 + 3 + 2)
+		}
+		// (Quicker by the look at a folder and the second ones; but for the first files, which are compared.)
+		expect(quick).toBe(2 + 2 + 2 * 2)
+		expect(adapter.byFs).toEqual([])
 	} finally {
 		adapter.done()
 	}

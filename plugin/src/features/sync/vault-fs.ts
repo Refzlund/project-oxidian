@@ -25,6 +25,8 @@ interface AdapterInside {
 	getFullPath?(path: string): string
 	/** The phone's file system. (The desktop's adapter has Node's `fs` here, whose functions take a callback.) */
 	fs?: Partial<PhoneFs>
+	/** Node's functions, those that the desktop's adapter itself looks at the disk with. A phone's hasn't them. */
+	fsPromises?: Partial<Pick<typeof import('node:fs').promises, 'readdir' | 'stat'>>
 }
 
 /** What replacing a file uses of the phone's file system. Each is one call into the phone's native code. */
@@ -136,14 +138,16 @@ export class ObsidianVaultFs implements VaultFs {
 	 * → KEY: the adapter looks at each thing in a folder only to tell files from folders, one after the other, and then once more at each file for its size and
 	 *   time (1.15.1 and 1.16.2). With a list Node tells which is which at once, so one look at each file is enough, and none at a folder; some at a time.
 	 * → KEY: in turns of the adapter's queue, as its own looks: no file is met that Obsidian itself is half way through writing. And in small ones (`LOOKED_AT_ONCE`).
-	 * → KEY: what a look says counts, not the list: Electron shows an `.asar` file as a folder with files in it, and so does Obsidian. A link is looked at too.
+	 * → KEY: by the adapter's own functions, never by those of `require('fs')`. Obsidian makes it with Electron's `original-fs` (1.15.1 and 1.16.2). In Electron's
+	 *   `fs` an `.asar` file is a folder with files in it: the file would be missing here, and what is missing is deleted for everyone.
+	 * → A link is no folder to the list, whatever it leads to: it's looked at too.
 	 * @returns null when anything there is out of the ordinary (it can't be looked at, went meanwhile, leads nowhere, or Obsidian writes its name otherwise than the
 	 *   disk), or this Obsidian hasn't what it takes: then `listFolder` says what is so
 	 */
 	private async lookBelow(dir: string): Promise<Listed | null> {
 		const queue = this.desktop && !this.tellsOtherwise ? this.belowAdapter()?.queue : null
-		if (!queue) return null
-		const { readdir, stat } = nodeFs()
+		const { readdir, stat } = (this.adapter as unknown as AdapterInside).fsPromises ?? {}
+		if (!queue || typeof readdir !== 'function' || typeof stat !== 'function') return null
 		const listed: Required<Listed> = { files: [], folders: [], stats: new Map() }
 		try {
 			const things = await queue(() => readdir(this.onComputer(dir), { withFileTypes: true }))
@@ -161,7 +165,7 @@ export class ObsidianVaultFs implements VaultFs {
 					}
 				}
 			}
-			return (await this.isToldAlike(listed.stats)) ? listed : null
+			return (await this.isToldAlike(listed.stats, stat)) ? listed : null
 		} catch {
 			// RECOVER: `listFolder` finds what it is, and says it.
 			return null
@@ -171,12 +175,13 @@ export class ObsidianVaultFs implements VaultFs {
 	/**
 	 * Whether Obsidian tells files as `lookBelow` found them. Asked about the first ones only: it's for an Obsidian to come that rounds a time otherwise, say. By
 	 * `stat`, which goes on asking it, every file would seem to be changed then, at each look at the vault.
+	 * @param look - the function that `lookBelow` found them with
 	 */
-	private async isToldAlike(stats: Required<Listed>['stats']): Promise<boolean> {
+	private async isToldAlike(stats: Required<Listed>['stats'], look: typeof import('node:fs').promises.stat): Promise<boolean> {
 		for (const [path, found] of stats) {
 			if (this.compared >= COMPARED) break
 			const told = await this.stat(path)
-			const { size, mtimeMs } = await nodeFs().stat(this.onComputer(path))
+			const { size, mtimeMs } = await look(this.onComputer(path))
 			// (Written since: it says nothing.)
 			if (size !== found.size || Math.round(mtimeMs) !== found.mtime) continue
 			if (!sameStat(told, found)) this.tellsOtherwise = true
