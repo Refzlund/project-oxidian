@@ -1,6 +1,7 @@
 import { SyncError, type Principal } from '@oxidian/protocol';
 import type { RpcMethod } from '../core/rpc';
 import type { Platform } from './router';
+import { VaultBusy } from './vault-busy';
 
 /** How often, and how long apart, the vault is asked again about a chunk that is just being deleted from storage. */
 const TRIES = 12;
@@ -28,7 +29,7 @@ export async function storeChunk(
 			if (!((await call('missing', p, [hash], true)) as string[]).length) return;
 			break;
 		} catch (e) {
-			if (!(e instanceof SyncError && e.code === 'server-error') || tries >= TRIES) throw e;
+			if (!(e instanceof SyncError && e.code === 'server-error') || e instanceof VaultBusy || tries >= TRIES) throw e;
 			await wait(WAIT_MS);
 		}
 	}

@@ -1,6 +1,6 @@
 process.env.OXIDIAN_LOCAL = '1';
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { cf, createTestContext, env } from 'devflare/test';
 import { contentHash, sha256 } from '@oxidian/content';
 import { docFrom, freshDocument, layoutText, textFromUpdate, textOf, Y } from '@oxidian/notes';
@@ -219,6 +219,32 @@ describe('the Worker on workerd', () => {
 		// The state vectors a device gets that says it has nothing.
 		const [{ key, sv }] = answer.notes[1].segments;
 		expect(await (await get(`notes/${key}?sv=AA%3D%3D`, token)).json()).toMatchObject({ sv });
+	});
+
+	test("a vault that is overloaded is answered as the server's own failure, for a request as for a live connection", async () => {
+		// The Worker's own code, with everything as it is but for the vault. (By a name only known when it runs: its types are Cloudflare's, which
+		// the rest of the tests is checked without.)
+		const worker = (await import('../src/worker/fetch' as string)) as { fetch: (event: { request: Request; env: unknown }) => Promise<Response> };
+		const real = env as unknown as Record<string, unknown>;
+		const { ticket } = (await (await post('ticket', {}, token)).json()) as { ticket: string };
+		const answers = async (message: string) => {
+			const fails = () => Promise.reject(Object.assign(new Error(message), { remote: true, overloaded: true }));
+			const broken = { CHUNKS: real.CHUNKS, SESSION_SECRET: real.SESSION_SECRET, VAULT: { getByName: () => ({ call: fails, fetch: fails }) } };
+			const ask = async (path: string, headers: Record<string, string>) => {
+				const response = await worker.fetch({ request: new Request(`http://server/api/vaults/${vault}/${path}`, { headers }), env: broken });
+				return [response.status, ((await response.json()) as { error: string }).error];
+			};
+			const quiet = spyOn(console, 'error').mockImplementation(() => {});
+			try {
+				return [await ask('changes?since=0', { authorization: `Bearer ${token}` }), await ask(`socket?ticket=${encodeURIComponent(ticket)}`, { upgrade: 'websocket' })];
+			} finally {
+				quiet.mockRestore();
+			}
+		};
+		const again = [500, 'server-error'];
+		expect(await answers('Durable Object is overloaded. Too many requests queued.')).toEqual([again, again]);
+		const refused = [400, 'bad-request'];
+		expect(await answers("Durable Object's isolate exceeded its memory limit and was reset.")).toEqual([refused, refused]);
 	});
 });
 

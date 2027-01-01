@@ -2,6 +2,7 @@ import { handle, type Platform } from '../http/router';
 import { ServerSetup } from '../http/claim';
 import type { RpcMethod, RpcReply } from '../core/rpc';
 import type { VaultRoom } from './do.vault';
+import { askVault } from './vault-calls';
 
 export interface Env {
 	VAULT: DurableObjectNamespace<VaultRoom>;
@@ -44,7 +45,7 @@ function platform(env: Env): Platform {
 	return {
 		vault: (id) => {
 			const stub = env.VAULT.getByName(id);
-			return { call: (method: RpcMethod, args: unknown[]) => stub.call(method, args) as Promise<RpcReply> };
+			return { call: (method: RpcMethod, args: unknown[]) => askVault(() => stub.call(method, args) as Promise<RpcReply>) };
 		},
 		blobs: {
 			async put(key, bytes) {
@@ -78,7 +79,7 @@ function platform(env: Env): Platform {
 			// A fresh URL the Worker builds itself: nothing from the client's URL reaches the vault.
 			const url = new URL('https://vault.internal/socket');
 			url.searchParams.set('principal', JSON.stringify(principal));
-			return env.VAULT.getByName(vaultId).fetch(new Request(url, { headers: { upgrade: 'websocket' } }));
+			return askVault(() => env.VAULT.getByName(vaultId).fetch(new Request(url, { headers: { upgrade: 'websocket' } })));
 		}
 	};
 }
