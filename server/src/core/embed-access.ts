@@ -6,6 +6,7 @@ import type { AgentPrivacy } from './agent-privacy';
 import type { Attachments } from './attachments';
 import { embedsOf } from './files';
 import type { Meter } from './meter';
+import type { ReadAhead } from './read-ahead';
 import { getFile, type FileRow, type NoteRef } from './rows';
 import { isShut, normaliseTarget, UNSEEN } from './sharing';
 import type { Sql } from './sql';
@@ -131,6 +132,7 @@ const ASKED_PER_STEP = 20_000;
 export interface EmbedAccessHost {
 	readonly agentPrivacy: AgentPrivacy;
 	readonly attachments: Attachments;
+	readonly ahead: ReadAhead;
 	/** Everybody but a file's owner. */
 	others(owner: string): string[];
 	/** Whose change a note makes to a file it embeds, when the note is worked out again for `editor`'s. */
@@ -205,7 +207,7 @@ export class EmbedAccess {
 	/** The most somebody other than its owner gets of a file. */
 	limit(row: Pick<FileRow, 'file_id' | 'owner' | 'path' | 'scope'>, person: string): Level {
 		if (row.scope !== 'vault' || this.isNote(row)) return 'edit';
-		return this.of(row.file_id, person)?.level ?? (this.finished() ? 'edit' : this.byNotes(this.naming(row), person).soon);
+		return this.host.ahead.limit(row.file_id, person) ?? (this.finished() ? 'edit' : this.byNotes(this.naming(row), person).soon);
 	}
 
 	/** What the notes that name a file leave of it to whoever is invited next: `ofNote` says what they would have of a note. */

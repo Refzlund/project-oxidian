@@ -60,7 +60,8 @@ export function chunksOf(sql: Sql, fileId: string, version: number): ChunkRef[] 
 	return sql.all<ChunkRef>('SELECT hash, size FROM file_chunks WHERE file_id = ? AND version = ? ORDER BY ord', fileId, version);
 }
 
-export function toMeta(sql: Sql, row: FileRow, level: Level): FileMeta {
+/** @param content - a file's content of a version: `chunksOf`, or read for many files at once (`ReadAhead`) */
+export function toMeta(content: { chunks(fileId: string, version: number): ChunkRef[] }, row: FileRow, level: Level): FileMeta {
 	const meta: FileMeta = {
 		fileId: row.file_id,
 		path: row.path,
@@ -74,6 +75,6 @@ export function toMeta(sql: Sql, row: FileRow, level: Level): FileMeta {
 		deleted: !!row.deleted,
 		level
 	};
-	if (row.kind === 'blob' && !row.deleted) meta.chunks = chunksOf(sql, row.file_id, row.content_version ?? row.version);
+	if (row.kind === 'blob' && !row.deleted) meta.chunks = content.chunks(row.file_id, row.content_version ?? row.version);
 	return meta;
 }

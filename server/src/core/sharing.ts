@@ -15,15 +15,12 @@ import { LanePlaces, PLACES_MAX } from './lane-places';
 import { LastShown } from './last-shown';
 import { NEXT, type LeftClosed } from './left-closed';
 import type { People } from './people';
+import { SHUT, type ReadAhead } from './read-ahead';
 import { inFolder } from './folder-state';
 import { getFile, handedFrom, OVER, pathKey, type FileRow, type NoteRef } from './rows';
 import { counted, isLater, ShownLater } from './shown-later';
 import type { Sql } from './sql';
 import { UnreadNotes } from './unread-notes';
-
-/** Whether somebody (`a`, `e`: what they have in `access` and `embed_access`) is kept from a file, and doesn't only wait for it. */
-const SHUT = `((COALESCE(a.level, 'hidden') = 'hidden' AND COALESCE(a.pending, 'hidden') = 'hidden')
-	OR (COALESCE(e.level, 'edit') = 'hidden' AND COALESCE(e.pending, 'hidden') = 'hidden'))`;
 
 interface SettingRow {
 	owner: string;
@@ -116,11 +113,13 @@ export class Sharing implements EmbedAccessHost {
 		private readonly files: Files,
 		readonly people: People,
 		readonly attachments: Attachments,
+		/** What `level` goes by of a file, read for many at once by who looks at many. */
+		readonly ahead: ReadAhead,
 		private readonly configDir: string,
 		readonly now: () => number
 	) {
 		this.keptClosed = new KeptClosed(sql);
-		this.lanes = new LanePlaces(sql, () => attachments.forgetKnown());
+		this.lanes = new LanePlaces(sql, ahead, () => attachments.forgetKnown());
 		this.embedAccess = new EmbedAccess(sql, this, configDir, now);
 		this.lastShown = new LastShown(sql, this, configDir, now);
 		this.unreadNotes = new UnreadNotes(sql, this);
@@ -142,8 +141,7 @@ export class Sharing implements EmbedAccessHost {
 		const stored =
 			row.scope === 'person' || row.owner === reader.person
 				? null
-				: (has ?? this.sql.all<{ level: Level }>('SELECT level FROM access WHERE file_id = ? AND person_id = ?', row.file_id, reader.person)[0]
-						?.level ?? 'hidden');
+				: (has ?? this.ahead.access(row.file_id, reader.person) ?? 'hidden');
 		const most = stored === null || stored === 'hidden' ? stored : stricter(stored, this.embedAccess.limit(row, reader.person));
 		const level = levelFor(reader, row, this.configDir, most);
 		if (!reader.agent) return level;
@@ -181,7 +179,7 @@ export class Sharing implements EmbedAccessHost {
 		if (capped === 'hidden') return capped;
 		// Held back from this one agent, as from a person: a lane's copy of a file it wasn't given (lanes.ts `guard`), or what its
 		// owner opened to somebody just now (`AgentPrivacy.waitAlong`).
-		if (this.sql.all('SELECT 1 FROM access WHERE file_id = ? AND person_id = ? AND (held = 1 OR loosen_at IS NOT NULL)', row.file_id, AGENT_EDITOR + agent.agentId).length) return 'hidden';
+		if (this.ahead.isHeld(row.file_id, AGENT_EDITOR + agent.agentId)) return 'hidden';
 		if (agent.includePrivate) return this.agentMade.gives(row, person, agent.agentId) ? capped : 'hidden';
 		return this.agentPrivacy.narrower(row, person, agent.agentId) || this.agentPrivacy.kept(row, person, agent.agentId) ? 'hidden' : capped;
 	}
@@ -190,16 +188,7 @@ export class Sharing implements EmbedAccessHost {
 
 	/** The people a file is kept from, its owner aside: not those who only wait for it (`pending`), to whom it opens by itself (`isShut`). */
 	shutOut({ file_id, owner }: Pick<FileRow, 'file_id' | 'owner'>): string[] {
-		const shut = this.sql
-			.all<{ person_id: string }>(
-				`SELECT p.person_id FROM people p LEFT JOIN access a ON a.person_id = p.person_id AND a.file_id = ?
-				 LEFT JOIN embed_access e ON e.person_id = p.person_id AND e.file_id = ?
-				 WHERE p.removed = 0 AND p.person_id != ? AND ${SHUT}`,
-				file_id,
-				file_id,
-				owner
-			)
-			.map((r) => r.person_id);
+		const shut = this.ahead.shutOut(file_id, owner);
 		if (this.embedAccess.finished()) return shut;
 		// Not every file has its limits yet: this one's are worked out as it's asked for.
 		const row = getFile(this.sql, file_id);
@@ -248,15 +237,7 @@ export class Sharing implements EmbedAccessHost {
 
 	/** Whether anybody but its owner doesn't have a file now: they are kept from it, or wait for it. */
 	isLacked(row: FileRow): boolean {
-		const lacks = this.sql.all(
-			`SELECT 1 FROM people p LEFT JOIN access a ON a.person_id = p.person_id AND a.file_id = ?
-			 LEFT JOIN embed_access e ON e.person_id = p.person_id AND e.file_id = ?
-			 WHERE p.removed = 0 AND p.person_id != ? AND (COALESCE(a.level, 'hidden') = 'hidden' OR COALESCE(e.level, 'edit') = 'hidden') LIMIT 1`,
-			row.file_id,
-			row.file_id,
-			row.owner
-		).length;
-		return lacks > 0 || (!this.embedAccess.finished() && this.people.others(row.owner).some((person) => this.embedAccess.waitsForIts(row, person)));
+		return this.ahead.isLacked(row.file_id, row.owner) || (!this.embedAccess.finished() && this.people.others(row.owner).some((person) => this.embedAccess.waitsForIts(row, person)));
 	}
 
 	/** Whether anybody but its owner has a file now. */

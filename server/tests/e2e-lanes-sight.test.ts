@@ -1,3 +1,4 @@
+import { ReadAhead } from '../src/core/read-ahead';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { AgentApi } from '@oxidian/sync-client';
 import type { AgentFolder, CommitOp, Lane } from '@oxidian/protocol';
@@ -436,7 +437,7 @@ describe('what an access doesn’t see is not lost, and not told by a way round'
 		db.run('CREATE TABLE lanes (folder TEXT, base TEXT, person_id TEXT)');
 		db.run('CREATE TABLE lane_places (folder TEXT, base TEXT, PRIMARY KEY (folder, base))');
 		const add = (folder: string, base: string) => db.run("INSERT INTO lanes VALUES (?, ?, 'a')", folder, base);
-		const lanes = new LanePlaces(db);
+		const lanes = new LanePlaces(db, new ReadAhead(db));
 		const hides = (path: string, folder: string) => lanes.sees(path, { folders: [{ path: '', level: 'edit' }, { path: folder, level: 'hidden' }], hidden: [] }) === 'hidden';
 		add('Site/Lanes/old', 'Site');
 		add('Work/Lanes/new', 'Site/Lanes/old/draft');

@@ -20,6 +20,7 @@ import { linesFrom, matchingLines, mayBeText, readCursor, replaceIn, textVersion
 import { withoutOwner } from './files';
 import { inExactFolder } from './folder-state';
 import { compareKeys, keyRanges, type KeyRange } from './key-ranges';
+import type { Batch } from './read-ahead';
 import { chunksOf, pathKey, type FileRow } from './rows';
 import type { VaultHost } from './vault-host';
 
@@ -117,12 +118,12 @@ class Refused extends Error {
 	}
 }
 
-/** What the tools read of a file's row. */
-type Row = Pick<FileRow, 'file_id' | 'path' | 'path_key' | 'scope' | 'owner' | 'kind' | 'version' | 'content_version' | 'hash' | 'size' | 'mtime'> & {
+/** What the tools read of a file: its row, whole, as all of it may count for who sees it. */
+type Row = FileRow & {
 	/** Live files at its path, itself included: under 2, it shows at its own path (`Files.shownPath`). */
 	clashes: number;
 };
-const COLUMNS = `file_id, path, path_key, scope, owner, kind, version, content_version, hash, size, mtime,
+const COLUMNS = `files.*,
 	(SELECT COUNT(*) FROM files g WHERE g.path_key = files.path_key AND g.deleted = 0) AS clashes`;
 
 /** A file the caller may see, at the path they see it at. */
@@ -130,6 +131,12 @@ interface Seen {
 	row: Row;
 	path: string;
 	level: Exclude<Level, 'hidden'>;
+}
+
+/** One of many that are looked at. */
+interface SeenAmong extends Seen {
+	/** The files it was read with, which the next question about it is asked for as well (`ReadAhead.during`). */
+	batch: Batch;
 }
 
 /** The agent tools' vault side. */
@@ -173,6 +180,7 @@ export class AgentFiles {
 		let last: Cursor | null = null;
 		let room: number = LIMITS.agentReadChars;
 		let open: AgentListEntry | null = null;
+		const { ahead } = this.host.sharing;
 		for (const seen of this.visible(reader, args.folder, args.after === undefined ? null : readCursor(args.after))) {
 			const parts = seen.path.split('/');
 			const direct = parts.length === depth + 1;
@@ -181,7 +189,7 @@ export class AgentFiles {
 			else {
 				if (last && (entries.length >= LIMITS.agentPage || room <= 0)) return { done: { entries, next: writeCursor(last) } };
 				open = !args.deep && !direct ? this.folderEntry(reader, folder, 1) : null;
-				const entry = open ?? this.fileEntry(seen);
+				const entry = open ?? ahead.during(seen.batch, () => this.fileEntry(seen));
 				if (args.properties && entry.kind === 'note') room -= this.addProperties(seen.row, entry);
 				entries.push(entry);
 			}
@@ -370,7 +378,7 @@ export class AgentFiles {
 	 * The files a caller may see below a folder ('' for all), in the order of their paths' lower case, after `from`. Reads
 	 * only the parts of the vault the caller was given (`keyRanges`), so an agent's small folder costs what the folder holds.
 	 */
-	private *visible(reader: Reader, folder: string, from: Cursor | null): Generator<Seen> {
+	private *visible(reader: Reader, folder: string, from: Cursor | null): Generator<SeenAmong> {
 		const after = from && { key: pathKey(from.key, 'vault', ''), id: from.fileId, again: from.line > 0 };
 		for (const range of keyRanges(folder, reader.agent)) {
 			if (after && compareKeys(range.end, after.key) <= 0) continue;
@@ -378,7 +386,7 @@ export class AgentFiles {
 		}
 	}
 
-	private *visibleIn(reader: Reader, { start, end }: KeyRange, from: { key: string; id: string; again: boolean } | null): Generator<Seen> {
+	private *visibleIn(reader: Reader, { start, end }: KeyRange, from: { key: string; id: string; again: boolean } | null): Generator<SeenAmong> {
 		let after = from;
 		for (;;) {
 			const rows = this.host.sql.all<Row>(
@@ -389,9 +397,12 @@ export class AgentFiles {
 				...(after ? [after.key, after.key, after.id] : []),
 				ROWS
 			);
+			// (Each is looked at when it's asked for: an access is noted to have been given what it is given, not what comes after.)
+			const { ahead } = this.host.sharing;
+			const batch = ahead.batchOf(rows);
 			for (const row of rows) {
-				const seen = this.see(reader, row);
-				if (seen) yield seen;
+				const seen = ahead.during(batch, () => this.see(reader, row));
+				if (seen) yield { ...seen, batch };
 			}
 			if (rows.length < ROWS) return;
 			const last = rows[rows.length - 1];
@@ -429,7 +440,7 @@ export class AgentFiles {
 	private fileEntry({ row, path, level }: Seen): AgentListEntry {
 		const note = extensionOf(row.path) === 'md';
 		// A note's row keeps the time it was made: when it changed is in the log.
-		const logged = row.kind === 'note' ? this.host.sql.all<{ at: number | null }>("SELECT MAX(at) AS at FROM log WHERE file_id = ? AND action = 'note' AND person IS NULL", row.file_id)[0]?.at : null;
+		const logged = row.kind === 'note' ? this.host.sharing.ahead.lastChange(row.file_id) : null;
 		return { path, kind: note ? 'note' : 'file', level, size: row.size, mtime: Math.max(row.mtime, logged ?? 0) };
 	}
 

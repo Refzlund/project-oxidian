@@ -63,7 +63,7 @@ export class AgentPrivacy {
 	/** Whether a file is in its first hold, or is a picture agents weren't told of yet (`agent_waits`) and a note that embeds it is in its own: nobody has seen it, and that note may close it still. */
 	private isNew(row: FileRow): boolean {
 		if (this.sharing.newFileHeld(row)) return true;
-		if (this.isNote(row) || !this.sql.all('SELECT 1 FROM agent_waits WHERE file_id = ?', row.file_id).length) return false;
+		if (this.isNote(row) || !this.sharing.ahead.waitsForAgents(row.file_id)) return false;
 		return this.notesNaming(row).some(({ notes }) => notes.some((note) => this.sharing.newFileHeld(getFile(this.sql, note.file_id)!)));
 	}
 
@@ -388,7 +388,7 @@ export class AgentPrivacy {
 
 	/** Whether only Private notes embedded a picture when the last of them let go of it (`private_pictures`). */
 	wasPrivate(fileId: string): boolean {
-		return this.sql.all('SELECT 1 FROM private_pictures WHERE file_id = ?', fileId).length > 0;
+		return this.sharing.ahead.wasPrivate(fileId);
 	}
 
 	// ── Telling their machines ──

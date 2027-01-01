@@ -112,6 +112,7 @@ import { namesInEdit, namesInFacts, PUT_ASIDE } from './last-shown';
 import { isPhoneNotice, People, type Joined } from './people';
 import { checkPhoneInvite, lateStepUpKey, presyncReader, storedFolders } from './phone-links';
 import { joinFiles, nestedFolders, topFolders } from './join-folders';
+import { ReadAhead } from './read-ahead';
 import { readableChunkSizes } from './chunk-bundle';
 import { chunksOf, getFile, handedFrom, OVER, pathKey, type FileRow } from './rows';
 
@@ -313,14 +314,19 @@ export class VaultCore {
 		// Every service writes through this, so the meter counts the vault's writes.
 		const counted = this.meter.counted(raw);
 		const attachments = new Attachments(counted);
+		const ahead = new ReadAhead(counted);
 		const sql: Sql = {
 			...counted,
-			run: (query, ...params) => attachments.write(query, params, () => counted.run(query, ...params)),
+			run: (query, ...params) => {
+				ahead.written();
+				return attachments.write(query, params, () => counted.run(query, ...params));
+			},
 			tx: (fn) => {
 				try {
 					return counted.tx(fn);
 				} catch (e) {
 					// What was read inside it may never have been: the things kept in memory of what it writes.
+					ahead.written();
 					attachments.forget();
 					this.sharing.forgetRules();
 					this.agentPrivacy.forgetEmbeds();
@@ -342,7 +348,7 @@ export class VaultCore {
 		this.segments = new NoteSegments(sql, this.notes, now, (fileId) => this.readersNow(fileId));
 		this.history = new NoteHistory(sql, now);
 		this.wokeAt = this.files.head();
-		this.sharing = new Sharing(sql, this.files, this.people, attachments, this.configDir, now);
+		this.sharing = new Sharing(sql, this.files, this.people, attachments, ahead, this.configDir, now);
 		this.pdfNotes = new PdfNotes(sql, this.files, this.sharing, now);
 		this.files.sharing = this.sharing;
 		this.agentPrivacy = new AgentPrivacy(sql, this.sharing, this.files, this.people.agents, this.history, this.configDir, now);

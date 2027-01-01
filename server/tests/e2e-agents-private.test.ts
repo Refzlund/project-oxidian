@@ -930,9 +930,11 @@ test(
 			} finally {
 				db.all = all;
 			}
-			return Math.round(reads / N);
+			return reads;
 		};
 		const [as_it_was, open] = [readsOf(without.agentId), readsOf(given.agentId)];
+		// (What a list goes by is read for many files at once.)
+		expect(as_it_was).toBeLessThan(N / 10);
 		expect(open).toBeLessThanOrEqual(as_it_was);
 		// From the first closed one on it's less: nothing is asked of a file any more.
 		db.run("UPDATE access SET level = 'hidden' WHERE file_id = 'f0'");

@@ -3,6 +3,7 @@ import { foldPath } from '@oxidian/paths';
 import { laneFolders, type Level } from '@oxidian/protocol';
 import { foldersOver, inFolder, relativeTo } from './folder-state';
 import type { KeyRange } from './key-ranges';
+import type { ReadAhead } from './read-ahead';
 import { pathKey } from './rows';
 import type { Sql } from './sql';
 
@@ -55,6 +56,7 @@ export class LanePlaces {
 	/** @param onChange - what goes by these places is another now */
 	constructor(
 		private readonly sql: Sql,
+		private readonly ahead: ReadAhead,
 		private readonly onChange = () => {}
 	) {}
 
@@ -131,7 +133,7 @@ export class LanePlaces {
 
 	/** What a file was copied from, wherever either of them is now; null for one that is no lane's copy. */
 	copyOf(fileId: string): CopyOf | null {
-		return this.sql.all<CopyOf>('SELECT base_file_id, by_agent FROM lane_copies WHERE file_id = ?', fileId)[0] ?? null;
+		return this.ahead.copyOf(fileId);
 	}
 
 	/** A copy's owner took it out of its lane: from now on it's a file of its own. */

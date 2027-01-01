@@ -353,22 +353,29 @@ export class Files {
 			most
 		);
 		const entries: LogEntry[] = [];
-		for (const r of rows) {
+		this.eachEntry(rows, (r, row) => {
 			if (r.action === 'hidden') {
 				entries.push({ seq: r.seq, action: 'hidden', fileId: r.file_id, path: '' });
-				continue;
+				return;
 			}
-			const row = getFile(this.sql, r.file_id);
-			if (!row) continue;
+			if (!row) return;
 			const level = this.sharing.level(reader, row);
-			if (level === 'hidden') continue;
+			if (level === 'hidden') return;
 			const file = this.meta(reader, row, level);
 			// Where it is now, as for an agent's machine: devices find what they have of it by its id.
 			if (r.action === 'rename') entries.push({ seq: r.seq, action: 'rename', file, from: '' });
 			else entries.push({ seq: r.seq, action: r.action as 'put' | 'note' | 'delete', file });
-		}
+		});
 		const more = rows.length === most;
 		return { entries, next: more ? rows[rows.length - 1].seq : Math.max(since, this.head()), more };
+	}
+
+	/** Goes through entries of the log, each with its file as it is now, if there is one: what is asked of the files is read for all of them at once. */
+	private eachEntry(entries: readonly LogRow[], look: (entry: LogRow, row: FileRow | null) => void): void {
+		const { ahead } = this.sharing;
+		ahead.during(ahead.batchOf(ahead.files(entries.map((entry) => entry.file_id))), () => {
+			for (const entry of entries) look(entry, ahead.file(entry.file_id));
+		});
 	}
 
 	/**
@@ -395,36 +402,35 @@ export class Files {
 		/** Whether a move took a file out of its folders: by where it went then, as it may have come back since and be kept from it. */
 		const hasLeft = (r: LogRow) => r.action === 'rename' && !!r.from_path && inFolders(r.from_path) && !inFolders(r.path);
 		const made = this.sql.all<{ created: number }>('SELECT created FROM agents WHERE agent_id = ?', agent.agentId)[0]?.created ?? 0;
-		for (const r of rows) {
+		this.eachEntry(rows, (r, row) => {
 			if (r.action === RESCOPE) {
 				page.rescope = true;
-				continue;
+				return;
 			}
 			if (r.action === 'hidden') {
 				// Its person lost it. Whether the agent ever had it isn't known here, and not said: it compares.
 				if (inFolders(r.path)) page.rescope = true;
-				continue;
+				return;
 			}
-			const row = getFile(this.sql, r.file_id);
-			if (!row) continue;
+			if (!row) return;
 			if (row.deleted) {
 				// (Where it had left its folders before that, it compares, as below.)
 				if (hasLeft(r)) page.rescope = true;
-				if (r.action !== 'delete' || r.at < made) continue;
+				if (r.action !== 'delete' || r.at < made) return;
 				const saw = sawIt(r.from_path);
 				if (saw?.includes(agent.agentId)) page.entries.push({ seq: r.seq, action: 'delete', file: this.meta(reader, row, 'edit') });
 				// (One that doesn't say who had it.)
 				else if (!saw && inFolders(r.path)) page.rescope = true;
-				continue;
+				return;
 			}
 			const level = this.sharing.level(reader, row);
 			if (level === 'hidden') {
 				// Moved out of its folders: the same.
 				if (hasLeft(r)) page.rescope = true;
-				continue;
+				return;
 			}
 			page.entries.push({ seq: r.seq, action: row.kind === 'note' ? 'note' : 'put', file: this.meta(reader, row, level) });
-		}
+		});
 		page.next = page.more ? rows[rows.length - 1].seq : Math.max(since, this.head());
 		// (Asked last: what is given to it with these counts.)
 		if (this.sharing.agentMade.waits(agent)) page.newWaits = true;
@@ -482,10 +488,12 @@ export class Files {
 	snapshot(reader: Reader): { files: FileMeta[]; head: number } & AgentAudience {
 		const head = this.head();
 		const rows = this.sql.all<FileRow>('SELECT * FROM files WHERE deleted = 0');
-		const files = this.sharing.agentPrivacy
-			.reading(() => rows.map((row) => ({ row, level: this.sharing.level(reader, row) })))
-			.filter((x) => x.level !== 'hidden')
-			.map((x) => this.meta(reader, x.row, x.level));
+		const { ahead } = this.sharing;
+		const seen = this.sharing.agentPrivacy
+			.reading(() => ahead.each(rows, (row) => ({ row, level: this.sharing.level(reader, row) })))
+			.filter((x) => x.level !== 'hidden');
+		const levels = new Map(seen.map((x) => [x.row, x.level]));
+		const files = ahead.each([...levels.keys()], (row) => this.meta(reader, row, levels.get(row)!));
 		return { files, head, ...(this.sharing.oneAudience(reader) ? { oneAudience: true } : {}), ...(reader.agent && this.sharing.agentMade.waits(reader.agent) ? { newWaits: true } : {}) };
 	}
 
@@ -717,7 +725,7 @@ export class Files {
 
 	/** A file's details as this reader sees them: its path with its owner's name added after a clash. */
 	meta(reader: Reader, row: FileRow, level: Level): FileMeta {
-		const meta = toMeta(this.sql, row, level);
+		const meta = toMeta(this.sharing.ahead, row, level);
 		return row.deleted ? meta : { ...meta, path: this.shownPath(reader, row) };
 	}
 
@@ -728,6 +736,7 @@ export class Files {
 	 *   relies on it to search most files without asking here; change both together.
 	 */
 	shownPath(reader: Reader, row: Pick<FileRow, 'file_id' | 'path' | 'path_key' | 'scope' | 'owner'>): string {
+		if (this.sharing.ahead.isAlone(row)) return row.path;
 		const all = this.sql.all<FileRow & { rid: number }>('SELECT rowid AS rid, * FROM files WHERE path_key = ? AND deleted = 0', row.path_key);
 		if (all.length < 2) return row.path;
 		const seen = all.filter((r) => r.file_id === row.file_id || this.sharing.level(reader, r) !== 'hidden');
@@ -820,7 +829,7 @@ export class Files {
 		const level = this.sharing.level(reader, row);
 		if (level === 'hidden') throw new SyncError('not-found');
 		if (level !== 'edit') throw new SyncError('forbidden');
-		if (row.deleted || row.version !== base) throw new SyncError('conflict', undefined, toMeta(this.sql, row, level));
+		if (row.deleted || row.version !== base) throw new SyncError('conflict', undefined, toMeta(this.sharing.ahead, row, level));
 		return row;
 	}
 

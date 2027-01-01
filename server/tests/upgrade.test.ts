@@ -1,3 +1,4 @@
+import { ReadAhead } from '../src/core/read-ahead';
 import { expect, test } from 'bun:test';
 import { NO_END } from '@oxidian/protocol';
 import { VaultCore } from '../src/core/vault';
@@ -74,7 +75,7 @@ for (const from of ['before migration 7', 'after migration 7 (0.1.12)'] as const
 			sql.run('DELETE FROM _migrations WHERE n >= 8');
 		}
 		new VaultCore(sql, { conns: () => [] });
-		const meta = (id: string) => toMeta(sql, getFile(sql, id)!, 'edit');
+		const meta = (id: string) => toMeta(new ReadAhead(sql), getFile(sql, id)!, 'edit');
 		expect(meta('emptied').chunks).toEqual([]);
 		expect(meta('renamed').chunks).toEqual([{ hash: 'renamed-h1', size: 300 }]);
 	});
