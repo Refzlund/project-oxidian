@@ -168,6 +168,25 @@ test('a new file waits for an access with Private files that was given no closed
 	expect(list(asksLater, ['New'])).toEqual(['New/new.md', 'New/old.md']);
 });
 
+test('a file that is shown with its owner\'s name is found by that name, also in Greek capitals', () => {
+	const v = updatedVault();
+	const both = ['Site/ΟΔΟΣ.md', 'Site/Plan.md'];
+	for (const who of [v.arthur, v.basia!]) v.core.commit(who, both.map((path) => ({ op: 'note', path, update: noteOf(`by ${who.person}\n`), mtime: 1 }) satisfies CommitOp), []);
+	v.wait();
+	for (const who of [v.arthur, v.basia!, v.agent('Access')]) {
+		const shown = v.core.snapshot(who).files.map((file) => file.path).filter((path) => path.startsWith('Site/'));
+		expect(shown.filter((path) => path.includes('('))).toHaveLength(2);
+		for (const path of shown) expect([path, v.core.snapshot(who, [path]).files.map((file) => file.path)]).toEqual([path, [path]]);
+	}
+});
+
+test('the files come in the order of the whole list, whatever letters they begin with', () => {
+	const v = updatedVault();
+	v.put({ 'One/\u{1f600}.md': 'a\n', 'One/\uff21.md': 'b\n', 'One/z.md': 'c\n' });
+	const files = v.core.snapshot(v.arthur).files.map((file) => file.path);
+	expect(v.core.snapshot(v.arthur, ['One']).files.map((file) => file.path)).toEqual(files.filter((path) => path.startsWith('One/')));
+});
+
 test('nothing is read of the files elsewhere, however a path is written and how often it is named', () => {
 	const v = updatedVault();
 	v.put(Object.assign({}, ...Array.from({ length: 100 }, (_, i) => ({ [`Else/${i}.png`]: `PNG ${i}` }))));
