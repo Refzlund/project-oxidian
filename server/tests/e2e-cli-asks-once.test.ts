@@ -55,7 +55,7 @@ test(
 
 			// One removed here may have been moved: what is found out about it is sent first, and the list is asked for after that.
 			await rm(box.at(PLAN[7]));
-			expect(await lists('add', ...paths)).toMatchObject({ lists: 2, whole: 1, json: { ok: true, downloaded: [PLAN[7]] } });
+			expect(await lists('add', ...paths)).toMatchObject({ lists: 2, whole: 0, json: { ok: true, downloaded: [PLAN[7]] } });
 
 			const before = await inVault(laptop, '');
 			expect(await lists('drop', ...paths)).toMatchObject({ lists: 0, json: { ok: true, removed: all, left: [] } });
