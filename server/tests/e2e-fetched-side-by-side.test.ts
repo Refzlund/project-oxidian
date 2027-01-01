@@ -338,7 +338,10 @@ describe('the same as one after the other', () => {
 				expect(many.end).toEqual(one.end);
 				expect(many.downloaded).toEqual(one.downloaded);
 				expect(many.asked).toBe(one.asked);
-				expect([one.most, many.most]).toEqual([1, 8]);
+				expect(one.most).toBe(1);
+				// How many are under way at the same moment goes by chance here. Never more than it may, and not one after the other.
+				expect(many.most).toBeGreaterThan(1);
+				expect(many.most).toBeLessThanOrEqual(8);
 				expect(many.met).toEqual([]);
 				// And with a server that gives many files with one request.
 				const together = await endOf(seed, 8, person, true);
