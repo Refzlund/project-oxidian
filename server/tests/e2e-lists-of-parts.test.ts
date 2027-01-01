@@ -82,8 +82,6 @@ describe('a folder is fetched', () => {
 		});
 
 	test('and a part that is found to be missing meanwhile isn’t off the list by one without it', async () => {
-		const laptop = await laptopWith(FILES);
-		const net = new Lists();
 		class Locked extends MemoryFs {
 			locked = '';
 			override async stat(path: string) {
@@ -91,20 +89,26 @@ describe('a folder is fetched', () => {
 				return super.stat(path);
 			}
 		}
-		const fs = new Locked();
-		const { agent } = await machineOf(laptop, net, ['Work/In'], { fs, agent: { deleteBrake: BRAKE } });
-		// Missing here, and asked for again while nobody can look at its place.
-		fs.files.delete('Work/In/a.txt');
-		fs.locked = 'Work/In/a.txt';
-		const end = agent.engine.wantBack(['Work/In']);
-		await add(agent, 'Work/In');
-		end();
-		expect(Object.keys(filesOn(agent))).toEqual(['Work/In/b.txt', 'Work/In/c.md']);
-		net.said();
-		net.before = () => void (fs.locked = '');
-		expect((await add(agent, 'Work/Two')).sort()).toEqual(['Work/In/a.txt', 'Work/Two/d.txt', 'Work/Two/e.md']);
-		expect(net.said()).toEqual([['Work/Two'], ['Work/In/a.txt', 'Work/Two']]);
-		expect([filesOn(agent), waiting(agent)]).toEqual([{ ...only('Work/In'), ...only('Work/Two') }, []]);
+		for (const older of [false, true]) {
+			const laptop = await laptopWith(FILES);
+			const net = new Lists(older);
+			const fs = new Locked();
+			const { agent } = await machineOf(laptop, net, ['Work/In'], { fs, agent: { deleteBrake: BRAKE } });
+			// Missing here, and asked for again while nobody can look at its place.
+			fs.files.delete('Work/In/a.txt');
+			fs.locked = 'Work/In/a.txt';
+			const end = agent.engine.wantBack(['Work/In']);
+			await add(agent, 'Work/In');
+			end();
+			expect(Object.keys(filesOn(agent))).toEqual(['Work/In/b.txt', 'Work/In/c.md']);
+			net.said();
+			net.before = () => void (fs.locked = '');
+			expect((await add(agent, 'Work/Two')).sort()).toEqual(['Work/In/a.txt', 'Work/Two/d.txt', 'Work/Two/e.md']);
+			// (One that has everything is enough.)
+			expect(net.said()).toEqual(older ? [['Work/Two']] : [['Work/Two'], ['Work/In/a.txt', 'Work/Two']]);
+			expect([filesOn(agent), waiting(agent)]).toEqual([{ ...only('Work/In'), ...only('Work/Two') }, []]);
+			await world.stop();
+		}
 	});
 
 	test('by the whole list where its paths are too many, too long or none that a server takes', async () => {
