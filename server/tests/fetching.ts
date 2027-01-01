@@ -43,7 +43,7 @@ export class Net {
 		const isFile = !!what && (init?.method ?? 'GET') === 'GET';
 		const instead = isFile ? undefined : this.always(url);
 		if (instead) return instead;
-		if (/\/snapshot$/.test(url)) {
+		if (/\/snapshot\b/.test(url)) {
 			this.lists++;
 			const through = this.goesBy();
 			await Bun.sleep(this.ms());

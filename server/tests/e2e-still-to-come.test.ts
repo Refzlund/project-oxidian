@@ -14,7 +14,7 @@ afterEach(() => world.stop());
 
 const FILES = { 'Work/a.md': 'a\n', 'Work/b.md': 'b\n', 'Work/c.txt': 'c', 'Work/In/d.txt': 'd', 'Else/e.md': 'e\n' };
 /** The list of the server's files, and what is in them. */
-const LIST = /\/snapshot$/;
+const LIST = /\/snapshot\b/;
 const CONTENTS = /\/chunks\/|\/notes\//;
 
 /** A network that answers some requests with the server's own failure, or not at all. */

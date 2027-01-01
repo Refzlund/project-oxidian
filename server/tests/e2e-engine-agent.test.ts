@@ -546,7 +546,7 @@ test('what it owes after its folders changed is done after a crash in the middle
 	const laptop = await laptopWith({ 'Work/a.md': 'a\n', 'Read/c.md': 'c\n' });
 	const made = await makeAgent(laptop, 'Claude', WORK);
 	let failing = false;
-	const net = ((url: string, init?: RequestInit) => (failing && url.endsWith('/snapshot') ? Promise.reject(new TypeError('cut off')) : fetch(url, init))) as typeof fetch;
+	const net = ((url: string, init?: RequestInit) => (failing && url.includes('/snapshot') ? Promise.reject(new TypeError('cut off')) : fetch(url, init))) as typeof fetch;
 	const agent = await agentOf(laptop, {}, { made, keep: ['Work', 'Read'], options: { fetch: net } });
 	failing = true;
 	await new AgentApi(laptop.engine.api).edit(made.agent.agentId, { folders: [{ path: 'Read', level: 'read' }] });

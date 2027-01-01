@@ -56,13 +56,14 @@ export async function joinAgent(world: World, made: MadeAgent, keep: string[] = 
 
 /**
  * A server from before it kept from others what an access with Private files makes and said so (`AgentAudience.newWaits`), and before it
- * could be asked about a new file (`files/new`): its machine alone holds back what may be a missing file.
+ * could be asked about a new file (`files/new`): its machine alone holds back what may be a missing file. Asked for what is below some paths, it
+ * answers with everything.
  */
 export function olderServer(net: typeof fetch = fetch): typeof fetch {
 	return (async (url: string, init?: RequestInit) => {
 		if (/\/files\/new$/.test(url)) return Response.json({ error: 'not-found' }, { status: 404 });
-		const answer = await net(url, init);
-		if (!answer.ok || !/\/(changes\?[^/]*|snapshot)$/.test(url)) return answer;
+		const answer = await net(url.replace(/\/snapshot\?.*/, '/snapshot'), init);
+		if (!answer.ok || !/\/(changes\?[^/]*|snapshot(\?.*)?)$/.test(url)) return answer;
 		const { newWaits: _, ...said } = (await answer.json()) as { newWaits?: true };
 		return Response.json(said);
 	}) as typeof fetch;

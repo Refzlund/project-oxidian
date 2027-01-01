@@ -29,7 +29,7 @@ async function wayTo(url: string): Promise<{ url: string; before(word: string, a
 		let turn = Promise.resolve();
 		near.on('data', (piece) => {
 			turn = turn.then(async () => {
-				if (next && piece.toString('latin1').includes(`/${next.word} HTTP/`)) {
+				if (next && new RegExp(`/${next.word}(\\?\\S*)? HTTP/`).test(piece.toString('latin1'))) {
 					const { act } = next;
 					next = null;
 					await act();

@@ -28,7 +28,7 @@ async function machine(): Promise<{ laptop: TestDevice; box: Box; link: string; 
 	});
 	let from = 0;
 	const asked = () => {
-		const said = f.paths.slice(from).flatMap((path) => /\/(snapshot|changes\?.*)$/.exec(path)?.[1] ?? []);
+		const said = f.paths.slice(from).flatMap((path) => /\/(snapshot\b|changes\?.*)/.exec(path)?.[1] ?? []);
 		from = f.paths.length;
 		return said.map((one) => (one === 'snapshot' ? 'the list' : one.includes('end=1') ? 'the end' : one.includes('since=0&') ? 'all' : 'the rest'));
 	};

@@ -3796,7 +3796,7 @@ export class SyncEngine {
 			/** The files not kept here couldn't be listed: the move stays written down, and the next pass moves them. */
 			let unkeptLeft = false;
 			if (skipsHere) {
-				const listed = await this.api.snapshot().catch(() => null);
+				const listed = await this.api.snapshot([from]).catch(() => null);
 				unkeptLeft = !listed;
 				for (const file of listed?.files ?? []) {
 					if (file.deleted || !file.path.startsWith(prefix) || this.tree.byFile(file.fileId) || this.tree.leftFile(file.fileId)) continue;
@@ -4171,7 +4171,7 @@ export class SyncEngine {
 
 	/** The files the vault has in a folder that this machine doesn't. */
 	private async otherFilesIn(folder: string): Promise<FileMeta[]> {
-		const { files } = await this.api.snapshot();
+		const { files } = await this.api.snapshot([folder]);
 		return files.filter((f) => !f.deleted && f.path.startsWith(`${folder}/`) && !this.tree.byFile(f.fileId));
 	}
 
@@ -5019,7 +5019,7 @@ export class SyncEngine {
 		const { from, to } = move;
 		if (!this.modes.some((m) => m.mode === 'skip')) return;
 		const ops: CommitOp[] = [];
-		for (const file of (await this.api.snapshot()).files) {
+		for (const file of (await this.api.snapshot([from])).files) {
 			if (file.deleted || !file.path.startsWith(`${from}/`) || this.tree.byFile(file.fileId) || this.tree.leftFile(file.fileId)) continue;
 			const dest = to + file.path.slice(from.length);
 			const last = later.reduce((path, m) => (!m.file && path.startsWith(`${m.from}/`) ? m.to + path.slice(m.from.length) : path), dest);
@@ -6614,12 +6614,12 @@ export class SyncEngine {
 
 	/**
 	 * @description Keeps several files and folders as one step: each as `setDeviceMode(path, 'keep', without)` would, but the server's
-	 *   list of files, its heaviest answer, is asked for once for all of them.
+	 *   list of files there is asked for once for all of them.
 	 * → KEY: the list is taken in the engine's queue. Taken before, this machine could have read of a delete or a rename since, and
 	 *   would then bring the file back by the older list, with nothing left to tell it that it's gone.
 	 * → GOTCHA: `choose` runs in the queue too, and mustn't wait for anything else that goes through it.
-	 * @param choose - given the list, answers which folders inside a path are to be off this device; asked for each path in turn, once
-	 *   those before it are kept. It throws to refuse: nothing is kept then
+	 * @param choose - given the list (of what is below the paths, and perhaps of more), answers which folders inside a path are to be off this
+	 *   device; asked for each path in turn, once those before it are kept. It throws to refuse: nothing is kept then
 	 * @returns the paths of the files that came down
 	 * @throws what `choose` throws, and why there is no list. Of the paths, those with files here are then kept all the same, and a
 	 *   later pass fetches what is missing of them: else a file removed here would be told as deleted once the server answers, though
@@ -6631,7 +6631,8 @@ export class SyncEngine {
 			// afterwards, and `progress` says why it couldn't be.)
 			if (this.position === 0 && (await this.hasNothing())) await this.pullNow().catch(() => {});
 			try {
-				this.list = await this.fetchList();
+				// (What waits to come down anyway is fetched by the same list: `fetchPending`.)
+				this.list = await this.fetchList([...paths, ...(await this.toFetch())]);
 			} catch (e) {
 				for (const path of paths) if (this.onDevice(path).files) await this.chooseMode(path, 'keep');
 				await this.takeBack();
@@ -6721,15 +6722,21 @@ export class SyncEngine {
 		return [...this.retryRemote].flatMap(([fileId, path]) => (path.startsWith('hidden:') ? [] : [{ fileId, path }]));
 	}
 
-	/** The server's list of files, while a step has one that is still true of what this device last knew (`keepTogether`). `head`: how far the log was by then. */
+	/**
+	 * The server's list of files, while a step has one that is still true of what this device last knew (`keepTogether`). `head`: how far the log was by then.
+	 * → KEY: `below`: where it has every file. Elsewhere, that one isn't in it says nothing.
+	 */
 	private list: Awaited<ReturnType<SyncEngine['fetchList']>> | null = null;
 
-	/** The server's list of files; and how much came with it in what time, as it is the first that says how quick the line is (`Bringer`). */
-	private async fetchList(): Promise<{ files: readonly FileMeta[]; head: number; seen: { bytes: number; ms: number } }> {
+	/**
+	 * The server's list of the files at some paths or below them, or of more; and how much came with it in what time, as it is the first that says how
+	 * quick the line is (`Bringer`).
+	 */
+	private async fetchList(paths: readonly string[]): Promise<{ files: readonly FileMeta[]; below: readonly string[]; head: number; seen: { bytes: number; ms: number } }> {
 		const since = this.clock().now();
 		const before = this.api.received;
-		const { files, head } = await this.api.snapshot();
-		return { files, head, seen: { bytes: this.api.received - before, ms: Math.max(1, this.clock().now() - since) } };
+		const { files, head, below } = await this.api.snapshot(paths);
+		return { files, below: below ? paths : [''], head, seen: { bytes: this.api.received - before, ms: Math.max(1, this.clock().now() - since) } };
 	}
 
 	/** Runs a choice of what this device keeps in the engine's queue, once it's loaded. */
@@ -6959,7 +6966,7 @@ export class SyncEngine {
 	 * has moved past them). A part stays waiting until every file in it came down; returns the paths downloaded.
 	 * → KEY: several files at once (`KeyedPool`), as a page of the log is applied: what a small file takes is the wait for its answer.
 	 *   All of them are new to this device, so none moves or removes another, and nothing has to run alone.
-	 * → KEY: a file in a Git repository here never comes down, however often the list is asked for, which is the heaviest request
+	 * → KEY: a file in a Git repository here never comes down, however often the list is asked for, which may be the heaviest request
 	 *   there is. Once only such files are missing, it isn't asked for again until the parts or the repositories are others.
 	 */
 	private async fetchPending(): Promise<string[]> {
@@ -6972,7 +6979,9 @@ export class SyncEngine {
 		}
 		let list: NonNullable<SyncEngine['list']>;
 		try {
-			list = this.list ?? (await this.fetchList());
+			// → KEY: a part is off the list once nothing of it is left to come, so not by one that doesn't have all that is there.
+			const isListed = (part: string) => !!this.list?.below.some((path) => within(part, path));
+			list = this.list && parts.every(isListed) ? this.list : await this.fetchList(parts);
 		} catch {
 			return downloaded;
 		}
@@ -9108,11 +9117,20 @@ export class SyncEngine {
 	 * @description What this agent's machine may see changed other than by a file moving (its workspace's folders, a file made
 	 *   Private): what it has is compared with the server's list. A file no longer listed goes, its unsent edits kept
 	 *   aside, as when access to one is lost (`lostAccess`); one that's new there and kept here comes down.
+	 * → KEY: a file is gone by the whole list alone: one that isn't where it was may have been moved elsewhere. So it's asked for what is kept here and for
+	 *   the files that are here beside that. Where all of them are in that list, it says all there is to know; else nothing goes by it.
 	 * @throws a transient failure: it's owed still (`RESCOPE`), and the next read of the log does it
 	 */
 	private async rescope(count: PullCount): Promise<void> {
 		await this.ports.rescoped?.();
-		const { files } = await this.api.snapshot();
+		const kept = modeFor('', this.modes) === 'skip' ? this.modes.filter(({ mode }) => mode !== 'skip').map(({ path }) => path) : [''];
+		const beside = this.tree.all().flatMap((r) => (kept.some((path) => within(r.path, path)) ? [] : [r.path]));
+		let list = await this.api.snapshot([...kept, ...beside]);
+		if (list.below) {
+			const isThere = new Set(list.files.map((f) => f.fileId));
+			if (this.tree.all().some((r) => !isThere.has(r.fileId))) list = await this.api.snapshot();
+		}
+		const { files } = list;
 		// What was refused may be allowed now, in the pass this is part of or in one of its own.
 		if ((this.ctx.refused.size || !this.owed.empty) && !this.passing) this.queuePass();
 		this.ctx.refused.clear();

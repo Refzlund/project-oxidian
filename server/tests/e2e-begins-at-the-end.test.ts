@@ -39,7 +39,7 @@ function counted(how: { older?: boolean; before?: (asked: string) => Promise<voi
 			await how.before?.(asked.at(-1)!);
 		}
 		// (A server from before this doesn't know the word.)
-		return fetch(how.older ? url.replace('&end=1', '') : url, init);
+		return fetch(how.older ? url.replace(/&end=1|\?below=.*/, '') : url, init);
 	};
 	return { asked, fetch: net as typeof fetch };
 }
@@ -314,7 +314,7 @@ test('its first question went unanswered, and it’s given a folder next: the en
 	});
 	const order: string[] = [];
 	const fetch = (async (url: string, init?: RequestInit) => {
-		if (url.endsWith('/snapshot')) order.push('the list');
+		if (url.includes('/snapshot')) order.push('the list');
 		const answer = await net(url, init);
 		if (!url.includes('&end=1')) return answer;
 		// (Time enough to ask for the list beside it.)
@@ -345,7 +345,7 @@ test('its first question went unanswered, and it has something: the list is aske
 		}
 	});
 	const listed = (async (url: string, init?: RequestInit) => {
-		if (url.endsWith('/snapshot')) order.push('the list');
+		if (url.includes('/snapshot')) order.push('the list');
 		return fetch(url, init);
 	}) as typeof globalThis.fetch;
 	const agent = await join(made, { fetch: listed, agent: { joinedEmpty: undefined } }).catch(() => world.devices.at(-1)! as AgentDevice);

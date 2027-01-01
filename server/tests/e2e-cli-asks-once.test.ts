@@ -7,8 +7,8 @@ import { clearStage, FOLDERS, front, inVault, LONG, newBox, start, world } from 
 import { until } from './harness';
 
 /**
- * How often the built program asks for the server's whole list of files, its heaviest answer: in a big vault each one holds
- * everybody else up for seconds. Once for a command, however many paths it names.
+ * How often the built program asks for the server's list of files: in a big vault the whole one is its heaviest answer, and holds everybody else
+ * up for seconds. Once for a command, however many paths it names, and for what is at those paths alone.
  */
 afterEach(clearStage, LONG);
 
@@ -22,14 +22,15 @@ const holdNewFiles = (ms: number) => Object.assign(LIMITS, { newFileHoldMs: ms }
 const PLAN = Array.from({ length: 40 }, (_, i) => `Site/Claude/plan/${String(i).padStart(2, '0')}.${i % 4 ? 'md' : 'txt'}`);
 const FILES = Object.fromEntries([...PLAN, 'Site/Claude/app/a.md', 'Site/Claude/app/lib/b.md'].map((path) => [path, `${path}\n`]));
 
-/** Joins a machine through a server in front of the real one, and tells how many lists a command of it asked for. */
-async function joined(made: MadeAgent, ask?: (path: string) => Promise<Response | void>): Promise<{ box: Box; lists: (...command: string[]) => Promise<{ lists: number; json: any }> }> {
+/** Joins a machine through a server in front of the real one, and tells how many lists a command of it asked for; `whole`: how many of everything. */
+async function joined(made: MadeAgent, ask?: (path: string) => Promise<Response | void>): Promise<{ box: Box; lists: (...command: string[]) => Promise<{ lists: number; whole: number; json: any }> }> {
 	const f = front(world.server.url, { ask });
 	const box = await newBox();
 	const lists = async (...command: string[]) => {
 		const from = f.paths.length;
 		const { json } = await box.ask(...command);
-		return { lists: f.paths.slice(from).filter((path) => path.endsWith('/snapshot')).length, json };
+		const asked = f.paths.slice(from).filter((path) => path.includes('/snapshot'));
+		return { lists: asked.length, whole: asked.filter((path) => !path.includes('?below=')).length, json };
 	};
 	expect(await lists('join', linkTo(world, made, f.url), 'vault', '--no-watch')).toMatchObject({ lists: 0, json: { ok: true } });
 	return { box, lists };
@@ -47,14 +48,14 @@ test(
 			const paths = [...PLAN, 'Site/Claude/app', 'Site/readme.md'];
 			const all = [...Object.keys(FILES), 'Site/readme.md'].sort();
 			expect(paths).toHaveLength(42);
-			expect(await lists('add', ...paths)).toMatchObject({ lists: 1, json: { ok: true, downloaded: all, missing: [] } });
+			expect(await lists('add', ...paths)).toMatchObject({ lists: 1, whole: 0, json: { ok: true, downloaded: all, missing: [] } });
 			expect(await box.vault()).toEqual(all);
 			// All here already.
-			expect(await lists('add', ...paths)).toMatchObject({ lists: 1, json: { ok: true, downloaded: [] } });
+			expect(await lists('add', ...paths)).toMatchObject({ lists: 1, whole: 0, json: { ok: true, downloaded: [] } });
 
 			// One removed here may have been moved: what is found out about it is sent first, and the list is asked for after that.
 			await rm(box.at(PLAN[7]));
-			expect(await lists('add', ...paths)).toMatchObject({ lists: 2, json: { ok: true, downloaded: [PLAN[7]] } });
+			expect(await lists('add', ...paths)).toMatchObject({ lists: 2, whole: 1, json: { ok: true, downloaded: [PLAN[7]] } });
 
 			const before = await inVault(laptop, '');
 			expect(await lists('drop', ...paths)).toMatchObject({ lists: 0, json: { ok: true, removed: all, left: [] } });

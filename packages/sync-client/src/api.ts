@@ -3,11 +3,13 @@ import {
 	fromBase64,
 	isErrorCode,
 	LIMITS,
+	parse,
 	PROTOCOL_VERSION,
 	sessionChallenge,
 	SyncError,
 	toBase64,
 	toHex,
+	VaultPathSchema,
 	type AgentAudience,
 	type CommitOp,
 	type CommitResult,
@@ -77,10 +79,10 @@ export async function request<T>(fetcher: Fetch, url: string, init: RequestInit 
 export const vaultUrl = (server: string, vault: string, rest: string) => `${server.replace(/\/$/, '')}/api/vaults/${vault}/${rest}`;
 
 /**
- * How long a state vector may be in an address, in letters. An address may have 8,000 in all where nothing else is known
- * of who takes it (RFC 9110, 4.1), and the server, the vault and the note come before the vector. (Cloudflare promises 16 KB.)
+ * How long a state vector, or the paths of a list, may be in an address, in letters. An address may have 8,000 in all where nothing else is
+ * known of who takes it (RFC 9110, 4.1), and the server, the vault and the note come before the vector. (Cloudflare promises 16 KB.)
  */
-const VECTOR_LETTERS = 7500;
+const QUERY_LETTERS = 7500;
 
 /**
  * @description A state vector as a request's address has it. It has an entry for each start of Oxidian, on any device,
@@ -92,7 +94,7 @@ const VECTOR_LETTERS = 7500;
  */
 function vectorParam(sv: string): string {
 	const whole = encodeURIComponent(sv);
-	if (whole.length <= VECTOR_LETTERS) return whole;
+	if (whole.length <= QUERY_LETTERS) return whole;
 	const largest = [...Y.decodeStateVector(fromBase64(sv))].sort((a, b) => b[1] - a[1]);
 	// How many letters some entries make is known only once they are written. `param` always fits.
 	let param = '';
@@ -100,10 +102,22 @@ function vectorParam(sv: string): string {
 	for (let over = largest.length; over - fit > 1; ) {
 		const count = (fit + over) >> 1;
 		const written = encodeURIComponent(toBase64(Y.encodeStateVector(new Map(largest.slice(0, count)))));
-		if (written.length > VECTOR_LETTERS) over = count;
+		if (written.length > QUERY_LETTERS) over = count;
 		else [fit, param] = [count, written];
 	}
 	return param;
+}
+
+/**
+ * The question for a list of only what is at some paths or below them (`snapshot`), or '' for all of it: where they can't be asked for.
+ * → KEY: one the server wouldn't take, or that an address has in other letters (half of a pair), is none to refuse a step for: the whole list has no
+ *   such file, and says so.
+ */
+function onlyBelow(paths: readonly string[]): string {
+	const some = [...new Set(paths)];
+	if (!some.length || some.length > LIMITS.belowMost || some.some((path) => parse(VaultPathSchema, path) === null || /\p{Surrogate}/u.test(path))) return '';
+	const query = some.map((path) => `below=${encodeURIComponent(path)}`).join('&');
+	return query.length > QUERY_LETTERS ? '' : `?${query}`;
 }
 
 /** Before each chunk of a bundle: its hash (32 bytes), whether it's there (1 byte), and its length (8 bytes, big-endian). */
@@ -482,7 +496,13 @@ export class Api {
 		return this.listed(page);
 	};
 
-	snapshot = async () => this.listed(await this.authed<{ files: FileMeta[]; head: number } & AgentAudience>('snapshot'));
+	/**
+	 * Every file the caller can see; in a large vault that is the heaviest answer there is, and holds everybody else up.
+	 * @param paths - where the caller needs only what is at some paths or below them, in any letter case: these ('' is the whole vault)
+	 * @returns `below`: only that is in it. Without it, it's the whole list all the same: a server that doesn't know the question answers with that,
+	 *   and it's asked for where the paths are too many or too long for one.
+	 */
+	snapshot = async (paths: readonly string[] = ['']) => this.listed(await this.authed<{ files: FileMeta[]; head: number; below?: true } & AgentAudience>(`snapshot${onlyBelow(paths)}`));
 
 	/** What the last of those two said (`AgentAudience.oneAudience`): while it's true, no file is here that could open by being taken for a new one. */
 	oneAudience = false;
