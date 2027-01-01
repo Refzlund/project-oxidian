@@ -126,6 +126,8 @@ export const LIMITS = {
 	noteStatesLarge: 4,
 	/** Most paths one `POST files/at` may name. The notes it hashes are held to `noteTextsBytes` and `noteTextsNoteMax`. */
 	filesAtBatch: 1000,
+	/** Most paths one `GET snapshot` may name (`below`). Of more, a client asks for the whole list. */
+	belowMost: 100,
 	/** Memory budget for loaded note segments on the server, in bytes. */
 	noteMemoryBudget: 32 * 1024 * 1024,
 	/** Updates stored for a note before it's compacted into one. */

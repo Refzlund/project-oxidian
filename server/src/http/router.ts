@@ -48,6 +48,7 @@ import {
 	ReminderStatusRequest,
 	SessionRequest,
 	ChunkBundleRequest,
+	VaultPathSchema,
 	StepUpKeyRequest,
 	SetupRequest,
 	sessionChallenge,
@@ -353,7 +354,12 @@ async function route(request: Request, platform: Platform): Promise<Response> {
 		const atEnd = since === 0 && url.searchParams.get('end') === '1';
 		return json(await call('changes', p, since, most === null ? undefined : Number(most), atEnd));
 	}
-	if (method === 'GET' && rest === 'snapshot') return json(await call('snapshot', p));
+	if (method === 'GET' && rest === 'snapshot') {
+		// (Of some paths only, as many as are named: `snapshot?below=Site&below=Notes/Plan.md`. An empty one is the whole vault.)
+		const below = url.searchParams.getAll('below');
+		if (below.length > LIMITS.belowMost || below.some((path) => path !== '' && parse(VaultPathSchema, path) === null)) return fail('bad-request');
+		return json(await call('snapshot', p, ...(below.length ? [below] : [])));
+	}
 	if (method === 'GET' && rest === 'invites/preview') return json(await call('invitePreview', p));
 	if (method === 'GET' && rest === 'held') return json({ files: await call('heldFiles', p), folders: await call('markedFolders', p), unread: await call('unreadNotes', p), left: await call('leftOthers', p) });
 	if (method === 'GET' && rest === 'sharing') return json(await call('sharingTree', p));

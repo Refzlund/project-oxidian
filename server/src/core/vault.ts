@@ -2289,8 +2289,8 @@ export class VaultCore {
 		return page;
 	}
 
-	snapshot(p: Principal): ReturnType<Files['snapshot']> {
-		return this.files.snapshot(this.people.authorize(p));
+	snapshot(p: Principal, below?: readonly string[]): ReturnType<Files['snapshot']> {
+		return this.files.snapshot(this.people.authorize(p), below);
 	}
 
 	file(p: Principal, fileId: string): FileMeta {

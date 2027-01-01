@@ -484,17 +484,46 @@ export class Files {
 		return this.filesIn(folder, 1).length > 0;
 	}
 
-	/** Every file a reader may see, for a first sync. */
-	snapshot(reader: Reader): { files: FileMeta[]; head: number } & AgentAudience {
+	/**
+	 * The live files at some paths or anywhere below them, in any letter case, by the index and in its order, as `snapshot` reads all of them. With
+	 * them any that a reader may be shown there though it's at another path (`shownPath`).
+	 * @param tops - in lower case, none of them below another
+	 */
+	private filesBelow(reader: Reader, tops: readonly string[]): FileRow[] {
+		const found = new Map<string, FileRow>();
+		const read = (where: string, ...keys: string[]) => {
+			for (const row of this.sql.all<FileRow>(`SELECT * FROM files WHERE deleted = 0 AND ${where}`, ...keys)) found.set(row.file_id, row);
+		};
+		for (const top of tops)
+			for (const scope of ['vault', 'person'] as const) {
+				for (const key of this.clashKeys(top, scope, reader.person)) read('path_key = ?', key);
+				const key = pathKey(top, scope, reader.person);
+				read('path_key >= ? AND path_key < ?', `${key}/`, `${key}0`);
+			}
+		return [...found.values()].sort((a, b) => (a.path_key < b.path_key ? -1 : a.path_key > b.path_key ? 1 : 0));
+	}
+
+	/**
+	 * Every file a reader may see, for a first sync.
+	 * @param paths - only those at one of these paths or below it, as the reader sees them, in any letter case; '' is the whole vault. The rest of
+	 *   the answer is the same, but for `below`, which says that files were left out
+	 * → GOTCHA: what an access with Private files may see depends on what it was given before, by the files ahead in the same list too
+	 *   (`AgentMade.gives`): a new file in its first hold is in the whole list behind a closed one, and not in one without that.
+	 */
+	snapshot(reader: Reader, paths: readonly string[] = ['']): { files: FileMeta[]; head: number; below?: true } & AgentAudience {
 		const head = this.head();
-		const rows = this.sql.all<FileRow>('SELECT * FROM files WHERE deleted = 0');
+		const keys = paths.includes('') ? [] : [...new Set(paths.map((path) => path.toLowerCase()))];
+		const tops = keys.filter((key) => !keys.some((above) => key.startsWith(`${above}/`)));
+		const rows = tops.length ? this.filesBelow(reader, tops) : this.sql.all<FileRow>('SELECT * FROM files WHERE deleted = 0');
 		const { ahead } = this.sharing;
 		const seen = this.sharing.agentPrivacy
 			.reading(() => ahead.each(rows, (row) => ({ row, level: this.sharing.level(reader, row) })))
 			.filter((x) => x.level !== 'hidden');
 		const levels = new Map(seen.map((x) => [x.row, x.level]));
-		const files = ahead.each([...levels.keys()], (row) => this.meta(reader, row, levels.get(row)!));
-		return { files, head, ...(this.sharing.oneAudience(reader) ? { oneAudience: true } : {}), ...(reader.agent && this.sharing.agentMade.waits(reader.agent) ? { newWaits: true } : {}) };
+		const all = ahead.each([...levels.keys()], (row) => this.meta(reader, row, levels.get(row)!));
+		const isBelow = (path: string) => tops.some((top) => path === top || path.startsWith(`${top}/`));
+		const files = tops.length ? all.filter((file) => isBelow(file.path.toLowerCase())) : all;
+		return { files, head, ...(tops.length ? { below: true } : {}), ...(this.sharing.oneAudience(reader) ? { oneAudience: true } : {}), ...(reader.agent && this.sharing.agentMade.waits(reader.agent) ? { newWaits: true } : {}) };
 	}
 
 	/** Called for every file logged (what subscriptions watch): once for each at the end of a change made by `through`, else at each entry. */
