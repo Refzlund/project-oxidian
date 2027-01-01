@@ -53,7 +53,7 @@ async function laptopWith(files: Record<string, string>): Promise<TestDevice> {
 }
 /** A machine of an access that keeps some folders, and is through with its first pass. */
 async function machineOf(laptop: TestDevice, net: Lists, keep: string[], options: JoinOptions = {}): Promise<{ agent: AgentDevice; made: MadeAgent; edit: (folders: AgentFolder[]) => Promise<unknown> }> {
-	const made = await makeAgent(laptop, 'Claude', WORK);
+	const made = await makeAgent(laptop, 'Access', WORK);
 	const agent = await joinAgent(world, made, keep, { fetch: net.fetch, ...options });
 	await agent.engine.syncNow();
 	net.said();

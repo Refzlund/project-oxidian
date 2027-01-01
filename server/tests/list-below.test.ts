@@ -21,7 +21,7 @@ function numbers(seed: number): () => number {
 }
 
 // (Names that differ by the letter after the folder's, and the same ones in other letters and in the other Unicode form.)
-const FOLDERS = ['', 'One/', 'one/', 'One/Two/', 'One/Two/Three/', 'One Two/', 'One0/', 'One./', 'Two/', 'É/', 'É/'.normalize('NFD'), 'İ/', 'One/.scratch/', '.claude/'];
+const FOLDERS = ['', 'One/', 'one/', 'One/Two/', 'One/Two/Three/', 'One Two/', 'One0/', 'One./', 'Two/', 'É/', 'É/'.normalize('NFD'), 'İ/', 'One/.scratch/', '.tools/'];
 const NOTES = ['Plan.md', 'PLAN.md', 'Plan (Basia).md', 'Plan (Arthur).md', 'Été.md', 'Été.md'.normalize('NFD')];
 const PICTURES = ['p.png', 'P.png', 'One', 'p.png.txt'];
 const OWN = ['.obsidian/workspace.json', '.obsidian/appearance.json', '.obsidian/hotkeys.json', '.obsidian/snippets/a.css', '.obsidian/plugins/dataview/data.json'];
