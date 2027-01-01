@@ -1,5 +1,12 @@
 # @oxidian/server
 
+## 0.11.29
+
+### Patch Changes
+
+- 49c38af: While a vault on Cloudflare has more requests than it can work off, or starts anew after an update of the server, devices and the `oxidian` program are now told that the server failed for the moment. They were told that their request was malformed. Devices now soon stop and ask again a while later, where they went on through every file, which made the wait longer for everybody. A command of `oxidian` ends, as before, but no longer says that the request was malformed.
+- 35fc17c: Lists of files are quicker on the server, most of all those of an AI access: the list of everything it may see, `oxidian ls`, also with `--deep`, and each page of the vault's log. For every single file in such a list the server asked its database several questions, and as it does one thing at a time, everybody else in the vault waited meanwhile. It now asks once for some hundred files. A list of 6,000 files takes about 100 questions instead of 28,000. Who sees what stays exactly as it was.
+
 ## 0.11.28
 
 ### Patch Changes
