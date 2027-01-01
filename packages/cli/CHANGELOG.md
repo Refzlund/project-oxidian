@@ -1,5 +1,14 @@
 # @oxidian/cli
 
+## 0.5.29
+
+### Patch Changes
+
+- cb16940: `oxidian join` in a folder that is joined already answers at once while an `oxidian add` still brings files there: it waited until all of them were here, minutes for a large folder, and then started the background process anew. That process now simply goes on, unless something about the folder changes: a new key, other rights, another version of the program, another proxy to reach the server by, or an option that says so.
+- d9b22c5: A note is no longer deleted along with words that whoever deletes it never saw. When somebody wrote in a note, and it was deleted on another device or by an `oxidian` program in the seconds before that was told there, the note went for everybody, and what had just been written was only left in the trash and in the note's kept versions, with nobody told. Now the server compares: with words in the note that the deleting device doesn't have, the note stays, comes back there with them, and can be deleted again by whoever still means it. The same goes for a note that is deleted while it is still being opened. What was read on the screen goes with the first delete, and what only took words out doesn't keep a note. `oxidian flush` names, once, each file that is here again as somebody changed it before it was deleted, and where it is now: it said "done". The `delete` tool of an access takes `expect`, the version it read, as `write` does. Without it, and from a phone's widget or a device that isn't updated yet, a delete is refused once where somebody has just written in the note.
+- Updated dependencies [d9b22c5]
+  - @oxidian/sync-client@0.6.27
+
 ## 0.5.28
 
 ### Patch Changes
