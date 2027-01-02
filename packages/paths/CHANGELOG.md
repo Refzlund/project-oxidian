@@ -1,5 +1,12 @@
 # @oxidian/paths
 
+## 0.1.25
+
+### Patch Changes
+
+- Updated dependencies [f30e8e5]
+  - @oxidian/protocol@0.7.13
+
 ## 0.1.24
 
 ### Patch Changes

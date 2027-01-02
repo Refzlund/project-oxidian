@@ -1,5 +1,21 @@
 # @oxidian/plugin
 
+## 0.17.25
+
+### Patch Changes
+
+- Updated dependencies [f30e8e5]
+  - @oxidian/protocol@0.7.13
+  - @oxidian/sync-client@0.6.28
+  - @oxidian/access@0.1.25
+  - @oxidian/content@0.1.24
+  - @oxidian/filters@0.1.24
+  - @oxidian/metadata@0.1.24
+  - @oxidian/notes@0.1.24
+  - @oxidian/paths@0.1.25
+  - @oxidian/drawing@0.2.21
+  - @oxidian/calendar@0.1.24
+
 ## 0.17.24
 
 ### Patch Changes
